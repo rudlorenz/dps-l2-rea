@@ -1,0 +1,23 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "rea": {
+      "type": "local",
+      "command": [
+        "/nix/store/033czn1118y9p607y3fhvpmzyp0w0rm4-nodejs-26.14.0/bin/node",
+        "/nix/store/58w2jgyh6nslzq436haczrxnidcqdsda-rea-agents-7.0.0/bin/rea",
+        "mcp"
+      ],
+      "enabled": true,
+      "environment": {
+        "REA_BINWALK_COMMAND": "/nix/store/grdbjrj2d68pchw6ssa359n5rx772ni8-binwalk-3.1.0/bin/binwalk",
+        "REA_FIRMWARE_PRLIMIT_COMMAND": "/nix/store/2ifqxac9bqngg0i6xvg5cd6817imi0q5-util-linux-2.42.4-bin/bin/prlimit",
+        "REA_OBJDUMP_COMMAND": "/nix/store/xp6bgs9fzbdy5xxqp6dfxnpv89rgald7-binutils-wrapper-2.46/bin/objdump",
+        "REA_PWNTOOLS_PYTHON": "/nix/store/cxh0xb2mpfw9i4vzaxzcwvcfsqiall28-python3-3.14.10-env/bin/python3",
+        "REA_RIZIN_COMMAND": "/nix/store/nbapiw6jd9qbj87qflf46mxmb0r2cjqm-rizin-0.9.1/bin/rizin",
+        "REA_UNBLOB_COMMAND": "/nix/store/haxin159z0m9jhbbrs89bf0kj26lzs0h-unblob-26.6.4/bin/unblob",
+        "REA_YARA_COMMAND": "/nix/store/jq8ijg3ssip2xf0qkzb8abpd86wdzf61-yara-4.5.7/bin/yara"
+      }
+    }
+  }
+}

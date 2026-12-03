@@ -1,0 +1,9 @@
+# Direnv environment
+.direnv/
+
+# Nix output
+result
+result-*
+
+# REA setup backups
+.opencode/opencode.json.rea.backup*

@@ -1,0 +1,80 @@
+{ ... }:
+{
+  perSystem =
+    { pkgs, config, ... }:
+    let
+      # unblob runs its suite (incl. e2e) in the installCheck phase; one test
+      # (test_extractall_ignores_gnu_timestamp_prefix) fails in the build
+      # sandbox — deselect it, keep the other ~1040 running.
+      unblob' = pkgs.unblob.overrideAttrs (old: {
+        disabledTests = (old.disabledTests or [ ]) ++ [
+          "test_extractall_ignores_gnu_timestamp_prefix"
+        ];
+      });
+
+      # Python with pwntools importable standalone (also selected for REA
+      # through REA_PWNTOOLS_PYTHON below).
+      pwntoolsPython = pkgs.python3.withPackages (ps: [ ps.pwntools ]);
+
+      reaShellHook = ''
+        export REA_BINWALK_COMMAND="${pkgs.binwalk}/bin/binwalk"
+        export REA_UNBLOB_COMMAND="${unblob'}/bin/unblob"
+        export REA_OBJDUMP_COMMAND="${pkgs.binutils}/bin/objdump"
+        export REA_RIZIN_COMMAND="${pkgs.rizin}/bin/rizin"
+        export REA_YARA_COMMAND="${pkgs.yara}/bin/yara"
+        export REA_PWNTOOLS_PYTHON="${pwntoolsPython}/bin/python3"
+        # REA's binwalk/unblob providers sandbox their child processes
+        # with util-linux prlimit (default: /usr/bin/prlimit, absent on
+        # NixOS). procps ps is resolved from PATH and present on the
+        # host, so only prlimit needs an explicit pointer.
+        export REA_FIRMWARE_PRLIMIT_COMMAND="${pkgs.util-linux}/bin/prlimit"
+      '';
+
+      # Scope: native-binary and firmware analysis for the Oriolus DPS-L2
+      # `.upt` firmware task, plus the REA (rea-agents) runtime. REA requires
+      # Node.js ^22.23.4 || ^24.22.1 || >=26.12.1 plus npm/npx.
+      basePackages = [
+        # REA runtime: node, npm, npx
+        pkgs.nodejs_26
+
+        # REA runtime: the pinned CLI/MCP server (see pkgs/rea-agents.nix)
+        config.packages.rea-agents
+
+        # Firmware: external extractors REA shells out to on Linux
+        pkgs.binwalk
+        unblob'
+
+        # Firmware: UBI/UBIFS rootfs extraction (see pkgs/ubi-reader.nix)
+        config.packages.ubi-reader
+
+        # Native binaries: offline providers REA invokes
+        pkgs.binutils # objdump
+        pkgs.rizin
+        pkgs.yara
+
+        pwntoolsPython
+
+        # Nix
+        pkgs.nil
+        pkgs.nixfmt
+      ];
+    in
+    {
+      devShells.default = pkgs.mkShell {
+        packages = basePackages;
+
+        # Explicit selections for REA's caller-supplied providers. A setup
+        # run inside this shell records these absolute paths in the MCP
+        # registration, so the server finds the tools even when launched by
+        # the agent outside the devshell environment.
+        shellHook = reaShellHook;
+      };
+
+      # Deep native decompilation for the .upt task: enter with
+      # `nix develop .#ghidra` when pseudocode output is needed.
+      devShells.ghidra = pkgs.mkShell {
+        packages = basePackages ++ [ pkgs.ghidra ];
+        shellHook = reaShellHook;
+      };
+    };
+}
