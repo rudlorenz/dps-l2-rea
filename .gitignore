@@ -7,3 +7,6 @@ result-*
 
 # REA setup backups
 .opencode/opencode.json.rea.backup*
+
+# Firmware analysis artifacts (local working data, untracked by request)
+dps-l2/analysis/

@@ -58,6 +58,18 @@
         pkgs.nil
         pkgs.nixfmt
       ];
+
+      # Deep native decompilation hook (devShells.ghidra): REA's Ghidra
+      # lane needs the upstream-shaped install dir (nixpkgs keeps it at
+      # <ghidra>/lib/ghidra) and the JDK that this Ghidra requires
+      # (12.2 wants Java >= 25). Re-running
+      # 'rea setup --client opencode --yes' from inside that shell
+      # records both paths in the MCP registration.
+      ghidraShellHook = ''
+        ${reaShellHook}
+        export GHIDRA_INSTALL_DIR="${pkgs.ghidra}/lib/ghidra"
+        export JAVA_HOME="${pkgs.openjdk25.home}"
+      '';
     in
     {
       devShells.default = pkgs.mkShell {
@@ -74,7 +86,7 @@
       # `nix develop .#ghidra` when pseudocode output is needed.
       devShells.ghidra = pkgs.mkShell {
         packages = basePackages ++ [ pkgs.ghidra ];
-        shellHook = reaShellHook;
+        shellHook = ghidraShellHook;
       };
     };
 }

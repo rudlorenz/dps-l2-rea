@@ -9,7 +9,7 @@
         "mcp"
       ],
       "enabled": true,
-      "environment": {
+      "environment": {"GHIDRA_INSTALL_DIR":"/nix/store/wzxng363mcp20drgymmx2q8y29mzl9l4-ghidra-12.2/lib/ghidra","JAVA_HOME":"/nix/store/pv5q8d4zqj2r3h42w03fkm4x1zma2rja-openjdk-25.0.5.1+2/lib/openjdk",
         "REA_BINWALK_COMMAND": "/nix/store/grdbjrj2d68pchw6ssa359n5rx772ni8-binwalk-3.1.0/bin/binwalk",
         "REA_FIRMWARE_PRLIMIT_COMMAND": "/nix/store/2ifqxac9bqngg0i6xvg5cd6817imi0q5-util-linux-2.42.4-bin/bin/prlimit",
         "REA_OBJDUMP_COMMAND": "/nix/store/xp6bgs9fzbdy5xxqp6dfxnpv89rgald7-binutils-wrapper-2.46/bin/objdump",
