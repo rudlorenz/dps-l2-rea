@@ -8,9 +8,15 @@ extracted artifacts, mod sources and device log mirrors.
 
 ## Rules
 
-- **Ask before committing.** Never commit anything under `dps-l2/`.
-- `dps-l2/` untracked by design, `dps-l2/analysis/` gitignored —
-  `?? dps-l2/` in `git status` is correct.
+- **Never commit without explicit approval.** Ask first, every time,
+  including for files under `dps-l2/`.
+- New firmware images go in `dps-l2/firmware/custom/` (e.g.
+  `update_<version>.upt`).
+- `dps-l2/` is untracked by design, with exceptions: `dps-l2/firmware/`
+  is tracked (Git LFS for `.upt` images) and `dps-l2/analysis/` is
+  gitignored. Other exceptions can exist per file (e.g. the ESS
+  datasheet PDF) — check `git status` rather than assuming `?? dps-l2/`
+  is correct.
 - Nix flakes see only git-tracked files: `git add` new nix files
   before evaluating.
 - After a `flake.lock` bump, store paths change — re-run
