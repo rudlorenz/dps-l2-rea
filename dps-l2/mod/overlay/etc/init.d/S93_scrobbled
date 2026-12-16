@@ -1,0 +1,34 @@
+#!/bin/sh
+# DPS-L2 mod: offline scrobbler -> /data/mod/scrobbler.log (internal memory),
+# delivered to the SD card whenever one is in: .scrobbler-timeless.log (timestamps 0,
+# clock untrusted) or .scrobbler.log (clock set via settime.txt this boot, or
+# /data/mod/clock_ok); status: dpsmod/scrobbled.log on the card; plus clock setting
+# from /mnt/sd_0/settime.txt (see scrobbled.c).
+# Disable scrobbling (clock setting stays): touch /data/mod/noscrobble
+# Runs at nice 19: never competes with the player (single-core CPU).
+
+case "$1" in
+  start)
+	mkdir -p /data/mod
+	case "$(cat /data/mod/stage 2>/dev/null)" in
+	  2|3|4|5) echo "$(date) scrobbled skipped (self-test stage)" >> /data/mod/boot.log; exit 0;;
+	esac
+	OPT=
+	[ -f /data/mod/noscrobble ] && OPT=-n
+	[ -x /usr/bin/scrobbled ] && nice -n 19 /usr/bin/scrobbled $OPT
+	echo "$(date) scrobbled $OPT started rc=$?" >> /data/mod/boot.log
+	;;
+  stop)
+	killall scrobbled &>/dev/null
+	;;
+  restart|reload)
+	killall scrobbled &>/dev/null
+	OPT=
+	[ -f /data/mod/noscrobble ] && OPT=-n
+	[ -x /usr/bin/scrobbled ] && nice -n 19 /usr/bin/scrobbled $OPT
+	;;
+  *)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+esac
+exit 0

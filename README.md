@@ -7,25 +7,17 @@ Ingenic X1000, MIPS32r2, ES9038PRO DAC).
 Everything learned about the stock firmware lives in
 **[`dps_l2_report.md`](dps_l2_report.md)** — the primary artifact of
 this repository. Read its table of contents first; everything else is
-tooling and material to reproduce or extend it.
+tooling and material to reproduce or extend it. The campaign's
+primary evidence records are preserved under
+**[`docs/`](docs/)** (`sota_report.md`, `kernel_research.md`,
+`kernel_research_results.md`, `mmsota_report.md`), and the
+settings-firmware build spec lives at
+**[`specs/settings_v1_spec.md`](specs/settings_v1_spec.md)**.
 
-## Layout
-
-| path | contents |
-|---|---|
-| `dps_l2_report.md` | the master report: boot map (§12), ES9038PRO register semantics (§15.5), the litegui UI hacking guide (§19), the HBC clock-chip kernel map (§20) |
-| `dps-l2/firmware/` | stock + custom firmware images (V1.1–V1.3, the `update_2` base, shipped builds) |
-| `dps-l2/mod/` | **dpsmod** — the homebrew: `libdpsmod/` (the LD_PRELOAD mod + its sources), `patch_kernel_v13.py` (word-verified kernel patches), `repack_upt.py` (packaging), `overlay/` (init scripts) |
-| `dps-l2/analysis/` | extracted artifacts, decompile exports, kernel symbol maps + extraction tools (gitignored) |
-| `dps-l2/dpsmod/`, `dps-l2/sdcard-dpsmod/` | mirrors of the device's `/data/mod` state and logs |
-| `pkgs/`, `modules/`, `flake.nix` | the Nix workbench (REA tooling) |
-| `scripts/` | helper scripts (`.MIPS.abiflags` analysis-copy maker) |
-| `AGENTS.md` | environment quirks, hard-won traps, the extraction ritual — read before working here |
 
 ## Getting started
 
 ```sh
-git clone <url> && cd dps-l2-rea
 nix develop                 # provides git-lfs
 git lfs install --local     # filters + hooks for this repo
 git lfs pull                # fetch the firmware images
@@ -41,6 +33,11 @@ nix develop              # REA + binwalk, unblob, rizin, yara, ubi_reader_*, obj
 nix develop .#ghidra     # adds Ghidra 12.2 + its JDK (deep decompilation)
 ```
 
+REA is installed per machine: a fresh clone must re-run
+`nix develop -c rea setup --client opencode --yes` once before the
+workbench is usable — the checked-in client config points into the
+local Nix store, so the REA tools will not answer on a new clone.
+
 REA is registered per machine: `.opencode/opencode.json` pins absolute
 `/nix/store` paths, so after cloning (and after every `flake.lock`
 update) re-run:
@@ -54,20 +51,57 @@ OPENCODE_CONFIG=$PWD/.opencode/opencode.json nix develop -c rea setup --client o
 Stock firmware is never modified on disk. A preload library
 (`dps-l2/mod/libdpsmod/`, cross-compiled with `zig cc` for
 `mipsel-linux-gnueabihf`) patches the running player in memory —
-currently shipping an IIR-bandwidth settings toggle and a
-Music-Library-style Digital Filter picker, both verified on silicon.
-Kernel-side changes ride code caves written by `patch_kernel_v13.py`,
-which verifies every patched word against stock before writing.
-Packages are rebuilt from the `update_2` base (stock V1.3 + the
-cave-patched kernel) and flash from the SD card as `update.upt`.
+currently shipping a settings layer in the play-settings list:
+a Digital Filter picker, IIR-bandwidth and DPLL-bandwidth scales
+(stock DSD-Gain-style adjust dialogs), three ES9038PRO reg-13
+toggles, all verified on silicon. Kernel-side changes ride code
+caves written by `patch_kernel_v13.py`, which verifies every
+patched word against stock before writing.
 
-## Ground rules
+## The custom settings
 
-- **Never commit without explicit approval** — ask first, every time.
-- `dps-l2/` is untracked by design, with exceptions:
-  `dps-l2/firmware/` is tracked (Git LFS for `.upt` images),
-  `dps-l2/analysis/` is gitignored — check `git status`, don't assume.
+The five custom rows sit below the stock rows in the Playback Setting menu.
+Choices persist in `/data/mod` and are re-applied at boot. With no
+saved state the device boots at the image defaults.
 
-**Status:** `2.0.4` is the production firmware (md5 `ac37892d…`,
-staged on the device's card). Active campaign: the v14 HBC2500
-clock-lane port — report §20 for the full kernel map and the plan.
+### Custom settings rows
+
+| Setting | Values | What it is | How it may affect the sound |
+|---|---|---|---|
+| **IIR Bandwidth** | *(47.44)* / 50 / 60 / 70 kHz | cutoff of the 8×-oversampling IIR low-pass that follows the digital filter (ES9038PRO reg 7; fs-scaled — e.g. 51.6/54.4/65.6/76.2 kHz at 48 kHz), 18 dB/oct | the last filter before the modulator. Lower = less energy above the audible band and less imaging — 47.44 is the "V1.1 sound"; widening to 50 kHz was V1.2's *entire* reg-level sound delta (report §1); 60/70 keep more ultrasonic content |
+| **DPLL Bandwidth** | 15 / 10 / 5 / *(1)* / Off | lock bandwidth of the serial-audio input DPLL (reg 12; PCM only — DSD keeps its forced bandwidths) | lower = a narrower tracking loop = stronger rejection of incoming interface jitter, but it needs a cleaner transport to stay locked. 15 is the stock V1.3 value; **Off disables the DPLL — PCM goes silent while playback continues** (a deliberate diagnostic entry; DSD is unaffected) |
+| **Jitter Eliminator** | *(On)* / Off | the ES9038PRO's serial-input jitter-elimination stage (reg 13 bit 5) | On adds the chip's jitter cleanup after the DPLL; Off passes interface jitter straight through to the modulator |
+| **Dither** | On / *(Off)* | delta-sigma modulator dither (reg 13 bit 7, active-low) | On adds noise-shaped dither: a hair of noise for improved low-level linearity; Off is the chip default |
+| **THD Compensation** | On / *(Off)* | the chip's THD-compensation engine (reg 13 bit 6, active-low) | On reduces certain low-level modulator distortion components (ESS's THD+N measure); often heard as a slightly drier tonal character |
+
+The reg-13 rows write one composed byte and never mute — audio
+keeps playing while they toggle. Changing IIR rides the stock
+filter-apply path (a ~200 ms fade). DPLL and reg-13 state survive
+suspend/resume and rate changes (re-applied from the kernel's
+register cache).
+
+### Digital Filter (row 1 — stock control, dpsmod's picker)
+
+ENTER opens the stock-style picker listing the seven
+pre-programmed ES9038PRO oversampling filters plus dpsmod's NOS
+entry. The shapes trade roll-off steepness (how much energy above
+~20 kHz is let through) against time-domain ringing; minimum-phase
+variants have no pre-ringing.
+
+Stock firmware offers Fast Min-Phase and Slow Min-Phase filters, named as Fast Decay and Slow Decay.
+
+| Filter | Character |
+|---|---|
+| **Fast Min-Phase** | sharp cutoff, no pre-ringing, tight transients |
+| **Slow Min-Phase** | gentle roll-off, no pre-ringing, softer treble edge |
+| **Fast Linear** | sharp cutoff, linear phase (symmetric impulse — has pre-ringing, the classic "digital filter" sound) |
+| **Slow Linear** | gentle roll-off, linear phase — the classic "slow" filter, slightly softened top |
+| **Apodizing** | suppresses pre-ringing and intersample-overs more than Fast Linear, slightly softer transients |
+| **Hybrid** | ESS hybrid fast — a fast/slow compromise shape |
+| **Brickwall** | steepest passband edge / stopband rejection |
+| **NOS** | dpsmod's eighth entry: bypasses the fixed filter shapes (reg 37 custom-FIR path) — the raw, unshaped oversampling output. The IIR Bandwidth row still filters in this mode: with the shape gone, its cutoff *is* the frequency response |
+
+You can find out more about digital filters in the ES9038PRO datasheet.
+
+## Latest DPSMOD versions
+

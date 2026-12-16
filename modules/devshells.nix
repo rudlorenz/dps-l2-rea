@@ -90,5 +90,26 @@
         packages = basePackages ++ [ pkgs.ghidra ];
         shellHook = ghidraShellHook;
       };
+
+      # Firmware build environment (dps-l2/mod): builds the dpsmod
+      # binaries and the full update image.
+      #   zig cc -target mipsel-linux-gnueabihf.2.16 -mcpu=mips32r2
+      #     -> libdpsmod.so + scrobbled (MIPS32r2 LE, glibc 2.16)
+      #   mkfs.ubifs (mtdutils)
+      #     -> SYSTEM.UBI (build_ubifs.sh: raw UBIFS, stock superblock flags)
+      #   python3 + fontTools + Pillow -> the theme/font scripts
+      #   patch_kernel_v13.py / repack_upt.py -> stdlib python only
+      # (the base shell's python already covers the kernel patchers,
+      #  repack and the audit tools: stdlib only)
+      devShells.fwbuild = pkgs.mkShell {
+        packages = basePackages ++ [
+          pkgs.zig
+          pkgs.mtdutils
+          (pkgs.python3.withPackages (ps: [
+            ps.fonttools
+            ps.pillow
+          ]))
+        ];
+      };
     };
 }

@@ -1,0 +1,2134 @@
+/*
+ * libdpsmod_trace.so - libdpsmod v9 + the dps-l2-rea framework-discovery
+ * hooks.  SAME runtime patches as v9, PLUS two word-verified trace hooks into
+ * the play-settings screen (the Music Setting list) and full textview/key
+ * logging with caller addresses, written to /data/mod/dpsmod.log.  Purpose:
+ * reveal (1) the framework's row-loop caller, (2) the per-row label provider
+ * and its vtable method, (3) the click dispatch flow incl. which rows open
+ * dialogs, (4) every label/version string shown through set_textview and who
+ * set it.  One device session with this build replaces weeks of static RE.
+ *
+ * Trace hooks (each block verified against the expected V1.3 words first):
+ *   create 0x4a6170..80 : the per-row viewgroup creation in the settings
+ *                         screen's create path -> tr_create(row, app_sp):
+ *                         logs the row index, the dispatcher frame's saved ra
+ *                         (= the row-loop caller!), param_1, and the label
+ *                         provider at param_1+0x68 incl. its vtable method;
+ *                         then replays lg_create_object(5, "lg_viewgroup").
+ *   click  0x4a66b0..c4 : the row-click dispatch (table[row+9] at 0x695250,
+ *                         bound < 8) -> tr_click(row, app_sp): logs the row
+ *                         and the click fn's saved ra, then replays the
+ *                         dispatch (returns the case target; the patched
+ *                         block's original `jr v0` jumps to it).
+ *
+ * libdpsmod.so v9 - runtime patches for hiby_player of stock DPS-L2 V1.3
+ * (x30 build 2021-06-04).  Loaded with LD_PRELOAD; patches the player in memory
+ * only (flash binary untouched).  V1.1 version: libdpsmod_v11.c.
+ *
+ * Digital Filter menu: all 7 ES9038PRO built-in filters + NOS
+ *
+ *   UI index (sysdata key 33):  0          1          2         3
+ *   label                    :  Fast Min   Slow Min   Fast Lin  Slow Lin
+ *   ES9038 mixer value       :  2          3          0         1
+ *
+ *   UI index                 :  4          5          6         7
+ *   label                    :  Apodizing  Hybrid     Brickwall NOS
+ *   ES9038 mixer value       :  4          6          7         8 (kernel mod)
+ *
+ * Index 0/1 = the stock "Sharp"/"Slow" entries (same mixer values), so a saved
+ * stock setting keeps its meaning.  Mixer value = reg7 filter_shape (datasheet:
+ * 5 is reserved, the stock kernel ignores it).
+ *
+ * Patches (each verified against the expected V1.3 word first; any mismatch ->
+ * nothing is patched):
+ *   toggle 0x4a6868..74 : s0 = (v+1) & 0x80000001   ->  s0 = (v+1 < 8) ? v+1 : 0
+ *   setter 0x48a4b4     : table[7] (= names[0] stack slot, sp+52) = 8
+ *   setter 0x48a54c     : accept index < 8 (was < 7)
+ *   setter 0x48a570     : debug-log name pointer = names[1] for every index
+ *                         (names[0] slot now holds the int 8)
+ *   GOT lg_system_data_get / lg_lv_set_textview -> wrappers that replace the
+ *     menu value label with the names above (UTF-16LE, as the player's strings).
+ *
+ * Hooked functions compute gp from t9, and callers do "lw t9,GOT(f); bal f", i.e.
+ * enter the ORIGINAL with t9 = GOT slot = our wrapper -> both prologues are
+ * patched to load the constant gp 0x772060 (player is non-PIE).
+ *
+ * Boot: the player applies the saved filter once in lg_system_main; 6 s after
+ * start a helper thread applies it again with amixer (so NOS is active even if
+ * the codec was re-initialised after that).
+ *
+ * Now Playing reel animation (mode bit 2): time-based, 60 fps by default
+ *   stock: timer 14 every 50 ms -> idx = (idx+1) & 15 -> 16 frames (22.5 deg steps,
+ *   ~20 fps, and slower in practice: see timer quantisation below).
+ *   Frame rate: /data/mod/fps = 10|12|15|20|30|60 (default 60).  One revolution per
+ *   second, so fps = frames per revolution: only every (60/fps)-th HD frame is
+ *   loaded (e.g. 30 fps: 30 frames, ~620 KB of the 32 MB RAM instead of ~1.2 MB) and
+ *   redrawn.  60 fps (10 ms timer) is ~3x the stock GUI redraw load on
+ *   this single-core CPU, which also decodes the audio.
+ *   0x4314d4  li a1,50 -> li a1,P          timer 14 (reel step) interval P = half a
+ *                                          frame period (60 fps: 10 ms min, 30 fps: 16 ms)
+ *   0x42d75c  frame-step block -> call hd_step(plane, state): picks one of 60 frames
+ *             (turntable\hd\00..59.png, 6 deg steps, made by gen_turntable_hd.py)
+ *             from the real time, 1 revolution/s, reversed while rewinding; returns
+ *             NULL when the frame did not change -> no redraw.  If the HD frames are
+ *             missing it falls back to the stock 16-frame stepping.
+ *   0x4908fc  lg_timer_deal: timers advance by the REAL elapsed ms instead of the
+ *             gcd "base" period.  Stock: deal runs at most once per GUI loop (>= 10 ms)
+ *             but adds only gcd(all intervals) - with a 10 ms timer every other UI
+ *             timer (progress, clock) would run slow.
+ *
+ * Disable without reflashing: touch /data/mod/disable (hiby_player.sh then skips LD_PRELOAD)
+ * Button remapping: SD card dpsmod/keymap.txt, see keymap.inc
+ * Log: /data/mod/dpsmod.log (rewritten each start; touch /data/mod/nodebug to turn off)
+ */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#include <unistd.h>
+#include <stdarg.h>
+#include <uchar.h>
+#include <pthread.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <time.h>
+
+#define VER 45   /* settings v1.1 fixed: the scale block's vtable calls dereferenced
+                  * the slot ADDRESS as code (v1.1 crash-on-open on device); S92 -> 46 */
+#define GP 0x772060u
+
+static FILE *dlog;
+static pthread_mutex_t lmx = PTHREAD_MUTEX_INITIALIZER;
+
+/* dps-l2-rea v12.13: the production switch.  The debug builds (the whole
+ * v10-v12 campaign) run with the full instrument - every hook narrates
+ * itself into /data/mod/dpsmod.log (mirrored to the card), the readback
+ * windows harvest the kernel's register dumps.  The FINAL build compiles
+ * all of that away: L() is a no-op macro, the log open and the readback
+ * shells are gated out, and the .so carries only the functional patches.
+ * Flip the define to 0 and rebuild to get the diagnostic instrument back
+ * - the tracing code is all still here, nothing was deleted. */
+#define DPSMOD_FINAL 1
+
+#if DPSMOD_FINAL
+#define L(...) do {} while (0)
+#else
+static void L(const char *fmt, ...)
+{
+    if (!dlog) return;
+    pthread_mutex_lock(&lmx);
+    va_list ap; va_start(ap, fmt); vfprintf(dlog, fmt, ap); va_end(ap);
+    fputc('\n', dlog); fflush(dlog);
+    pthread_mutex_unlock(&lmx);
+}
+#endif
+
+struct patch { uint32_t addr, orig, repl; };
+static const struct patch patches[] = {
+    /* toggle: next = (v+1 < 8) ? v+1 : 0  (dps-l2-rea v11: back to the mod author's
+     * proven 8 pure filter entries - the IIR toggle moved to its own row click)
+     *   (bltz s0 at 0x4a6878 stays, never taken) */
+    { 0x4a6864, 0x24040021, 0x24040021 },   /* li    a0,33         (delay slot of data_get, verified) */
+    { 0x4a6868, 0x3c108000, 0x24420001 },   /* lui   s0,0x8000  -> addiu v0,v0,1 */
+    { 0x4a686c, 0x24420001, 0x2c500008 },   /* addiu v0,v0,1    -> sltiu s0,v0,8 */
+    { 0x4a6870, 0x26100001, 0x00108023 },   /* addiu s0,s0,1    -> negu  s0,s0   */
+    { 0x4a6874, 0x00508024, 0x00508024 },   /* and   s0,v0,s0      (unchanged, verified) */
+    /* system_if_set_digital_filter (0x48a4a0): value table sp+24.. = [2,3,0,1,4,6,7] + [7]=8 */
+    { 0x48a4b4, 0x244282fc, 0x24020008 },   /* addiu v0,v0,-32004 -> li v0,8 (slot 7, as the mod) */
+    { 0x48a4b8, 0xafa20034, 0xafa20034 },   /* sw    v0,52(sp)       (unchanged, verified) */
+    { 0x48a54c, 0x2c820007, 0x2c820008 },   /* sltiu v0,a0,7 -> sltiu v0,a0,8 */
+    { 0x48a570, 0x8e07001c, 0x8fa70038 },   /* lw a3,28(s0)  -> lw a3,56(sp) (debug name = names[1],
+                                               slot 0x34 holds the int 8 again) */
+};
+#define NFILT 8
+static const int mixer_of[NFILT] = { 2, 3, 0, 1, 4, 6, 7, 8 };
+static const char16_t *const label_of[NFILT] = {
+    u"Fast Min-Phase", u"Slow Min-Phase", u"Fast Linear", u"Slow Linear",
+    u"Apodizing", u"Hybrid", u"Brickwall", u"NOS",
+};
+
+static const struct patch hook_patches[] = {
+    { 0x4212c0, 0x3c1c0035, 0x3c1c0077 },   /* lg_system_data_get: lui   gp,0x35    -> lui   gp,0x77 */
+    { 0x4212c4, 0x279c0da0, 0x279c2060 },   /*                     addiu gp,gp,3488 -> addiu gp,gp,0x2060 */
+    { 0x4212c8, 0x0399e021, 0x00000000 },   /*                     addu  gp,gp,t9   -> nop */
+    { 0x41fa40, 0x3c1c0035, 0x3c1c0077 },   /* lg_lv_set_textview */
+    { 0x41fa44, 0x279c2620, 0x279c2060 },
+    { 0x41fa48, 0x0399e021, 0x00000000 },
+};
+
+typedef int  (*data_get_t)(int key);
+typedef int  (*set_tv_t)(void *obj, int type, const void *text, int extra);
+#define GOT_DATA_GET (GP - 32344)     /* lg_system_data_get  0x4212c0 */
+#define GOT_SET_TV   (GP - 30948)     /* lg_lv_set_textview  0x41fa40 */
+static data_get_t orig_get = (data_get_t)0x4212c0;
+static set_tv_t   orig_tv;
+
+static volatile int pending;
+static int ncalls_get, ncalls_tv, nlabel, tr_tv;
+
+static int my_get(int key)
+{
+    int v = orig_get(key);
+    if (ncalls_get < 400) {
+        ncalls_get++;
+        L("TRACE get(%d)=%d ra=%p", key, v, __builtin_return_address(0));
+    }
+    if (key == 33) pending = 1;
+    else if (key != 4) pending = 0;            /* 4 = language, read while fetching the label */
+    return v;
+}
+
+static int my_tv(void *obj, int type, const void *text, int extra)
+{
+    if (ncalls_tv < 3) { ncalls_tv++; L("hook set_textview(%p, %d, %p, %d)", obj, type, text, extra); }
+    if (tr_tv < 400) {
+        tr_tv++;
+        char b[56]; int n = 0;
+        if ((type == 3 || type == 8) && text) {
+            const uint16_t *p = (const uint16_t *)text;
+            for (int i = 0; i < 24 && p[i] && n < 50; i++)
+                b[n++] = (p[i] < 128) ? (char)p[i] : '?';
+        }
+        b[n] = 0;
+        L("TRACE tv: type=%d ra=%p obj=%p '%s'", type, __builtin_return_address(0), obj, b);
+    }
+    /* dps-l2-rea: rebrand the displayed firmware version EV1.3 -> 2.0.3
+     * (the About screen's stock string is "EV1.3" - evaluation version) */
+    if (text && (type == 3 || type == 8)) {
+        const uint16_t *vp = (const uint16_t *)text;
+        if (vp[0] == u'E' && vp[1] == u'V' && vp[2] == u'1' &&
+            vp[3] == u'.' && vp[4] == u'3' && vp[5] == 0) {
+            L("TRACE version: 'EV1.3' rebranded to 2.0.3 (ra=%p)", __builtin_return_address(0));
+            text = u"2.0.3";
+        }
+    }
+    if (pending && type == 8) {
+        pending = 0;
+        /* re-read: in the toggle path key 33 was read BEFORE the increment (old value);
+         * by now lg_system_data_set(33, new) has run, so this is the value being shown */
+        int v = orig_get(33);
+        if (v >= 0 && v < NFILT) {
+            if (nlabel < 5) {
+                const uint8_t *t = text;
+                nlabel++;
+                L("label %d for obj %p (stock text starts %02x %02x %02x %02x)",
+                  v, obj, t ? t[0] : 0, t ? t[1] : 0, t ? t[2] : 0, t ? t[3] : 0);
+            }
+            text = label_of[v];
+        }
+    } else if (type != 8) pending = 0;
+    return orig_tv(obj, type, text, extra);
+}
+
+static uint32_t now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000u + ts.tv_nsec / 1000000u;
+}
+
+static int poke(uint32_t addr, uint32_t val)
+{
+    uintptr_t pg = addr & ~(uintptr_t)4095;
+    if (mprotect((void *)pg, 4096, PROT_READ | PROT_WRITE | PROT_EXEC)) return -1;
+    *(volatile uint32_t *)addr = val;
+    mprotect((void *)pg, 4096, PROT_READ | PROT_EXEC);
+    syscall(SYS_cacheflush, (void *)addr, 4, 3 /* BCACHE */);
+    return 0;
+}
+
+static int sh(const char *cmd)
+{
+    /* vfork-based spawn: no copy of the player's address space (32 MB RAM box) */
+    char *argv[] = { "sh", "-c", (char *)cmd, NULL };
+    char *envp[] = { "PATH=/usr/bin:/bin:/usr/sbin:/sbin", NULL };   /* no LD_PRELOAD for children */
+    posix_spawnattr_t at;
+    pid_t pid;
+    int st = -1;
+    posix_spawnattr_init(&at);
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_USEVFORK);
+    if (posix_spawn(&pid, "/bin/sh", NULL, &at, argv, envp) == 0)
+        while (waitpid(pid, &st, 0) < 0) ;
+    posix_spawnattr_destroy(&at);
+    return st;
+}
+
+#define MIXER "name='ES9038_PRO Digital Filter'"
+#define MIXER_DPLL "name='ES9038_PRO Set Dpll'"
+#define TESTNODE "/sys/devices/platform/jz-i2c.1/i2c-1/1-0048/es9038_test"
+
+/* ---------------- dps-l2-rea settings v1 (spec §2.3/§2.4/§2.5) ----------------
+ * Rows 10..13 state helpers.  All state files live in /data/mod and hold the
+ * DISPLAYED value; an absent file means "image default" (dpll 1 = the A2l
+ * cold default, jitter On, dither Off, THD Off - composing to reg13 0xE0).
+ * The files are written only when the user picks (spec §0), so a fresh
+ * /data/mod boots exactly at the image defaults. */
+static const char *const iir_khz[4] = { "47.44", "50", "60", "70" };
+
+static int flag_state(const char *path, int dflt)
+{
+    int v = dflt;
+    FILE *f = fopen(path, "r");
+    if (f) { if (fscanf(f, "%d", &v) != 1) v = dflt; fclose(f); }
+    return v == 0 ? 0 : 1;
+}
+
+/* /data/mod/dpll: decimal 0..15, absent = 1 (A2l image default) */
+static int dpll_state(void)
+{
+    int v = 1;
+    FILE *f = fopen("/data/mod/dpll", "r");
+    if (f) { if (fscanf(f, "%d", &v) != 1) v = 1; fclose(f); }
+    if (v < 0 || v > 15) v = 1;
+    return v;
+}
+
+/* compose the full reg-13 byte and push it through es9038_test; the kernel
+ * MERGE13 cave folds [7:5] verbatim into the reg cache and preserves [4:0].
+ * reg-13 polarity (datasheet, report §V26): bit7 set = dither OFF,
+ * bit6 set = THD compensation OFF, bit5 set = jitter eliminator ON. */
+#define MOD13_JIT  "/data/mod/jit"
+#define MOD13_DITH "/data/mod/dith"
+#define MOD13_THD  "/data/mod/thd"
+static void reg13_apply(void)
+{
+    int jit  = flag_state(MOD13_JIT, 1);
+    int dith = flag_state(MOD13_DITH, 0);
+    int thd  = flag_state(MOD13_THD, 0);
+    int b = (dith ? 0 : 0x80) | (thd ? 0 : 0x40) | (jit ? 0x20 : 0);
+    FILE *f = fopen(TESTNODE, "w");
+    if (f) { fprintf(f, "13 0x%X", b); fclose(f); }
+    else L("reg13: es9038_test open FAILED - pattern 0x%X not applied", b);
+}
+static int  dpll_cur(void);                    /* defined with the picker instances */
+static void dpll_picker_case_worker(void);    /* idem */
+static int  iir_state(void);
+static void iir_apply(int v);
+static void *reapply(void *arg)
+{
+    (void)arg;
+    sleep(6);
+    int v = orig_get(33);                      /* plain read of the loaded sysdata struct */
+    if (v < 0 || v >= NFILT) {
+        L("reapply: saved filter %d out of range - press Digital Filter once", v);
+        return NULL;
+    }
+    char cmd[256];
+    if (dlog) {
+        snprintf(cmd, sizeof cmd, "amixer cget " MIXER " 2>&1 | grep ': values=' >> /data/mod/dpsmod.log");
+        L("reapply: saved filter %d -> mixer %d; mixer before:", v, mixer_of[v]);
+        uint32_t t0 = now_ms();
+        pthread_mutex_lock(&lmx); fflush(dlog);
+        int cst = sh(cmd);
+        pthread_mutex_unlock(&lmx);
+        L("reapply: amixer cget status %d (%u ms)", cst, now_ms() - t0);
+    }
+    snprintf(cmd, sizeof cmd, "amixer -q cset " MIXER " %d", mixer_of[v]);
+    uint32_t t0 = now_ms();
+    int st = sh(cmd);
+    L("reapply: amixer cset exit status %d (%u ms)", st, now_ms() - t0);
+    /* dps-l2-rea: re-apply the saved IIR bandwidth through the es9038_test
+     * reg-7 merge (kernel patch 0b folds the bits into the cache; the chip
+     * itself picks it up at the first powered stream start) */
+    int iv = iir_state();
+    iir_apply(iv);
+    L("reapply: iir %d (%s kHz) applied via es9038_test", iv, iir_khz[iv]);
+    /* settings v1 §2.5: DPLL + reg-13 boot reapply (only when the user has
+     * picked - absent files mean the image defaults are already live) */
+    {
+        FILE *df = fopen("/data/mod/dpll", "r");
+        if (df) {
+            int dv = 1;
+            if (fscanf(df, "%d", &dv) != 1) dv = 1;
+            fclose(df);
+            if (dv < 0 || dv > 15) dv = 1;
+            snprintf(cmd, sizeof cmd, "amixer -q cset " MIXER_DPLL " %d", dv);
+            st = sh(cmd);
+            L("reapply: dpll %d applied (status %d)", dv, st);
+        }
+        const char *const p13[3] = { MOD13_JIT, MOD13_DITH, MOD13_THD };
+        int have13 = 0;
+        for (int i = 0; i < 3 && !have13; i++) {
+            FILE *pf = fopen(p13[i], "r");
+            if (pf) { fclose(pf); have13 = 1; }
+        }
+        if (have13) {
+            reg13_apply();
+            L("reapply: reg13 pattern applied via es9038_test");
+        }
+    }
+#if !DPSMOD_FINAL
+    /* dps-l2-rea v13 proof (HBC2500-forced kernel): harvest the first-stream
+     * companion-chip choreography from dmesg.  The program_ram attempts fire
+     * when playback starts; sample dmesg at ~+56/106/156 s and mirror the log
+     * to the card every round so the evidence lands on the SD without a
+     * second boot.  Expected on the proof kernel: 'hbc3000 id code:0x...'
+     * answers, 'id code error' x3, the power cycles, NO 'user code ok', and
+     * afterwards the 2500 lane's rate sets - or silence, which is itself the
+     * answer (the board cannot clock the DAC from the 2500 alone). */
+    for (int round = 1; round <= 3; round++) {
+        sleep(50);
+        L("v13 proof: HBC dmesg harvest round %d:", round);
+        sh("dmesg | grep -aiE 'hbc|id code|user code|samplerate' >> /data/mod/dpsmod.log");
+        sh("cp /data/mod/*.log /mnt/sd_0/dpsmod/ 2>/dev/null; sync");
+        L("v13 proof: HBC dmesg harvest round %d end", round);
+    }
+#endif
+    return NULL;
+}
+
+static int verify(const struct patch *p, unsigned n, const char *what)
+{
+    for (unsigned i = 0; i < n; i++)
+        if (*(uint32_t *)p[i].addr != p[i].orig) {
+            L("%s @%#x: found %#x, expected %#x - not the V1.3 player, %s skipped",
+              what, p[i].addr, *(uint32_t *)p[i].addr, p[i].orig, what);
+            return -1;
+        }
+    return 0;
+}
+
+static int apply(const struct patch *p, unsigned n)
+{
+    for (unsigned i = 0; i < n; i++)
+        if (p[i].repl != p[i].orig && poke(p[i].addr, p[i].repl)) {
+            L("mprotect failed @%#x", p[i].addr);
+            return -1;
+        }
+    return 0;
+}
+#define N(a) (sizeof a / sizeof *a)
+
+/* ---------------- Now Playing reel animation ---------------- */
+#define HD_N      60          /* frames per revolution (6 deg) */
+#define HD_REV_MS 1000        /* one revolution per second */
+#define RES_TT1   123         /* resource id of playing\turntable\1.png */
+#define PL_IDX    2648        /* plane: stock frame index (0..15), read by other code */
+#define PL_IMG    196         /* plane: 16 stock frame handles */
+typedef char *(*res_str_t)(int id, char *buf);            /* lg_get_res_str 0x41e020 */
+typedef void *(*img_load_t)(const char *path, int cmode); /* lg_image_load  0x45e5e0 */
+static void *hd_img[HD_N];
+static int hd_fps = 60;       /* frames per second = frames per revolution, divides HD_N */
+static int hd_skip = 1;       /* use every hd_skip-th HD frame */
+static int hd_ok;             /* 0 = not tried, 1 = loaded, -1 = failed -> stock */
+static uint32_t hd_last_ms, hd_phase;
+static int hd_last_f = -1;
+static void *hd_last_p;
+
+static void hd_load(void)
+{
+    char path[320];
+    memset(path, 0, sizeof path);
+    ((res_str_t)0x41e020)(RES_TT1, path);       /* z:\litegui\theme1\playing\turntable\1.png */
+    size_t n = strlen(path);
+    if (n < 6 || n > 260 || strcmp(path + n - 5, "1.png") || (path[n - 6] != '\\' &&path[n - 6] != '/')) {
+        L("anim: unexpected resource path '%s' - stock animation", path);
+        hd_ok = -1;
+        return;
+    }
+    char sep = path[n - 6];
+    uint32_t t0 = now_ms();
+    for (int i = 0; i < HD_N; i += hd_skip) {
+        snprintf(path + n - 5, sizeof path - (n - 5), "hd%c%02d.png", sep, i);
+        if (!(hd_img[i] = ((img_load_t)0x45e5e0)(path, 0))) {
+            L("anim: cannot load %s - stock animation", path);
+            hd_ok = -1;
+            return;
+        }
+    }
+    L("anim: %d frames loaded in %u ms (%d fps, last %s)", hd_fps, now_ms() - t0, hd_fps, path);
+    hd_ok = 1;
+}
+
+/* called from the patched frame-step block (GUI thread, timer 14) */
+static void *hd_step(uint8_t *pl, int state)
+{
+    if (!hd_ok) hd_load();
+    if (hd_ok < 0) {                            /* stock behaviour */
+        int i = (*(int *)(pl + PL_IDX) + (state == 2 ? 15 : 1)) & 15;
+        *(int *)(pl + PL_IDX) = i;
+        return *(void **)(pl + PL_IMG + 4 * i);
+    }
+    uint32_t t = now_ms(), dt = t - hd_last_ms;
+    hd_last_ms = t;
+    if (dt > 100) dt = 0;                       /* first tick / resumed after pause: no jump */
+    hd_phase = state == 2 ? (hd_phase + HD_REV_MS - dt % HD_REV_MS) % HD_REV_MS
+                          : (hd_phase + dt) % HD_REV_MS;
+    int f = hd_phase * hd_fps / HD_REV_MS * hd_skip;            /* only loaded frames */
+    if (f == hd_last_f && pl == hd_last_p) return NULL;     /* unchanged: skip redraw */
+    hd_last_f = f;
+    hd_last_p = pl;
+    *(int *)(pl + PL_IDX) = f * 16 / HD_N;      /* nearest stock frame, for the stock readers */
+    return hd_img[f];
+}
+
+static struct patch anim_patches[] = {
+    /* lg_timer_deal: s8 = real elapsed ms instead of the gcd base period */
+    { 0x4908fc, 0x8c5e0000, 0x8c420000 },   /* lw   s8,0(v0)    -> lw   v0,0(v0)   (base) */
+    { 0x490900, 0x02431823, 0x0243f023 },   /* subu v1,s2,v1    -> subu s8,s2,v1   (elapsed) */
+    { 0x490904, 0x007e182b, 0x03c2182b },   /* sltu v1,v1,s8    -> sltu v1,s8,v0   (elapsed < base) */
+    /* music_playing_plane_create: lg_timer_set(14, 50 -> P ms, step cb), P set at runtime */
+    { 0x4314d4, 0x24050032, 0x24050010 },
+    /* frame step (0x42d700), v1 = plane->state(2636): call hd_step(s0, v1) */
+    { 0x42d75c, 0x8e020a58, 0 },            /* lui  t9,%hi(hd_step)   (filled in at runtime) */
+    { 0x42d760, 0x24440030, 0 },            /* ori  t9,t9,%lo(hd_step) */
+    { 0x42d764, 0x00042080, 0x02002021 },   /* move a0,s0 */
+    { 0x42d768, 0x02042021, 0x0320f809 },   /* jalr t9            (ra/s-regs saved, gp reloaded at 42d7a4) */
+    { 0x42d76c, 0x8c920004, 0x00602821 },   /* move a1,v1 */
+    { 0x42d770, 0x24040002, 0x10400020 },   /* beqz v0,42d7f4     (unchanged frame -> epilogue) */
+    { 0x42d774, 0x10640025, 0x00409021 },   /* move s2,v0 */
+    { 0x42d778, 0x3c038000, 0x10000006 },   /* b    42d794        (stock "set image + redraw" x2) */
+    { 0x42d77c, 0x24420001, 0x00000000 },   /* nop */
+    { 0x42d780, 0x2463000f, 0x2463000f },   /* rest of the old block: dead, verified only */
+    { 0x42d784, 0x00431024, 0x00431024 },
+    { 0x42d788, 0x04400025, 0x04400025 },
+    { 0x42d78c, 0x00000000, 0x00000000 },
+};
+
+/* ---------------- dps-l2-rea v11: the IIR Bandwidth row ----------------
+ * Framework map (Ghidra pass over hiby_player, full write-up in the report):
+ *   - the play-settings screen is built by FUN_004a7020 from the widget table
+ *     at 0x701260; it creates the listview (class 5) and installs
+ *     lv+0x98 = 0x4a5c00 (the row-create dispatcher).  The dispatcher is safe
+ *     for ANY row: rows < 9 get their per-row widget jumptable, rows >= 9
+ *     take the generic NULL-guarded path (viewgroup + title textview fed by
+ *     adapter->m0x2c(row)) - a 10th row renders as soon as m0x2c(9) works.
+ *   - EVERY count consumer (refresh 0x47cfe0, select 0x47d560 / 0x47e060,
+ *     wheel 0x47d7c0 / 0x47e320, knob set_next/prev_select_index, tr_count
+ *     at 0x47d380) reads the adapter live:  if (lv->0x7c < 0) adapter->m0x30()
+ *     else lv->0x80 - and nothing in this cluster ever writes 0x7c/0x80, so
+ *     the adapter is ALWAYS live.  One poke of the adapter's +0x30 slot
+ *     makes every consumer see 10 rows (create loop, scroll, selection).
+ *   - the click handler 0x4a6600 dispatches table[lv->0x74] (the SELECTION)
+ *     from the case table at 0x695274, bound < 8.  v10's crash root cause:
+ *     row_init filled patch slots [17]/[18] with the lui/ori, but the
+ *     dispatch entries live at [16]/[17] and [18] is the sll s0,s0,2 - the
+ *     ori overwrote the sll, the row index was never scaled by 4, and the
+ *     very first click of an odd row died on an unaligned table load.
+ *     v11 fills [16]/[17] and leaves [18] alone; the case-table copy at
+ *     0x695274 was always correct.
+ *   - the row-9 click: bound < 10, our table [0..7] = the stock row cases,
+ *     [8] = the stock return-0 epilogue, [9] = the trampoline -> the worker
+ *     below (toggle, amixer cset 9/10 -> the kernel cave folds ONLY the iir
+ *     bits into reg 7 with the full stock volume discipline, then the row
+ *     title updates).
+ *   - the boot re-apply (es9038_test write) uses the MERGE cave, which now
+ *     replays the i2c client load its entry patch used to destroy (v10.1
+ *     killed the reapply thread on every boot with a garbage client).
+ * Also: the displayed firmware version "EV1.3" is rebranded to 2.0.3.
+ */
+#define GP_APP      0x772060u           /* hiby_player gp (non-PIE) */
+#define TR_CREATE_OBJ 0x45b240          /* lg_create_object */
+#define TR_VGROUP_STR 0x6815c8          /* "lg_viewgroup" */
+#define TR_GET_CHILD  0x4769a0          /* lg_viewgroup_get_child_view */
+#define TR_STK_CASES  0x695274          /* the stock click case table: table[row] */
+#define TR_EXIT_STUB  0x4a6688          /* the click handler's return-0 epilogue */
+
+typedef void *(*tr_create_obj_t)(int cls, const void *name);
+typedef void *(*tr_getchild_t)(void *vg, int idx);
+typedef int  (*tr_vmethod_t)(void *obj, int arg);
+
+static volatile int tr_cur_row = -1;
+static void *tr_row_vg[16];             /* created row viewgroups */
+static void *tr_lv;                     /* the play-settings listview (tr_count) */
+static volatile int tr_enter_down;      /* v11.16: app-facing ENTER held down (raw KEY_ENTER value > 0);
+                                           set by the keymap read() wrapper a moment before the framework
+                                           translates and delivers the key, read by the LV pass-through */
+static const char16_t iir_lbl[4][26] = {   /* settings v1 §2.1: 4 states (was 2) */
+    u"IIR Bandwidth: 47.44 kHz",
+    u"IIR Bandwidth: 50 kHz",
+    u"IIR Bandwidth: 60 kHz",
+    u"IIR Bandwidth: 70 kHz",
+};
+extern void iir_case_entry(void);
+__asm__(
+    ".set noreorder\n"
+    ".globl iir_case_entry\n"
+    "iir_case_entry:\n"
+    "lui  $t9, 0\n"                     /* patched at init: %hi(iir_case_worker) */
+    "ori  $t9, $t9, 0\n"                /* patched at init: %lo(iir_case_worker) */
+    "jalr $t9\n"
+    "nop\n"
+    "lui  $t9, 0\n"                     /* patched at init: %hi(0x4a6688 exit) */
+    "ori  $t9, $t9, 0\n"                /* patched at init: %lo(0x4a6688 exit) */
+    "jr   $t9\n"
+    "nop\n"
+    ".set reorder\n"
+);
+
+static int iir_state(void)
+{
+    int v = 0;
+    FILE *f = fopen("/data/mod/iir", "r");
+    if (f) { if (fscanf(f, "%d", &v) != 1) v = 0; fclose(f); if ((unsigned)v > 3) v = 0; }
+    return v;   /* settings v1 §2.1: 0..3; old 0/1 state files stay valid */
+}
+
+/* boot re-apply path: fold the saved IIR into the driver's reg-7 cache via
+ * the es9038_test reg-7 merge (kernel MERGE cave; the chip picks it up at
+ * the first powered stream start). */
+static void iir_apply(int v)
+{
+    FILE *f = fopen(TESTNODE, "w");
+    if (f) { fprintf(f, "7 %d", v << 1); fclose(f); }   /* settings v1 §2.1: 0/2/4/6 */
+    else L("IIR: es9038_test open FAILED - reg-7 merge not applied");
+}
+
+/* the row-9 toggle worker: toggle the saved state, push it through the mixer
+ * value 9/10 (the kernel IIRAPPLY cave: ONLY the iir bits change, with the
+ * full stock save-volumes/mute/~200ms/write/restore discipline), then show
+ * the new state as the row title.  Runs on the click thread like every
+ * stock case - the ~0.5 s amixer cost is the same as a filter change.
+ * v11.1: debounced - one tap must toggle exactly once even if the framework
+ * double-calls (our touch listener + the interceptor's case). */
+static void iir_case_worker(void)
+{
+    L("IIR: worker entered (state=%d)", iir_state());
+    static uint32_t last_toggle;
+    uint32_t now = now_ms();
+    if (now - last_toggle < 300) return;
+    last_toggle = now;
+    int v = (iir_state() + 1) & 3;              /* settings v1 §2.1: cycle 0->1->2->3->0 */
+    FILE *f = fopen("/data/mod/iir", "w");
+    if (f) { fprintf(f, "%d\n", v); fclose(f); }
+    char cmd[128];
+    snprintf(cmd, sizeof cmd, "amixer -q cset " MIXER " %d", 9 + v);
+    uint32_t t0 = now_ms();
+    int st = sh(cmd);
+    L("IIR: row click -> %s kHz (cset %u ms, status %d)", iir_khz[v], now_ms() - t0, st);
+    if (orig_tv && tr_row_vg[9]) {
+        void *tv = ((tr_getchild_t)TR_GET_CHILD)(tr_row_vg[9], 0);
+        if (tv) orig_tv(tv, 3, iir_lbl[v], 1);
+    }
+    /* v11.17: silicon proof.  The driver's es9038_test single-arg form is a
+     * LIVE register read (report §16.6): `echo 7 > ...` printks
+     * `es9038_i2c_read  index:7,data:0xNN` to dmesg - the read path is
+     * outside every kernel cave.  §16.7's verified table on this unit:
+     * reg 7 = 0x42 = shape 2 + iir_bw 1 (50 kHz), 0x40 = iir_bw 0
+     * (47.44 kHz), and bit 0 only ever flips inside the stop-mute RMWs
+     * (0x41/0x43).  The chip answers only with the rails up - so this is
+     * meaningful during playback; a NACK window while paused says so too.
+     * dlog is O_APPEND, so the child's >> lands after the flushed marker
+     * and the parent's next line lands after the child's (the reapply
+     * cget harvest has run this way since v11.4). */
+#if !DPSMOD_FINAL
+    L("IIR: reg7 readback window (expect data:0x%02x/0x%02x):",
+      0x40 | (v << 1), 0x41 | (v << 1));
+    sh("echo 7 > " TESTNODE ";dmesg | tail -n 5 >> /data/mod/dpsmod.log");
+    L("IIR: reg7 readback window end");
+#endif
+}
+
+/* v11.1: the framework routes a tap to the deepest view with a touch
+ * listener (view->0x58, what lg_view_set_touch_listen 0x4764a0 sets).  The
+ * stock rows get theirs through the framework's own row attach; the
+ * dispatcher's generic path (rows >= 9) leaves the view WITHOUT one, so
+ * taps on row 9 never reached anything (v11 log: the row renders, the
+ * title is ours, but no "IIR: row click" line).  Give row 9's viewgroup
+ * OUR listener directly from tr_create: the tap calls the worker, no
+ * selection/interceptor/node-store involvement at all. */
+static void row9_touch(void *view, int a, int b, int c)
+{
+    (void)view; (void)a; (void)b; (void)c;
+    iir_case_worker();
+}
+
+/* ---------------- dps-l2-rea settings v1 (spec §2.3/§2.4): rows 10..13 --------
+ * Row 10 DPLL Bandwidth (picker {15,10,5,1,Off} -> amixer 'ES9038_PRO Set
+ * Dpll', kernel H3 accepts 0, H4 gives the readback), rows 11..13 the three
+ * reg-13 cycle rows (Jitter Eliminator / Dither / THD Compensation), applied
+ * through es9038_test as one composed [7:5] byte (kernel H2 MERGE13 folds
+ * them into the reg cache; the image default 0xE0 = jitter On, dither Off,
+ * THD Off composes from the absent-file defaults above). */
+
+static const int dpll_val[5] = { 15, 10, 5, 1, 0 };
+static const char16_t *const dpll_entry_lbl[5] = {      /* the picker list */
+    u"DPLL 15", u"DPLL 10", u"DPLL 5", u"DPLL 1", u"DPLL Off",
+};
+static const char16_t *const dpll_row_lbl[5] = {        /* the settings row title */
+    u"DPLL Bandwidth: 15", u"DPLL Bandwidth: 10", u"DPLL Bandwidth: 5",
+    u"DPLL Bandwidth: 1", u"DPLL Bandwidth: Off",
+};
+static const char16_t *const jit_lbl[2]  = { u"Jitter Eliminator: Off", u"Jitter Eliminator: On" };
+static const char16_t *const dith_lbl[2] = { u"Dither: Off",              u"Dither: On" };
+static const char16_t *const thd_lbl[2]  = { u"THD Compensation: Off",    u"THD Compensation: On" };
+
+/* live, state-carrying titles for tr_wrap_lbl and the workers' updates */
+static const char16_t *row_label(int row)
+{
+    switch (row) {
+    case 9:  return iir_lbl[iir_state()];
+    case 10: return dpll_row_lbl[dpll_cur()];
+    case 11: return jit_lbl[flag_state(MOD13_JIT, 1)];
+    case 12: return dith_lbl[flag_state(MOD13_DITH, 0)];
+    case 13: return thd_lbl[flag_state(MOD13_THD, 0)];
+    default: return NULL;
+    }
+}
+
+/* the rows 11..13 cycle worker: clone of iir_case_worker's shape (300 ms
+ * debounce, state file, apply, title update via TR_GET_CHILD/orig_tv), but
+ * the apply is one composed reg-13 byte through es9038_test (spec §2.4). */
+static void reg13_case_worker(int which)     /* 0 = jit, 1 = dith, 2 = thd */
+{
+    static uint32_t last_t[3];
+    uint32_t now = now_ms();
+    if (now - last_t[which] < 300) return;
+    last_t[which] = now;
+    static const char *const path[3] = { MOD13_JIT, MOD13_DITH, MOD13_THD };
+    static const int dflt[3] = { 1, 0, 0 };
+    int v = flag_state(path[which], dflt[which]) ^ 1;
+    FILE *f = fopen(path[which], "w");
+    if (f) { fprintf(f, "%d\n", v); fclose(f); }
+    L("reg13: row %d -> %s (compose + es9038_test)", 11 + which, v ? "On" : "Off");
+    reg13_apply();
+    int row = 11 + which;
+    if (orig_tv && tr_row_vg[row]) {
+        void *tv = ((tr_getchild_t)TR_GET_CHILD)(tr_row_vg[row], 0);
+        if (tv) orig_tv(tv, 3, row_label(row), 1);
+    }
+#if !DPSMOD_FINAL
+    L("reg13: readback window (expect data:0x%02x):",
+      (flag_state(MOD13_DITH, 0) ? 0 : 0x80) | (flag_state(MOD13_THD, 0) ? 0 : 0x40) |
+      (flag_state(MOD13_JIT, 1) ? 0x20 : 0));
+    sh("echo 13 > " TESTNODE ";dmesg | tail -n 3 >> /data/mod/dpsmod.log");
+    L("reg13: readback window end");
+#endif
+}
+
+static void jit_case_worker(void)  { reg13_case_worker(0); }
+static void dith_case_worker(void) { reg13_case_worker(1); }
+static void thd_case_worker(void)  { reg13_case_worker(2); }
+
+/* ---- adapter slot wrappers: poked into the identified play-settings adapter ---- */
+static void *tr_poked_adapter;
+static tr_vmethod_t tr_orig_cnt, tr_orig_lbl;
+
+static int tr_wrap_cnt(void *self)
+{
+    int n = tr_orig_cnt(self, 0);
+    if (self == tr_poked_adapter && n == 9) n = 14;   /* settings v1 §2.2: rows 0..13 */
+    return n;
+}
+
+static void *tr_wrap_lbl(void *self, int row)
+{
+    const char16_t *s = row_label(row);               /* settings v1: rows 9..13 ours */
+    if (s) return (void *)(uintptr_t)s;
+    return (void *)(uintptr_t)tr_orig_lbl(self, row);
+}
+
+/* ---------------- dps-l2-rea v12: the Digital Filter picker ----------------
+ * (mechanism: report §18.)  The settings sub-lists reconfigure the EXISTING
+ * listview in place: the "Up..." case 0x4a47a0 re-points the LV's data
+ * source (+0x94) and selection (+0x9c) and the row-create loop re-runs;
+ * the language screen 0x4a50e0 does the same and parks its own key tail
+ * in the LV's +0x8c.  Our play-settings adapter object is the switchboard:
+ * every row-create/refresh/mover reads +0x2c (label) and +0x30 (count)
+ * live through its slots, so swapping those two slots on the SAME object
+ * turns the screen into the 8-filter list; the +0x94 call re-runs the row
+ * creation, and swapping back (with the +0x9c selection) restores the
+ * settings list exactly the way "Up..." does.  ENTER applies through the
+ * same path the boot reapply uses - data 33 (the saved filter index) plus
+ * the Digital Filter mixer - and the close rebuild re-pulls every label
+ * (row 9 = the IIR title via tr_wrap_lbl, row 1's value via the my_tv
+ * hook, both reading live state). */
+static int lv_passthru(void *lv, int event);   /* forward: reinstalled at close */
+static int picker_tail(void *lv, int event);   /* forward: installed by open */
+
+static const char *const filt8_name[8] = {
+    "Fast Min-Phase", "Slow Min-Phase", "Fast Linear", "Slow Linear",
+    "Apodizing", "Hybrid", "Brickwall", "NOS",
+};
+typedef int (*data_set_t)(int key, int val);
+#define TR_DATA_SET 0x4209c0               /* lg_system_data_set */
+#define TR_ROW_BOUND 0x4a6214              /* sltiu v0,s2,9 inside the row-create
+                                             dispatcher (0x4a5c00): rows < 9 get
+                                             the stock per-row WIDGET wiring;
+                                             poked to a 0-bound while the picker
+                                             lives so every row takes the plain
+                                             viewgroup+title path (the one that
+                                             builds the IIR row daily) */
+#define TR_ROW_BOUND_9 0x2e420009           /* the stock instruction word */
+#define TR_ROW_BOUND_0 0x2e420000           /* sltiu v0,s2,0 - never true */
+#define TR_SET_CONTENT 0x457e80            /* lg_activity_set_content_view: the
+                                             tail of stock's "Up..." case - THE
+                                             screen-level repaint after an
+                                             in-place LV reconfigure.  The
+                                             instance comes from the app's own
+                                             chain (see picker_show), never a
+                                             build-time address. */
+
+static int picker_active;
+
+/* settings v1 §2.3: the v12 filter picker generalized into instances - the
+ * filter list (opened from row 1) and the DPLL list (opened from row 10).
+ * Everything else (adapter swap, row-bound 0 poke, cache clear, router wrap,
+ * repaint, opening-release swallow, close/restore sequence) is instance-
+ * agnostic and shared. */
+typedef struct picker_inst {
+    int n;                                    /* entry count */
+    const char16_t *(*lbl)(int i);            /* entry label */
+    int  (*cur)(void);                        /* initial highlight */
+    void (*apply)(int i);                     /* apply entry i */
+    int restore_row;                          /* settings row to re-select at close */
+} picker_inst_t;
+static const picker_inst_t *pk;               /* the open instance (NULL: settings) */
+static int picker_restore_row;                /* close selection */
+
+static uint32_t my_click_table[14];       /* the relocated case table (row_init
+                                             pokes the row-1 dispatch to read it;
+                                             entries are target - GP_APP) - defined
+                                             here because the picker neutralizes it
+                                             while the sub-list owns the screen */
+static uint32_t my_click_saved[14];
+static int picker_close_pending;          /* still neutralized after a close: the
+                                             closing tap's parallel row-1 dispatch
+                                             may be in flight; the passthru restores
+                                             it on the next key */
+
+static uint32_t picker_open_ms;         /* v12.3: when the picker opened - the
+                                          opening tap's release arrives at the
+                                          tail a tap-hold later and must not
+                                          read as a pick */
+static int picker_enter_swallowed;
+
+static void picker_click_table_off(void)
+{
+    for (int i = 0; i < 14; i++) {
+        my_click_saved[i] = my_click_table[i];
+        my_click_table[i] = TR_EXIT_STUB - GP_APP;   /* the stock inert case (rows
+                                                        2/4 use exactly this entry) */
+    }
+    L("v12.1: click table neutralized (every case -> the return-0 epilogue)");
+}
+
+static void picker_click_table_on(void)
+{
+    for (int i = 0; i < 14; i++) my_click_table[i] = my_click_saved[i];
+    L("v12.1: click table restored");
+}
+
+static int picker_count(void *self, int arg)
+{
+    (void)self; (void)arg;
+    return pk ? pk->n : 8;                    /* settings v1 §2.3: the open instance's count */
+}
+
+static void *picker_label(void *self, int row)
+{
+    (void)self;
+    if (!pk || row < 0 || row >= pk->n) return (void *)(uintptr_t)u"?";
+    return (void *)(uintptr_t)pk->lbl(row);
+}
+
+static void picker_adapter_swap(int on)
+{
+    if (!tr_poked_adapter) return;
+    *(tr_vmethod_t *)((char *)tr_poked_adapter + 0x2c) =
+        on ? (tr_vmethod_t)picker_label : (tr_vmethod_t)tr_wrap_lbl;
+    *(tr_vmethod_t *)((char *)tr_poked_adapter + 0x30) =
+        on ? (tr_vmethod_t)picker_count : (tr_vmethod_t)tr_wrap_cnt;
+    L("v12: adapter slots -> %s", on ? "picker (sub-list)" : "settings (14 rows)");
+}
+
+/* v12.10: resolve the running activity instance the app's own way (the
+ * accessor chain of lg_get_cur_activity_name), with validation. */
+static void *picker_cur_activity(void)
+{
+    uint32_t b = *(uint32_t *)(uintptr_t)0x76a214;
+    if (b < 0x71f810 || b > 0x797b70) return NULL;
+    void *inst = *(void **)(uintptr_t)(b - 0x4d0);
+    if (!inst) return NULL;
+    uint32_t nm = *(uint32_t *)((char *)inst + 0x50);
+    if (nm < 0x680000 || nm >= 0x6a0000) return NULL;
+    return inst;
+}
+
+/* v12.4/v12.5/v12.6: the missing show call.  Stock's in-place list switch
+ * ("Up...", 0x4a47a0) ends with lg_activity_set_content_view - the
+ * screen-level repaint.  The function takes TWO args: (instance, content
+ * view).  It clears the window's content container, re-adds the given
+ * view, and re-adds the topbar (instance+0x34) - the full repaint.  Both
+ * stock call sites render as one-arg in the decompiler (a dropped-a1
+ * artifact, the same one that hid lg_create_object's name arg), so v12.4/
+ * v12.5 called it with garbage in a1 and crashed inside add_view; the
+ * instance chain and validation were correct all along.  Stock's tail
+ * call passes instance->0x11c as the content view - the reconfigured
+ * settings viewgroup - and so do we. */
+static void picker_show(void)
+{
+    void *inst = picker_cur_activity();
+    if (!inst) { L("v12.5: no current activity instance - repaint skipped"); return; }
+    void *content = *(void **)((char *)inst + 0x11c);
+    if (!content) { L("v12.6: instance %p has no content view - repaint skipped", inst); return; }
+    L("v12.6: set_content_view(%p, content %p) - screen repaint", inst, content);
+    ((int (*)(void *, void *))TR_SET_CONTENT)(inst, content);
+}
+
+/* v12.8: invalidate the LV's OWN row-view cache.  The refresh's cache
+ * getter (FUN_0047c8c0) matches prep-list items by ROW INDEX and returns
+ * the cached view whenever one exists - v12.7 proved the stock
+ * lg_activity_prep_list_clear (reached via the global context) doesn't
+ * touch this LV's lv+0x6c: the close's rebuild created rows 0..6, the
+ * open's created none.  Zero each item's view field (the exact field the
+ * getter tests: `*item != 0`) so every lookup misses and the rebuild
+ * creates fresh rows through lv+0x98, which reads labels from the LIVE
+ * adapter slots.  The orphaned old views stay attached until set_adapter
+ * clears the rows container immediately after. */
+static void picker_cache_clear(void *lv)
+{
+    char *prep = *(char **)((char *)lv + 0x6c);
+    if (!prep) { L("v12.8: LV has no prep-list (nothing to clear)"); return; }
+    tr_vmethod_t cnt = *(tr_vmethod_t *)(prep + 0x30);
+    tr_vmethod_t get = *(tr_vmethod_t *)(prep + 0x2c);
+    if (!cnt || !get) { L("v12.8: prep-list slots missing (cnt=%p get=%p)",
+                          (void *)(uintptr_t)cnt, (void *)(uintptr_t)get); return; }
+    int n = cnt(prep, 0);
+    if (n < 0 || n > 64) n = 64;
+    int cleared = 0;
+    for (int i = 0; i < n; i++) {
+        int *item = (int *)(void *)(intptr_t)get(prep, i);
+        if (item && item[0]) { item[0] = 0; cleared++; }
+    }
+    L("v12.8: invalidated %d/%d cached row views on the LV prep-list %p",
+      cleared, n, (void *)prep);
+}
+
+/* v12.10: the screen router.  The settings screen's outer viewgroup carries
+ * its own key handler (outer+0x5c - the per-screen router that stock's
+ * "Up..." case swaps when changing lists).  It fires the stock row
+ * activations BY SELECTION: picker row 4's ENTER started the Equaliser
+ * activity (v12.9's log: the pick never reached our tail), row 2's opened
+ * the DSD-gain dialog (v12.8), and its RETURN exits the whole activity to
+ * the launcher.  Wrap it while the picker lives: ENTER and RETURN belong
+ * to the picker (our LV tail sees keys first - proven every round), and
+ * everything else forwards to the stock router unchanged. */
+static void *tr_outer_vg;
+static tr_vmethod_t tr_saved_router;
+
+static int picker_router_wrap(void *self, int event)
+{
+    int code  = event ? *(int *)(void *)((char *)event + 8) : -1;
+    int phase = event ? *(int *)(void *)((char *)event + 4) : -1;
+    if (code == 16 || code == 32) {
+        /* v12.11: the router (0x4a6d20) is a RELEASE-phase dispatch over
+         * the settings screen's own case table (0x695294, gp-relative
+         * entries) plus the activity back - it does NOT forward keys;
+         * its RETURN VALUE gates the framework's view-tree delivery.
+         * v12.10's return-1 starved our tail (the picker opened and
+         * navigated, then stuck: no pick, no cancel).  Skip the stock
+         * router for ENTER/RETURN but return NOT-HANDLED: the framework
+         * continues into the view tree, our LV tail gets the key, and
+         * the stock row activations / the launcher-back never run. */
+        if (phase == 2)
+            L("v12.11: router skip code=%d (dispatch suppressed, delivery continues)", code);
+        return 0;
+    }
+    return tr_saved_router ? tr_saved_router(self, event) : 0;
+}
+
+static void picker_close(void *lv)
+{
+    picker_adapter_swap(0);
+    tr_vmethod_t m94 = *(tr_vmethod_t *)((char *)lv + 0x94);
+    tr_vmethod_t m9c = *(tr_vmethod_t *)((char *)lv + 0x9c);
+    /* v12.9: restore the stock row wiring (the bound back to 9) BEFORE the
+     * settings rebuild - the settings rows need their per-row widgets. */
+    if (poke(TR_ROW_BOUND, TR_ROW_BOUND_9))
+        L("v12.9: row-bound RESTORE failed - settings rows will be plain!");
+    else
+        L("v12.9: row bound restored -> 9");
+    /* v12.8: same on the way back - the cache now holds the PICKER's rows. */
+    picker_cache_clear(lv);
+    L("v12.5: close - set_adapter back to the settings list");
+    if (m94) m94(lv, (int)(intptr_t)tr_poked_adapter);   /* re-run the row create with 10 rows */
+    /* v12.12: stock's "Up..." case sets the SCROLL before the selection
+     * (case 0x4a47a0: `*(lv+0xcc) = scroll` precedes the +0x9c call); the
+     * reversed order let the selection-mover clamp against the picker's
+     * stale viewport after scrolled sessions - the focus sometimes landed
+     * one row off (DSD Gain instead of Digital Filter).  Scroll first,
+     * then select - stock's order. */
+    *(int *)((char *)lv + 0xcc) = 0;
+    L("v12.5: close - scroll home, then the selection to the opener row (%d)", picker_restore_row);
+    if (m9c) m9c(lv, picker_restore_row);   /* settings v1 §2.3: row 1 (filter) or 10 (DPLL) */
+    *(tr_vmethod_t *)((char *)lv + 0x8c) = (tr_vmethod_t)lv_passthru;
+    picker_active = 0;
+    if (tr_outer_vg && tr_saved_router) {
+        *(tr_vmethod_t *)((char *)tr_outer_vg + 0x5c) = tr_saved_router;
+        L("v12.10: screen router restored (%p)", (void *)(uintptr_t)tr_saved_router);
+    }
+    tr_outer_vg = NULL;
+    tr_saved_router = NULL;
+    picker_show();                              /* repaint the settings list */
+    /* the click table stays neutralized: the closing tap's parallel row-1
+     * dispatch may still be in flight, and restoring here could re-open
+     * the picker mid-drain.  The passthru restores it on the next key. */
+    picker_close_pending = 1;
+    L("v12.1: picker closed - settings list restored (m94=%p m9c=%p, table restore pending)",
+      (void *)(uintptr_t)m94, (void *)(uintptr_t)m9c);
+}
+
+/* settings v1 §2.3: the FILTER instance's apply (was picker_apply) */
+static void filt_apply(int i)
+{
+    uint32_t t0 = now_ms();
+    ((data_set_t)TR_DATA_SET)(33, i);       /* the cycler's saved-index data id */
+    char cmd[128];
+    snprintf(cmd, sizeof cmd, "amixer -q cset " MIXER " %d", mixer_of[i]);
+    int st = sh(cmd);
+    L("v12: applied filter %d ('%s'): data33 + mixer %d (status %d, %u ms)",
+      i, filt8_name[i], mixer_of[i], st, now_ms() - t0);
+    /* v12.12: silicon proof, the IIR row's instrument: the driver's
+     * es9038_test single-arg read printks the live reg 7 (§16.6) - the
+     * filter_shape bits [7:5] should now read the mixer value (NOS rides
+     * the programmable-FIR path, reg 37, instead).  The kernel tail lands
+     * between the markers (dlog is O_APPEND). */
+#if !DPSMOD_FINAL
+    L("v12.12: filter reg-7 readback window (expect shape [7:5] = %d):", mixer_of[i]);
+    sh("echo 7 > /sys/devices/platform/jz-i2c.1/i2c-1/1-0048/es9038_test;"
+       "dmesg | tail -n 4 >> /data/mod/dpsmod.log");
+    L("v12.12: filter readback window end");
+#endif
+}
+
+/* ---------------- settings v1 §2.3: the DPLL instance ---------------- */
+static const char16_t *filt_entry_lbl(int i)
+{
+    if (i < 0 || i >= NFILT) return u"?";
+    return label_of[i];
+}
+
+static int filt_cur(void)
+{
+    int v = orig_get ? orig_get(33) : 0;
+    if (v < 0 || v >= NFILT) v = 0;
+    return v;
+}
+
+static const char16_t *dpll_entry_label(int i)
+{
+    if (i < 0 || i >= 5) return u"?";
+    return dpll_entry_lbl[i];
+}
+
+static int dpll_cur(void)
+{
+    int v = dpll_state();
+    for (int i = 0; i < 5; i++)
+        if (dpll_val[i] == v) return i;
+    return 3;                                /* state 1 = the absent-file default */
+}
+
+static void dpll_apply(int i)
+{
+    if (i < 0 || i >= 5) return;
+    FILE *f = fopen("/data/mod/dpll", "w");  /* written only when the user picks */
+    if (f) { fprintf(f, "%d\n", dpll_val[i]); fclose(f); }
+    char cmd[128];
+    snprintf(cmd, sizeof cmd, "amixer -q cset " MIXER_DPLL " %d", dpll_val[i]);
+    uint32_t t0 = now_ms();
+    int st = sh(cmd);
+    L("v13: applied DPLL %d (status %d, %u ms)", dpll_val[i], st, now_ms() - t0);
+#if !DPSMOD_FINAL
+    L("v13: reg12 readback window (expect dpll nibble %X):", dpll_val[i]);
+    sh("echo 12 > " TESTNODE ";dmesg | tail -n 3 >> /data/mod/dpsmod.log");
+    L("v13: reg12 readback window end");
+#endif
+}
+
+static const picker_inst_t filt_inst = { NFILT, filt_entry_lbl, filt_cur, filt_apply, 1 };
+static const picker_inst_t dpll_inst = { 5,     dpll_entry_label, dpll_cur, dpll_apply, 10 };
+
+static void picker_open(const picker_inst_t *inst);   /* forward */
+
+static void picker_open(const picker_inst_t *inst)
+{
+    if (!tr_lv || !tr_poked_adapter) { L("v12.1: open refused - no lv/adapter yet"); return; }
+    pk = inst;                               /* settings v1 §2.3: the instance owns the screen */
+    picker_restore_row = inst->restore_row;
+    int cur = inst->cur();
+    if (cur < 0 || cur >= inst->n) cur = 0;
+    L("v13: open: instance (restore row %d), %d entries, current index %d",
+      inst->restore_row, inst->n, cur);
+    picker_adapter_swap(1);
+    picker_click_table_off();   /* the parallel row-1 dispatch must no-op while
+                                   the picker owns the screen (v12.0 proved it
+                                   fires regardless of the tail's return value) */
+    tr_vmethod_t m94 = *(tr_vmethod_t *)((char *)tr_lv + 0x94);
+    tr_vmethod_t m9c = *(tr_vmethod_t *)((char *)tr_lv + 0x9c);
+    /* v12.9: plain rows.  The dispatcher wires STOCK per-row widgets for
+     * rows < 9 (the bound: sltiu v0,s2,9 @ 0x4a6214) - v12.8's round proved
+     * our fresh rows inherited them: the DSD-gain dialog hijacked the pick
+     * (the stock row-2 widget handler, the same view-level path as the
+     * balance dialog), and the stock value widgets rode along visually.
+     * Poke the bound to 0 for the picker's lifetime - every row then takes
+     * the generic viewgroup+title path (the one that builds the IIR row
+     * daily: no stock widgets, the title from the live adapter).  The close
+     * restores 9 before rebuilding the settings rows. */
+    if (poke(TR_ROW_BOUND, TR_ROW_BOUND_0))
+        L("v12.9: row-bound poke FAILED - picker rows will carry stock widgets");
+    else
+        L("v12.9: row bound -> 0 (all rows plain while the picker lives)");
+    /* v12.7/v12.8: the refresh reuses CACHED row views - the LV's own
+     * prep-list (lv+0x6c), matched BY ROW INDEX by FUN_0047c8c0.  v12.7's
+     * log proof: the stock prep_list_clear call didn't reach this list
+     * (zero row creates at the open, while the close's rebuild created
+     * rows 0..6).  Invalidate the cached views directly so the getter
+     * misses and set_adapter's refresh re-creates every row from the
+     * swapped adapter slots. */
+    picker_cache_clear(tr_lv);
+    L("v12.5: m94=%p m9c=%p - calling set_adapter (the row rebuild)",
+      (void *)(uintptr_t)m94, (void *)(uintptr_t)m9c);
+    if (m94) m94(tr_lv, (int)(intptr_t)tr_poked_adapter);  /* rebuild rows from the swapped slots */
+    L("v12.5: set_adapter returned - scroll home, then the selection");
+    *(int *)((char *)tr_lv + 0xcc) = 0;                    /* v12.12: scroll first - stock's order */
+    if (m9c) m9c(tr_lv, cur);                             /* highlight the current filter */
+    L("v12.5: selection set - arming the tail");
+    *(tr_vmethod_t *)((char *)tr_lv + 0x8c) = (tr_vmethod_t)picker_tail;
+    picker_active = 1;
+    picker_open_ms = now_ms();
+    picker_enter_swallowed = 0;      /* v12.3: arm the opening-release guard */
+    /* v12.10: wrap the screen router (outer VG +0x5c) so the picker's
+     * ENTER/RETURN can't fire the stock per-selection activations or the
+     * activity-level back.  The LV tail still sees every key first. */
+    tr_outer_vg = NULL;
+    tr_saved_router = NULL;
+    void *inst2 = picker_cur_activity();
+    if (inst2) {
+        tr_outer_vg = *(void **)((char *)inst2 + 0x11c);
+        if (tr_outer_vg) {
+            tr_saved_router = *(tr_vmethod_t *)((char *)tr_outer_vg + 0x5c);
+            *(tr_vmethod_t *)((char *)tr_outer_vg + 0x5c) = (tr_vmethod_t)picker_router_wrap;
+            L("v12.10: screen router wrapped (outer=%p saved=%p)",
+              tr_outer_vg, (void *)(uintptr_t)tr_saved_router);
+        } else L("v12.10: no outer viewgroup - the router stays stock!");
+    } else L("v12.10: no activity instance - the router stays stock!");
+    L("v12.5: state armed - calling the screen repaint");
+    picker_show();                           /* v12.4: the screen-level repaint */
+    L("v12.1: picker open done");
+}
+
+static int picker_tail(void *lv, int event)
+{
+    int phase = event ? *(int *)(void *)((char *)event + 4) : -1;
+    int code  = event ? *(int *)(void *)((char *)event + 8) : -1;
+    int sel   = *(int *)((char *)lv + 0x74);
+    if (code == 16 || code == 32)
+        L("v12.1: picker key, code=%d phase=%d sel=%d", code, phase, sel);
+    /* v12.0's lesson: the row-1 click dispatch fires in parallel and ignores
+     * the tail's return value, so double-firing is prevented by neutralizing
+     * the click TABLE (picker_open), not by returning handled here.  Acting
+     * on the release only (the stock language-screen idiom, 0x4a55a0) keeps
+     * the opening tap's tail deliveries - whichever phase arrives first -
+     * from being mistaken for a pick. */
+    if (phase != 2) return 0;
+    /* v12.3: the opening tap's release.  v12.2 proved the press's
+     * handled-return does NOT suppress it once the open has reconfigured
+     * the LV mid-tap (the set_adapter call resets the tap state - the
+     * release reached the fresh tail in both v12.1 and v12.2).  Swallow
+     * exactly the first ENTER-release after an open; every later one is
+     * a real pick.  The elapsed-ms in the log separates the opening
+     * swallow from a swallowed real pick if some ordering ever skips the
+     * opening release - one extra tap, harmless, and visible. */
+    if (code == 16 && !picker_enter_swallowed) {
+        picker_enter_swallowed = 1;
+        L("v12.3: opening ENTER-release swallowed (%u ms after open)",
+          now_ms() - picker_open_ms);
+        return 1;
+    }
+    if (code == 16) {                          /* ENTER: apply + close */
+        if (pk && sel >= 0 && sel < pk->n) pk->apply(sel);
+        else L("v12.1: picker ENTER, sel=%d out of range - closing only", sel);
+        picker_close(lv);
+        return 1;
+    }
+    if (code == 32) {                          /* RETURN: close, no change */
+        L("v12.1: picker RETURN - cancel");
+        picker_close(lv);
+        return 1;
+    }
+    return 0;
+}
+
+/* v12.1: entered from tr_case1_stub on the row-1 click dispatch - the open
+ * point.  (v12.0 tried opening from the LV tail; the parallel dispatch
+ * proved the tail's return value doesn't gate it, so the open moved here,
+ * mirroring how stock opens the balance dialog from its own case.) */
+static void picker_case_worker(void)
+{
+    L("v12.1: filter case dispatch -> the picker");
+    if (picker_active) { L("v12.1: already open - repeat dispatch ignored"); return; }
+    if (!tr_lv || !tr_poked_adapter) { L("v12.1: no lv/adapter yet - nothing to open"); return; }
+    picker_open(&filt_inst);
+}
+
+/* settings v1 §2.3: row 10's ENTER opens the DPLL instance (same shape) */
+static void dpll_picker_case_worker(void)
+{
+    L("v13: DPLL case dispatch -> the picker");
+    if (picker_active) { L("v13: already open - repeat dispatch ignored"); return; }
+    if (!tr_lv || !tr_poked_adapter) { L("v13: no lv/adapter yet - nothing to open"); return; }
+    picker_open(&dpll_inst);
+}
+
+/* ---------------- settings v1.1: the DSD-Gain-style scale dialogs -----------
+ * Rows 9 (IIR) and 10 (DPLL) move from cycle/sub-list to the stock "adjust"
+ * dialog - the scale-with-values popup the DSD Gain row (settings-screen key
+ * router case 2, 0x4a6e8c) and Channel Balance (case 8) open via
+ * lg_adjust_dialog_create(0x4730e0).  Full decode (sota_report §V26 add.9):
+ *
+ *   lg_adjust_dialog_create(activity, type):
+ *     dlg = lg_create_object(8, "lg_dialog_msg" @0x680c6c)
+ *     (*(dlg+0x70))(dlg, build_fn, close_fn)     stores dlg+0x7c / dlg+0x80
+ *     dlg+0x48 = a 0x88-byte struct (+0x80 = type -> tick image/table,
+ *                                    +0x84 = step count)
+ *     (*(dlg+0x5c))(dlg, activity, 0, 0xd2, 0x140, 0xf0)
+ *         = 0x478e20: lg_dialog_init(dlg, act, x, y, w, h) -> a child window
+ *           on the activity's window, content viewgroup at dlg+0x28, the
+ *           dialog frame views (bg image 0x17), then CALLS the build_fn.
+ *     (*(dlg+0x74))(dlg, key_fn)   = lg_view_set_key_listen(dlg+0x28, fn)
+ *     (*(dlg+0x78))(dlg, ring_fn)  = lg_view_set_ring_listen(dlg+0x28, fn)
+ *     lg_dialog_set_timeout(dlg, 3000)
+ *
+ *   build (stock 0x472d20): content bg = adjust\bg.png (image id 0xc3);
+ *   ONE bar imageview (the type's 320x30 scale image, e.g. dsd_scale.png -
+ *   ticks AND value text are drawn INTO the image) at (0,0); N pointer
+ *   imageviews (adjust\pointer.png, 8x10) at x = tick_x - 3, y = 5; a value
+ *   label textview (bg image id 0x91 = playing\menu\list_play1.png) at
+ *   (5,5,44,20) whose +0x74 slot sets UTF-16 text.  The tick x tables:
+ *   type 0 @0x686bbc (21), type 1 @0x686c10 (7: 0x38+40i), else @0x686c2c.
+ *
+ *   key (stock 0x472a60): phase 2 release: ENTER(0x10)/0x1000/0x2000/
+ *   RETURN(0x20) -> (*(dlg+0x40))(dlg) (the default close 0x476fa0: flags
+ *   the dialog, the list manager tears it down and calls the close_fn);
+ *   PREV/NEXT (4/8) -> the move.  Phases 3/4 (repeat) also move.
+ *
+ *   move (stock 0x4725a0): per type clamp, store, APPLY LIVE, then the
+ *   pointer-visibility update (0x472160: show ptr[value-1] and
+ *   ptr[value+1], hide ptr[value] - steady state = all visible EXCEPT the
+ *   current, the current shows the bar's own thin tick), the label text
+ *   update (0x4723e0), lg_dialog_set_timeout(dlg, 3000).
+ *
+ * Our clone keeps the whole stock shape but with OUR step counts (4/5), OUR
+ * scale bar images (theme1/adjust/iir_scale.png, dpll_scale.png - drawn by
+ * mod/gen_scale_pngs.py in the exact dsd_scale.png style, values in the
+ * image), OUR state/apply, and NO stock sysdata writes (DSD gain state is
+ * never touched).  Everything is direct calls - ZERO binary patches.
+ * Images load by PATH (lg_image_load 0x45e5e0 in path mode; the id->path
+ * table @0x729344 is read-only in spirit and our files have no ids).
+ * The close does NOT restart the activity (stock does, to repaint - that
+ * would recreate the play-set adapter and lose our v12 poke); instead the
+ * row title is refreshed through the proven TR_GET_CHILD/orig_tv idiom.
+ */
+#define LG_IMAGE_LOAD      0x45e5e0    /* (path, 0): path mode -> bitmap    */
+#define LG_IMAGE_UNLOAD    0x45e660    /* (bitmap)                          */
+#define LG_VW_SET_BG       0x476320    /* (view, bitmap)                     */
+#define LG_VW_ADD_VIEW     0x476c20    /* (viewgroup, view)                 */
+#define LG_VW_SET_VISIBLE  0x476680    /* (view, on) - bit1 of view+0x4c     */
+#define LG_VW_REDRAW       0x4762c0    /* (view)                            */
+#define LG_VW_RANGE2       0x4764c0    /* (view, x, y, w, h)                */
+#define LG_DLG_SET_TIMEOUT 0x477580    /* (dialog, ms)                      */
+#define LG_DLG_MSG_STR     0x680c6c    /* "lg_dialog_msg"                   */
+#define LG_IMAGEVIEW_STR   0x680680    /* "lg_imageview"                    */
+#define LG_TEXTVIEW_STR    0x680664    /* "lg_textview"                     */
+#define LG_RING_PRED       0x472120    /* the stock dialog ring predicate   */
+#define RES_PREFIX "z:\\litegui\\theme1\\adjust\\"
+
+typedef struct {
+    void *dlg;
+    int row;                    /* 9 = IIR, 10 = DPLL                     */
+    int n;                      /* 4 / 5 steps                            */
+    int cur;                    /* current step index                     */
+    void *bar;                  /* the scale-bar imageview                 */
+    void *ptr[5];               /* the pointer imageviews                 */
+    void *lbl;                  /* the value label textview                */
+    void *bar_img, *ptr_img, *bg_img;   /* loaded bitmaps (unload on close)*/
+} scale_t;
+static scale_t sc;
+static int scale_active;
+static uint32_t scale_open_ms;
+
+/* the pointer x tables = tick_x - 3 (stock: tick 59 -> pointer 56) */
+static const int iir_ptr_x[4]  = { 56, 136, 216, 296 };
+static const int dpll_ptr_x[5] = { 56, 116, 176, 236, 296 };
+static const char16_t *const iir_box_lbl[4]  = { u"47.44", u"50", u"60", u"70" };
+static const char16_t *const dpll_box_lbl[5] = { u"15", u"10", u"5", u"1", u"Off" };
+
+/* the stock steady state: every pointer visible EXCEPT the current step
+ * (the current position shows the bar's own thin tick - the stock notch).
+ * Idempotent walk of all N (stock only touches the +-1 neighbors). */
+static void scale_vis(void)
+{
+    for (int i = 0; i < sc.n; i++) {
+        if (!sc.ptr[i]) continue;
+        ((int (*)(void *, int))LG_VW_SET_VISIBLE)(sc.ptr[i], i != sc.cur);
+        ((int (*)(void *))LG_VW_REDRAW)(sc.ptr[i]);
+    }
+}
+
+static void scale_lbl_update(void)
+{
+    if (!sc.lbl) return;
+    const char16_t *t = sc.row == 9 ? iir_box_lbl[sc.cur] : dpll_box_lbl[sc.cur];
+    (*(tr_vmethod_t *)((char *)sc.lbl + 0x74))(sc.lbl, (int)(intptr_t)t);
+    ((int (*)(void *))LG_VW_REDRAW)(sc.lbl);
+}
+
+/* live apply per step - the stock DSD move applies immediately */
+static void scale_apply(void)
+{
+    char cmd[128];
+    if (sc.row == 9) {
+        FILE *f = fopen("/data/mod/iir", "w");
+        if (f) { fprintf(f, "%d\n", sc.cur); fclose(f); }
+        snprintf(cmd, sizeof cmd, "amixer -q cset " MIXER " %d", 9 + sc.cur);
+        int st = sh(cmd);
+        L("scale: IIR -> %s kHz (cset status %d)", iir_khz[sc.cur], st);
+    } else {
+        int v = dpll_val[sc.cur];
+        FILE *f = fopen("/data/mod/dpll", "w");
+        if (f) { fprintf(f, "%d\n", v); fclose(f); }
+        snprintf(cmd, sizeof cmd, "amixer -q cset " MIXER_DPLL " %d", v);
+        int st = sh(cmd);
+        L("scale: DPLL -> %d (cset status %d)", v, st);
+    }
+}
+
+static void scale_move(int delta)
+{
+    int v = sc.cur + delta;
+    if (v < 0 || v >= sc.n) {
+        ((int (*)(void *, int))LG_DLG_SET_TIMEOUT)(sc.dlg, 3000);
+        return;
+    }
+    sc.cur = v;
+    scale_apply();
+    scale_vis();
+    scale_lbl_update();
+    ((int (*)(void *, int))LG_DLG_SET_TIMEOUT)(sc.dlg, 3000);
+}
+
+/* the dialog's key listener.  Like every lg_view key listener it receives
+ * (THE VIEW, event) - here the dialog's content VG; the DIALOG itself is the
+ * view's data (lg_dialog_init's lg_view_set_data), which stock resolves as
+ * *(view+0x20) before calling its +0x40 default close.  We keep sc.dlg. */
+static int scale_key(void *view, void *ev)
+{
+    (void)view;
+    int phase = *(int *)((char *)ev + 4);
+    int code  = *(int *)((char *)ev + 8);
+    if (phase == 2) {
+        if (code == 16 || code == 0x1000 || code == 0x2000 || code == 32) {
+            /* the opening ENTER's release arrives at the fresh listener
+             * (the v12.3 lesson): swallow the first one after the open */
+            if (code == 16 && now_ms() - scale_open_ms < 400) return 1;
+            ((void (*)(void *)) * (void **)((char *)sc.dlg + 0x40))(sc.dlg);
+            return 1;
+        }
+        if (code == 4 || code == 8) { scale_move(code == 4 ? -1 : 1); return 1; }
+        return 1;
+    }
+    if (phase > 1 && phase < 5 && (code == 4 || code == 8)) {
+        scale_move(code == 4 ? -1 : 1);
+        return 1;
+    }
+    return 1;
+}
+
+/* the build callback: runs INSIDE the +0x5c open, after the window + frame
+ * views exist.  Everything below is the stock 0x472d20 shape with our data. */
+static int scale_build(void *dlg)
+{
+    (void)dlg;
+    void *content = *(void **)((char *)sc.dlg + 0x28);
+    if (!content) return -1;
+    ((int (*)(void *, void *))LG_VW_SET_BG)(content, sc.bg_img);
+    /* the bar: one imageview, our 320x30 scale image, at (0,0) */
+    sc.bar = ((tr_create_obj_t)TR_CREATE_OBJ)(5, (const void *)(uintptr_t)LG_IMAGEVIEW_STR);
+    if (sc.bar) {
+        (*(tr_vmethod_t *)((char *)sc.bar + 0x64))(sc.bar, (int)(intptr_t)sc.bar_img);
+        ((int (*)(void *, int, int, int, int))LG_VW_RANGE2)(sc.bar, 0, 0, 320, 30);
+        ((int (*)(void *, void *))LG_VW_ADD_VIEW)(content, sc.bar);
+        ((int (*)(void *))LG_VW_REDRAW)(sc.bar);
+    }
+    /* the pointers: imageview copies of adjust\pointer.png at the tick x - 3 */
+    const int *px = sc.row == 9 ? iir_ptr_x : dpll_ptr_x;
+    for (int i = 0; i < sc.n; i++) {
+        void *p = ((tr_create_obj_t)TR_CREATE_OBJ)(5, (const void *)(uintptr_t)LG_IMAGEVIEW_STR);
+        sc.ptr[i] = p;
+        if (!p) continue;
+        (*(tr_vmethod_t *)((char *)p + 0x64))(p, (int)(intptr_t)sc.ptr_img);
+        ((int (*)(void *, int, int, int, int))LG_VW_RANGE2)(p, px[i], 5, 8, 10);
+        ((int (*)(void *, void *))LG_VW_ADD_VIEW)(content, p);
+        ((int (*)(void *, int))LG_VW_SET_VISIBLE)(p, 1);
+    }
+    /* the value label box: a textview with bg image id 0x91, at (5,5,44,20)
+     * (the stock box from playing\menu\list_play1.png) */
+    sc.lbl = ((tr_create_obj_t)TR_CREATE_OBJ)(5, (const void *)(uintptr_t)LG_TEXTVIEW_STR);
+    if (sc.lbl) {
+        (*(tr_vmethod_t *)((char *)sc.lbl + 0x80))(sc.lbl, 0x91);
+        (*(int (**)(void *, int, int))((char *)sc.lbl + 0x78))(sc.lbl, 14, 14);
+        (*(tr_vmethod_t *)((char *)sc.lbl + 0x7c))(sc.lbl, 1);
+        ((int (*)(void *, int, int, int, int))LG_VW_RANGE2)(sc.lbl, 5, 5, 0x2c, 0x14);
+        ((int (*)(void *, void *))LG_VW_ADD_VIEW)(content, sc.lbl);
+    }
+    scale_vis();
+    scale_lbl_update();
+    return 0;
+}
+
+/* the close callback (the framework calls it during the teardown) */
+static int scale_close(void *dlg, int a, int b, int c)
+{
+    (void)dlg; (void)a; (void)b; (void)c;
+    if (sc.bar_img)  ((void (*)(void *))LG_IMAGE_UNLOAD)(sc.bar_img);
+    if (sc.ptr_img)  ((void (*)(void *))LG_IMAGE_UNLOAD)(sc.ptr_img);
+    if (sc.bg_img)   ((void (*)(void *))LG_IMAGE_UNLOAD)(sc.bg_img);
+    sc.bar_img = sc.ptr_img = sc.bg_img = 0;
+    scale_active = 0;
+    sc.dlg = 0;
+    /* refresh the row title with the (possibly new) value - the stock
+     * restarts the whole activity instead; we must not (the v12 adapter
+     * poke would be lost with a fresh adapter instance) */
+    if (orig_tv && tr_row_vg[sc.row]) {
+        void *tv = ((tr_getchild_t)TR_GET_CHILD)(tr_row_vg[sc.row], 0);
+        if (tv) orig_tv(tv, 3, row_label(sc.row), 1);
+    }
+    L("scale: closed (row %d, final step %d)", sc.row, sc.cur);
+    return 0;
+}
+
+/* returns 1 if the dialog opened (the caller falls back to the old
+ * cycle/picker behavior if not) */
+static int scale_open(int row)
+{
+    if (scale_active) return 1;                 /* already open: swallow    */
+    static uint32_t last_try;
+    if (now_ms() - last_try < 400) return 0;    /* parallel-path debounce   */
+    last_try = now_ms();
+    void *act = picker_cur_activity();
+    if (!act) { L("scale: no current activity"); return 0; }
+    memset(&sc, 0, sizeof sc);
+    sc.row = row;
+    sc.n   = row == 9 ? 4 : 5;
+    sc.cur = row == 9 ? iir_state() : dpll_cur();
+    sc.bar_img = ((void *(*)(const char *, int))LG_IMAGE_LOAD)(RES_PREFIX "iir_scale.png", 0);
+    if (row != 9) sc.bar_img = ((void *(*)(const char *, int))LG_IMAGE_LOAD)(RES_PREFIX "dpll_scale.png", 0);
+    sc.ptr_img = ((void *(*)(const char *, int))LG_IMAGE_LOAD)(RES_PREFIX "pointer.png", 0);
+    sc.bg_img  = ((void *(*)(const char *, int))LG_IMAGE_LOAD)(RES_PREFIX "bg.png", 0);
+    if (!sc.bar_img || !sc.ptr_img || !sc.bg_img) {
+        L("scale: image load FAILED (bar=%p ptr=%p bg=%p)", sc.bar_img, sc.ptr_img, sc.bg_img);
+        if (sc.bar_img) ((void (*)(void *))LG_IMAGE_UNLOAD)(sc.bar_img);
+        if (sc.ptr_img) ((void (*)(void *))LG_IMAGE_UNLOAD)(sc.ptr_img);
+        if (sc.bg_img)  ((void (*)(void *))LG_IMAGE_UNLOAD)(sc.bg_img);
+        return 0;
+    }
+    void *dlg = ((tr_create_obj_t)TR_CREATE_OBJ)(8, (const void *)(uintptr_t)LG_DLG_MSG_STR);
+    if (!dlg) { L("scale: lg_create_object(lg_dialog_msg) FAILED"); return 0; }
+    sc.dlg = dlg;
+    *(void **)((char *)dlg + 0x7c) = (void *)(uintptr_t)scale_build;
+    *(void **)((char *)dlg + 0x80) = (void *)(uintptr_t)scale_close;
+    *(void **)((char *)dlg + 0x48) = &sc;
+    int rc = (*(int (**)(void *, void *, int, int, int, int))
+              ((char *)dlg + 0x5c))(dlg, act, 0, 0xd2, 0x140, 0xf0);
+    if (rc != 0) {
+        L("scale: dialog open FAILED (%d) - unloading images", rc);
+        ((void (*)(void *))LG_IMAGE_UNLOAD)(sc.bar_img);
+        ((void (*)(void *))LG_IMAGE_UNLOAD)(sc.ptr_img);
+        ((void (*)(void *))LG_IMAGE_UNLOAD)(sc.bg_img);
+        sc.bar_img = sc.ptr_img = sc.bg_img = 0;
+        sc.dlg = 0;
+        return 0;
+    }
+    (*(tr_vmethod_t *)((char *)dlg + 0x74))(dlg, (int)(intptr_t)scale_key);
+    (*(tr_vmethod_t *)((char *)dlg + 0x78))(dlg, (int)(intptr_t)(uintptr_t)LG_RING_PRED);
+    ((int (*)(void *, int))LG_DLG_SET_TIMEOUT)(dlg, 3000);
+    scale_active = 1;
+    scale_open_ms = now_ms();
+    L("scale: row %d opened (%d steps, cur %d, dlg %p)",
+      row, sc.n, sc.cur, dlg);
+    return 1;
+}
+
+/* v11.9: the row-9 activation handler.  The stock rows get theirs from the
+ * screen's resource DSL (the 0x38 records register a per-row handler on the
+ * row widget: row 1 = 0x4a6600, row 8 = the dialog case); row 9 was never
+ * given one, which is why ENTER on it did nothing in every build - the
+ * interceptor-side patches were never in the activation path for row 9.
+ * tr_count installs this into the empty slot at screen-open. */
+/* v11.12: the ENTER routing ends at the widget registration records:
+ * the DSL record at 0x711318 (read at screen build) and the runtime
+ * registry record at 0x77c258 both hold 0x4a6600 - and the rows' own
+ * slots are byte-identical class defaults (v11.11 dumps).  Both slots
+ * are in writable RW data.  Overwrite them with this wrapper: sel==9
+ * -> the toggle worker; anything else -> the stock interceptor,
+ * called through under its own t9-gp convention. */
+/* settings v1 §2.2(5): one dispatch table for the five our-rows - the
+ * ENTER paths (widget-record wrapper, wrapped interceptor, LV tail) all
+ * land here.  Every worker is debounced or open-guarded, so the parallel
+ * delivery paths firing together are safe (the row-9 precedent). */
+static void row_enter_dispatch(int sel)
+{
+    if (scale_active) return;                   /* a scale dialog owns the screen */
+    switch (sel) {
+    case 9:  if (!scale_open(9)) iir_case_worker(); break;          /* scale 47.44/50/60/70, else cycle */
+    case 10: if (!scale_open(10)) dpll_picker_case_worker(); break;  /* scale 15/10/5/1/Off, else sub-list */
+    case 11: jit_case_worker(); break;
+    case 12: dith_case_worker(); break;
+    case 13: thd_case_worker(); break;
+    default: break;
+    }
+}
+
+static int row9_enter_wrap(void *a, void *b)
+{
+    int sel = tr_lv ? *(int *)((char *)tr_lv + 0x74) : -1;
+    L("v11.12: widget dispatch, sel=%d", sel);
+    if (sel >= 9 && sel <= 13) { row_enter_dispatch(sel); return 0; }
+    return ((int (*)(void *, void *))0x4a6600)(a, b);
+}
+
+/* v11.3: the ENTER key path.  The listview's key handler (0x47e420, the
+ * constructor's +0x60) handles NEXT/PREV (codes 0x30/0x31) itself and
+ * passes every other key to the view's +0x90 key-listener slot; the pen
+ * handler (0x47e4e0, +0x5c) passes to +0x8c - unused here: this device
+ * has NO touchscreen, only MENU/RETURN/PREV/NEXT/ENTER.  The stock
+ * interceptor 0x4a6600 is installed in one of those slots by the widget
+ * machinery.  Wrap it: the IIR row (sel == 9) is handled directly (the
+ * worker - no bound/case-table dependence at all), everything else goes
+ * to the stock handler with the same self/event, under the same contract
+ * 0x4a6600 itself uses (self->0x120 = the listview, sel at lv+0x74). */
+static tr_vmethod_t tr_orig_enter;
+
+static int wrap_enter(void *self, void *event)
+{
+    void *lvx = *(void **)((char *)self + 0x120);
+    int sel = lvx ? *(int *)((char *)lvx + 0x74) : -1;
+    L("v11.3: ENTER fired, sel=%d", sel);
+    if (sel >= 9 && sel <= 13) { row_enter_dispatch(sel); return 0; }
+    return tr_orig_enter(self, (int)(intptr_t)event);
+}
+
+/* v11.5: selection tracker.  The listview's +0xa0 slot (0x47ca00) returns
+ * lv+0x74 and is called by the framework's draw/select paths; wrapping it
+ * and logging only CHANGES gives the navigation story (PREV/NEXT -> the
+ * movers -> sel N).  Together with the worker's entry line this pins the
+ * exact stage where the ENTER-on-row-9 chain breaks: sel never 9, or
+ * sel 9 but the dispatch never reaches the trampoline, or the trampoline
+ * reached but the worker dies inside. */
+static tr_vmethod_t tr_orig_getsel;
+static int tr_last_sel = -999;
+
+static int wrap_getsel(void *self, int arg)
+{
+    int sel = tr_orig_getsel(self, arg);
+    if (sel != tr_last_sel) {
+        tr_last_sel = sel;
+        L("v11.5: sel -> %d", sel);
+    }
+    return sel;
+}
+
+/* v11.15/v11.16: THE key tail.  The LV's key handler (0x47e4e0) ends with
+ * `if (lv->0x8c == 0) return 0; return (lv->0x8c)(lv, event);` and the
+ * v11.3 hunt proved +0x8c is NULL on this screen - that NULL was the
+ * silent drop for row 9's ENTER.  v11.15 installed this pass-through and
+ * the on-device log proved BOTH halves: ENTER at row 9 reaches the worker
+ * (the routing problem is SOLVED), but the delivery contract is wider
+ * than assumed - the tail sees BOTH the press and the release of every
+ * key, and the movers (code 8) fall into it too, AFTER updating lv+0x74
+ * to the new selection.  So v11.15 toggled twice per tap (press -> 50
+ * kHz, release -> back) and again on NEXT arriving at row 9 and on
+ * RETURN - "kinda works, flips back after a second".
+ * The gate: act only on the ENTER press - translated code 16, sel 9,
+ * and the raw-key wrapper's enter-down flag (set in the same input
+ * thread a moment earlier, strict 1:1 in the log).  Everything else
+ * returns 0 = the stock decline, so the framework's chain (and the
+ * filter row's proven path) is unchanged.
+ * v11.17: the v11.16 dword dumps decoded the event struct - +0 a tick,
+ * +4 the phase word (1 = press, 2 = release, unanimous across every
+ * observed ENTER pair), +8 the code, +c a constant - so the gate now
+ * reads the event's own phase word (self-contained, no cross-thread
+ * dependency) and the raw-key flag stays only as a logged cross-check.
+ * Logging is trimmed to the interesting deliveries: ENTER anywhere,
+ * and anything at row 9. */
+static int lv_passthru(void *lv, int event)
+{
+    int code  = event ? *(int *)(void *)((char *)event + 8) : -1;
+    int phase = event ? *(int *)(void *)((char *)event + 4) : -1;
+    int sel   = *(int *)((char *)lv + 0x74);
+    if (picker_close_pending) {   /* v12.1: restore the click table only after
+                                     the closing tap's parallel dispatch drained */
+        picker_click_table_on();
+        picker_close_pending = 0;
+    }
+    if (code == 16 || (sel >= 9 && sel <= 13))
+        L("v11.17: LV pass-through, code=%d sel=%d phase=%d enter=%d",
+          code, sel, phase, tr_enter_down);
+    if (code == 16 && phase != (tr_enter_down ? 1 : 2))
+        L("v11.17: phase/enter MISMATCH - event word and raw trace disagree");
+    /* v12.2: swallow the filter row's ENTER *release*.  The open lives on
+     * the parallel case dispatch (which ignores tail return values -
+     * v12.0/v12.1 both proved it fires regardless), but the opening tap's
+     * release must never reach the freshly-installed picker tail: v12.1's
+     * log shows it arrive as code=16/phase=2 and self-pick the CURRENT
+     * filter (open -> "pick 0" -> apply-the-same -> close, all inside one
+     * frozen tap - "clicking did nothing, filter didn't switch").
+     * Returning handled on the PRESS suppresses the release's tail
+     * delivery (v12.0-proven) while the dispatch still opens the picker
+     * (v12.1-proven) - so the opening tap lands entirely in the open path
+     * and nothing self-picks, in every dispatch/tail ordering. */
+    if (scale_active) return 1;    /* settings v1.1: the scale dialog owns the keys */
+    if (code == 16 && sel == 1 && !picker_active && phase == 1) return 1;
+    /* settings v1 §2.2(5): all five our-rows act on the ENTER press through
+     * the shared dispatch (row 10's worker is open-guarded, so the parallel
+     * widget/click paths re-firing it after the open are harmless).  The
+     * release falls through; an opened picker swaps the tail (picker_tail),
+     * whose v12.3 opening-release swallow covers the rest. */
+    if (code == 16 && sel >= 9 && sel <= 13 && phase == 1) { row_enter_dispatch(sel); return 0; }
+    return 0;
+}
+
+/* create-path block @ 0x4a6170..0x4a6180; delay slot 0x4a6184 (move s3,v0) stays.
+ * tr_create(a0 = s2 = row index, a1 = s1 = the LISTVIEW).
+ * v11.11: when row 9's view is created, rows 1 and 8 (created earlier in
+ * the loop) are the donors - the v11.10 install ran at the count fetch,
+ * which fires BEFORE the creates (r9 was still nil).  Here the row-9
+ * view exists and the donors are populated: dump the three rows'
+ * absolute handler slots and install our activation handler into every
+ * slot where rows 1 AND 8 both hold app-code (the DSL-registered
+ * activation slots, as distinct from framework class defaults). */
+static void *tr_create(int row, void *listview)
+{
+    (void)listview;
+    tr_cur_row = row;
+    void *vg = ((tr_create_obj_t)TR_CREATE_OBJ)(5, (const void *)TR_VGROUP_STR);
+    if (row >= 0 && row < 16) tr_row_vg[row] = vg;
+    if (row >= 9 && vg) {         /* settings v1 §2.2(5): every our-row gets the handler */
+        void *v1 = tr_row_vg[1], *v8 = tr_row_vg[8];
+        if (v1 && v8) {
+            static const int offs[] = { 0x38, 0x3c, 0x50, 0x54, 0x58,
+                0x5c, 0x60, 0x88, 0x8c, 0x90 };
+#if !DPSMOD_FINAL
+            void *vs[3] = { v1, v8, vg };
+            for (int r = 0; r < 3; r++) {
+                char buf[192]; int n = 0;
+                for (unsigned k = 0; k < sizeof offs / sizeof *offs; k++) {
+                    uint32_t w = *(uint32_t *)((char *)vs[r] + offs[k]);
+                    if (w >= 0x400000 && w < 0x700000)
+                        n += snprintf(buf + n, sizeof buf - n,
+                                      " %02x=%08x", offs[k], w);
+                }
+                buf[n] = 0;
+                L("v11.11: row%d slots:%s", r == 0 ? 1 : (r == 1 ? 8 : row), buf);
+            }
+#endif
+            int installed = 0;
+            for (unsigned k = 0; k < sizeof offs / sizeof *offs; k++) {
+                uint32_t a = *(uint32_t *)((char *)v1 + offs[k]);
+                uint32_t b = *(uint32_t *)((char *)v8 + offs[k]);
+                uint32_t c = *(uint32_t *)((char *)vg + offs[k]);
+                if (a >= 0x480000 && a < 0x4c0000 &&
+                    b >= 0x480000 && b < 0x4c0000 &&
+                    !(c >= 0x480000 && c < 0x4c0000)) {
+                    *(uint32_t *)((char *)vg + offs[k]) =
+                        (uint32_t)(uintptr_t)row9_enter_wrap;
+                    installed++;
+                    L("v11.11: row%d +%02x = our handler (r1=%08x r8=%08x)",
+                      row, offs[k], a, b);
+                }
+            }
+            if (!installed)
+                L("v11.11: no common app-code slot in rows 1+8 - see the dumps");
+        } else {
+            L("v11.11: donors missing at row%d create (r1=%p r8=%p)", row, v1, v8);
+        }
+    }
+    if (tr_tv < 400) L("TRACE create: row=%d vg=%p", row, vg);
+    return vg;
+}
+
+/* label-provider call @ 0x4a61e4..0x4a61f0; delay 0x4a61f4 (move s5,v0) stays.
+ * tr_lbl(a0 = s1 = the LISTVIEW); the row comes from tr_create's sequence.
+ * After the poke, m = tr_wrap_lbl, so row 9 is ours already. */
+static void *tr_lbl(void *lv, int unused)
+{
+    (void)unused;
+    void *adapter = *(void **)((char *)lv + 0x68);
+    tr_vmethod_t m = *(tr_vmethod_t *)((char *)adapter + 0x2c);
+    return (void *)(uintptr_t)m(adapter, tr_cur_row);
+}
+
+/* adapter count call @ 0x47d380..0x47d388; a0 = the LISTVIEW on entry.
+ * Identifies the play-settings list by its first row label ("Up..."), then
+ * POKES the adapter object once: +0x30 -> tr_wrap_cnt (orig+1), +0x2c ->
+ * tr_wrap_lbl (row 9 = the IIR title).  One poke covers every consumer:
+ * the create loop builds 10 rows, the scroll/selection math sees 10, and
+ * the dispatcher's own m0x2c(9) label fetch is safe. */
+static int tr_count(void *lv)
+{
+    void *adapter = *(void **)((char *)lv + 0x68);
+    tr_vmethod_t cnt = *(tr_vmethod_t *)((char *)adapter + 0x30);
+    tr_vmethod_t lbl = *(tr_vmethod_t *)((char *)adapter + 0x2c);
+    int n = cnt(adapter, 0);
+    if (n == 9) {
+        const uint16_t *s = (const uint16_t *)(void *)lbl(adapter, 0);
+        if (s && s[0] == u'U' && s[1] == u'p') {
+            if (adapter != tr_poked_adapter) {
+                tr_poked_adapter = adapter;
+                tr_orig_cnt = cnt;
+                tr_orig_lbl = lbl;
+                *(tr_vmethod_t *)((char *)adapter + 0x30) = (tr_vmethod_t)tr_wrap_cnt;
+                *(tr_vmethod_t *)((char *)adapter + 0x2c) = (tr_vmethod_t)tr_wrap_lbl;
+                L("v11: adapter slots poked (count -> +1, row 9 label ours)");
+                tr_lv = lv;
+                /* v11.5: wrap the listview's get-selection slot (+0xa0,
+                 * 0x47ca00) to log selection changes - the navigation story. */
+                tr_orig_getsel = *(tr_vmethod_t *)((char *)lv + 0xa0);
+                *(tr_vmethod_t *)((char *)lv + 0xa0) = (tr_vmethod_t)wrap_getsel;
+                /* v11.15: install the pass-through into the LV's NULL +0x8c
+                 * decline slot - every key the LV declines (ENTER!) now
+                 * reaches us with the selection one field away. */
+                *(tr_vmethod_t *)((char *)lv + 0x8c) = (tr_vmethod_t)lv_passthru;
+                L("v11.15: LV +0x8c pass-through installed");
+                /* v11.3: hunt the key-listener slot holding the stock
+                 * interceptor 0x4a6600 and wrap it.  lg_view_set_key_listen
+                 * (0x476460) stores into view->0x5c; the listview's own
+                 * +0x5c (0x47e4e0) consumes PREV/NEXT (codes 4/8) and
+                 * passes other keys to +0x8c.  This device has NO
+                 * touchscreen: ENTER is the only activation, so wherever
+                 * the widget machinery installed 0x4a6600, wrap_enter
+                 * handles sel==9 directly and passes everything else to
+                 * the stock handler under its own self->0x120 contract. */
+                void *pa = *(void **)((char *)lv + 0x44);
+                void *cand[6][2] = {
+                    { lv, (void *)0x8c }, { lv, (void *)0x90 }, { lv, (void *)0x5c },
+                    { pa, (void *)0x5c }, { pa, (void *)0x8c }, { pa, (void *)0x90 },
+                };
+                L("v11.3: slot hunt pa=%p: lv(5c=%p 8c=%p 90=%p) pa(5c=%p 8c=%p 90=%p)",
+                  pa,
+                  *(void **)((char *)lv + 0x5c), *(void **)((char *)lv + 0x8c),
+                  *(void **)((char *)lv + 0x90),
+                  pa ? *(void **)((char *)pa + 0x5c) : 0,
+                  pa ? *(void **)((char *)pa + 0x8c) : 0,
+                  pa ? *(void **)((char *)pa + 0x90) : 0);
+                int wrapped = 0;
+                for (int i = 0; i < 6 && !wrapped; i++) {
+                    if (!cand[i][0]) continue;
+                    void **slot = (void **)((char *)cand[i][0] + (int)(intptr_t)cand[i][1]);
+                    if (*slot == (void *)0x4a6600) {
+                        tr_orig_enter = *(tr_vmethod_t *)slot;
+                        *(tr_vmethod_t *)slot = (tr_vmethod_t)wrap_enter;
+                        wrapped = 1;
+                        L("v11.3: interceptor wrapped (obj=%p off=%#x)",
+                          cand[i][0], (int)(intptr_t)cand[i][1]);
+                    }
+                }
+                if (!wrapped) L("v11.3: interceptor slot not found - see the hunt line");
+            }
+            n = 14;
+            L("TRACE count: play-settings list -> 14 rows");
+        }
+    }
+    return n;
+}
+
+/* v12.1: the Digital Filter case is OURS.  The v12.0 round proved the
+ * row-1 click dispatch fires in PARALLEL with the LV +0x8c tail and ignores
+ * its return value (the tail's handled-return swallowed the release but the
+ * stock cycle still ran) - so the open belongs HERE, on the case path,
+ * exactly the way stock opens the balance dialog from its case.  The stub
+ * enters the picker worker, restores the app gp, and exits through the
+ * interceptor's return-0 epilogue.  The stock cycle (0x4a685c) is never
+ * reached - the cycler is fully replaced by the picker, per the user's
+ * design pick.  (v11.6 history: this stub first logged-and-continued to
+ * the stock case to prove the dispatch was live.) */
+extern void tr_case1_stub(void);
+__asm__(
+    ".set noreorder\n"
+    ".globl tr_case1_stub\n"
+    "tr_case1_stub:\n"
+    "lui  $t9, 0\n"                     /* patched at init: %hi(picker_case_worker) */
+    "ori  $t9, $t9, 0\n"                /* patched at init: %lo(picker_case_worker) */
+    "jalr $t9\n"
+    "nop\n"
+    "lui  $gp, 0x77\n"                  /* restore the app's gp (0x772060) */
+    "addiu $gp, $gp, 0x2060\n"
+    "lui  $t9, 0x4a\n"                  /* the interceptor's return-0 epilogue */
+    "ori  $t9, $t9, 0x6688\n"
+    "jr   $t9\n"
+    "nop\n"
+    ".set reorder\n"
+);
+
+/* v11.7: row 9 gets the SAME detour pattern that just proved itself on
+ * row 1 - a stub entered via the (now proven) dispatch, which logs, then
+ * calls the worker DIRECTLY (no trampoline indirection), then exits
+ * through the interceptor's return-0 epilogue.  Row 8 gets a bare
+ * logging stub as the control for the middle rows.  If the dispatch
+ * fires for 9 at all, this toggles. */
+extern void tr_case9_stub(void);
+__asm__(
+    ".set noreorder\n"
+    ".globl tr_case9_stub\n"
+    "tr_case9_stub:\n"
+    "lui  $t9, 0\n"                     /* patched at init: %hi(tr_case9_log) */
+    "ori  $t9, $t9, 0\n"                /* patched at init: %lo(tr_case9_log) */
+    "jalr $t9\n"
+    "nop\n"
+    "lui  $t9, 0\n"                     /* patched at init: %hi(iir_case_worker) */
+    "ori  $t9, $t9, 0\n"                /* patched at init: %lo(iir_case_worker) */
+    "jalr $t9\n"
+    "nop\n"
+    "lui  $gp, 0x77\n"                  /* restore the app's gp */
+    "addiu $gp, $gp, 0x2060\n"
+    "lui  $t9, 0x4a\n"                  /* the interceptor's return-0 epilogue */
+    "ori  $t9, $t9, 0x6688\n"
+    "jr   $t9\n"
+    "nop\n"
+    ".set reorder\n"
+);
+
+extern void tr_case8_stub(void);
+__asm__(
+    ".set noreorder\n"
+    ".globl tr_case8_stub\n"
+    "tr_case8_stub:\n"
+    "lui  $t9, 0\n"                     /* patched at init: %hi(tr_case8_log) */
+    "ori  $t9, $t9, 0\n"                /* patched at init: %lo(tr_case8_log) */
+    "jalr $t9\n"
+    "nop\n"
+    "lui  $gp, 0x77\n"
+    "addiu $gp, $gp, 0x2060\n"
+    "lui  $t9, 0x4a\n"
+    "ori  $t9, $t9, 0x6688\n"
+    "jr   $t9\n"
+    "nop\n"
+    ".set reorder\n"
+);
+
+/* settings v1 §2.2: rows 10..13 - one stub per row, the worker pointer patched
+ * at init (row_init), the app gp restored and the exit through the
+ * interceptor's return-0 epilogue: the proven case9 shape. */
+#define TR_CASE_STUB_ASM(name) \
+    __asm__(".set noreorder\n"                  \
+            ".globl " name "\n"                 \
+            name ":\n"                         \
+            "lui  $t9, 0\n"                     /* patched at init: %hi(worker) */ \
+            "ori  $t9, $t9, 0\n"                /* patched at init: %lo(worker) */ \
+            "jalr $t9\n"                       \
+            "nop\n"                            \
+            "lui  $gp, 0x77\n"                 /* restore the app's gp */ \
+            "addiu $gp, $gp, 0x2060\n"          \
+            "lui  $t9, 0x4a\n"                  /* the interceptor's return-0 epilogue */ \
+            "ori  $t9, $t9, 0x6688\n"           \
+            "jr   $t9\n"                       \
+            "nop\n"                            \
+            ".set reorder\n")
+
+extern void tr_case10_stub(void); TR_CASE_STUB_ASM("tr_case10_stub");
+extern void tr_case11_stub(void); TR_CASE_STUB_ASM("tr_case11_stub");
+extern void tr_case12_stub(void); TR_CASE_STUB_ASM("tr_case12_stub");
+extern void tr_case13_stub(void); TR_CASE_STUB_ASM("tr_case13_stub");
+
+static void tr_case9_log(void)
+{
+    L("v11.7: ROW-9 DISPATCH REACHED - the sel=9 case is entered");
+}
+
+static void tr_case8_log(void)
+{
+    L("v11.7: ROW-8 DISPATCH REACHED (the bound passes for 8)");
+}
+
+/* v11.8: full interceptor instrumentation.  Two detour stubs cover the
+ * two exits of the bound check:
+ *   - the dispatch head (0x4a66ac/b0/b4, sel < bound): tr_stub_dispatch
+ *     replays `move s3,v0`, logs the dispatched sel, sets v0 = our table
+ *     and continues the dispatch at 0x4a66bc (s0 already scaled by the
+ *     delay-slot sll at 0x4a66b8).
+ *   - the reject path (0x4a6684/88/8c, sel >= bound: the epilogue head):
+ *     tr_stub_reject replays gp/v0, logs the declined sel, restores ra
+ *     (the logger clobbers it) and continues the epilogue at 0x4a6694.
+ * Together: every interceptor entry is now either logged as dispatched
+ * or logged as rejected - the missing middle of the ENTER story. */
+static void tr_dispatch_log(void)
+{
+    int sel = tr_lv ? *(int *)((char *)tr_lv + 0x74) : -1;
+    L("v11.8: DISPATCH sel=%d (the bound passed, our table entered)", sel);
+}
+
+static void tr_reject_log(void)
+{
+    int sel = tr_lv ? *(int *)((char *)tr_lv + 0x74) : -1;
+    L("v11.8: BOUND-REJECT sel=%d (the interceptor ran but declined)", sel);
+}
+
+extern void tr_stub_dispatch(void);
+__asm__(
+    ".set noreorder\n"
+    ".globl tr_stub_dispatch\n"
+    "tr_stub_dispatch:\n"
+    "move $s3, $v0\n"                   /* replay the replaced 0x4a66ac */
+    "lui  $t9, 0\n"                     /* patched: %hi(tr_dispatch_log) */
+    "ori  $t9, $t9, 0\n"                /* patched: %lo */
+    "jalr $t9\n"
+    "nop\n"
+    "lui  $v0, 0\n"                     /* patched: %hi(my_click_table) */
+    "ori  $v0, $v0, 0\n"                /* patched: %lo */
+    "lui  $t9, 0x4a\n"                  /* continue the dispatch: 0x4a66bc */
+    "ori  $t9, $t9, 0x66bc\n"
+    "jr   $t9\n"
+    "nop\n"
+    ".set reorder\n"
+);
+
+extern void tr_stub_reject(void);
+__asm__(
+    ".set noreorder\n"
+    ".globl tr_stub_reject\n"
+    "tr_stub_reject:\n"
+    "lw   $gp, 0x18($sp)\n"            /* replay the replaced 0x4a6684 */
+    "move $v0, $zero\n"                 /* replay the replaced 0x4a6688 */
+    "lui  $t9, 0\n"                     /* patched: %hi(tr_reject_log) */
+    "ori  $t9, $t9, 0\n"                /* patched: %lo */
+    "jalr $t9\n"
+    "nop\n"
+    "lw   $gp, 0x18($sp)\n"            /* the logger set its own gp - restore */
+    "lw   $ra, 0x34($sp)\n"            /* replay the replaced 0x4a668c */
+    "lui  $t9, 0x4a\n"                  /* continue the epilogue: 0x4a6694 */
+    "ori  $t9, $t9, 0x6694\n"
+    "jr   $t9\n"
+    "nop\n"
+    ".set reorder\n"
+);
+
+static struct patch row_patches[] = {
+    /* create block: tr_create(row, listview) */
+    { 0x4a6170, 0x8f8580c8, 0 },                    /* lui  t9,%hi(tr_create) */
+    { 0x4a6174, 0x8f998324, 0 },                    /* ori  t9,%lo(tr_create) */
+    { 0x4a6178, 0x24040005, 0x02402021 },            /* move a0,s2 (row) */
+    { 0x4a617c, 0x24a515c8, 0x02202821 },            /* move a1,s1 (listview) */
+    { 0x4a6180, 0x0320f809, 0x0320f809 },            /* jalr t9 (anchor) */
+    { 0x4a6184, 0x00409821, 0x00409821 },            /* delay: move s3,v0 (anchor) */
+    /* label block: tr_lbl(listview, ...) */
+    { 0x4a61e4, 0x8e240068, 0 },                    /* lui  t9,%hi(tr_lbl) */
+    { 0x4a61e8, 0x02402821, 0 },                    /* ori  t9,%lo(tr_lbl) */
+    { 0x4a61ec, 0x8c99002c, 0x02202021 },            /* move a0,s1 (listview) */
+    { 0x4a61f0, 0x0320f809, 0x0320f809 },            /* jalr t9 (anchor) */
+    { 0x4a61f4, 0x0040a821, 0x0040a821 },            /* delay: move s5,v0 (anchor) */
+    /* count call: tr_count(listview) */
+    { 0x47d380, 0x8c840068, 0 },                    /* lui  t9,%hi(tr_count) */
+    { 0x47d384, 0x8c990030, 0 },                    /* ori  t9,%lo(tr_count) */
+    { 0x47d388, 0x0320f809, 0x0320f809 },            /* jalr t9 (anchor) */
+    { 0x47d38c, 0x00000000, 0x00000000 },            /* nop delay (anchor) */
+    /* click bound: rows 0..13 (settings v1 §2.2: sltiu v1,s0,14 = 0x2e03000e) */
+    { 0x4a667c, 0x2e030008, 0x2e03000e },           /* sltiu v1,s0,8 -> 10 */
+    /* v11.9: back to the v11.7 dispatch (in-app, correct gp) - the v11.8
+     * dispatch-head stub crashed (the continuation needs the app's gp
+     * for the gp-relative table entries; the stub had the .so's).  The
+     * question it answered stands: the interceptor only ever runs for
+     * the filter row - ENTER activation is per-row via widget handlers
+     * registered by the resource DSL's 0x38 records, and row 9 has
+     * none.  The fix is the row-9 view slot, below. */
+    { 0x4a66b0, 0x8f828160, 0 },                    /* lw v0,GOT -> lui v0,%hi(my_click_table) */
+    { 0x4a66b4, 0x00108080, 0 },                    /* sll s0,s0,2 -> ori v0,%lo */
+    { 0x4a66b8, 0x24425274, 0x00108080 },            /* addiu -> sll s0,s0,2  (KEEP) */
+    { 0x4a66bc, 0x00508021, 0x00508021 },            /* addu s0,v0,s0 (anchor) */
+    { 0x4a66c0, 0x8e020000, 0x8e020000 },            /* lw   v0,(s0)  (anchor) */
+    { 0x4a66c4, 0x005c1021, 0x005c1021 },            /* addu v0,v0,gp (anchor) */
+};
+
+static void row_init(void)
+{
+    uint32_t fc = (uint32_t)(uintptr_t)tr_create;
+    uint32_t fl = (uint32_t)(uintptr_t)tr_lbl;
+    uint32_t fn = (uint32_t)(uintptr_t)tr_count;
+    row_patches[0].repl = 0x3c190000 | (fc >> 16);
+    row_patches[1].repl = 0x37390000 | (fc & 0xffff);
+    row_patches[6].repl = 0x3c190000 | (fl >> 16);
+    row_patches[7].repl = 0x37390000 | (fl & 0xffff);
+    row_patches[11].repl = 0x3c190000 | (fn >> 16);
+    row_patches[12].repl = 0x37390000 | (fn & 0xffff);
+    uint32_t tbl = (uint32_t)(uintptr_t)my_click_table;
+    /* v11.9: back to the v11.7 in-app dispatch (correct gp - the v11.8
+     * stub jumped back with the .so's gp and crashed on the gp-relative
+     * table entries).  The interceptor only serves the filter row; the
+     * row activation is per-row via the resource DSL's widget handlers,
+     * so the row-9 fix is the view-slot handler (tr_count). */
+    row_patches[16].repl = 0x3c020000 | (tbl >> 16);      /* lui v0 */
+    row_patches[17].repl = 0x34420000 | (tbl & 0xffff);   /* ori v0,v0 */
+    /* row_patches[18] (the sll delay slot) keeps its initializer value. */
+    for (int i = 0; i < 8; i++)
+        my_click_table[i] = *(uint32_t *)(TR_STK_CASES + i * 4);
+    /* v12.1: the filter case -> the picker worker (the stock cycle replaced) */
+    {
+        uint32_t f1 = (uint32_t)(uintptr_t)picker_case_worker;
+        if (poke((uint32_t)(uintptr_t)tr_case1_stub,
+                 0x3c190000 | (f1 >> 16)) ||
+            poke((uint32_t)(uintptr_t)tr_case1_stub + 4,
+                 0x37390000 | (f1 & 0xffff))) {
+            L("v11.6: case1 stub poke failed");
+            return;
+        }
+        my_click_table[1] = (uint32_t)(uintptr_t)tr_case1_stub - GP_APP;
+    }
+    /* v11.7: rows 8 and 9 through the same proven stub pattern */
+    {
+        uint32_t f9l = (uint32_t)(uintptr_t)tr_case9_log;
+        uint32_t f9w = (uint32_t)(uintptr_t)iir_case_worker;
+        uint32_t f8l = (uint32_t)(uintptr_t)tr_case8_log;
+        if (poke((uint32_t)(uintptr_t)tr_case9_stub,
+                 0x3c190000 | (f9l >> 16)) ||
+            poke((uint32_t)(uintptr_t)tr_case9_stub + 4,
+                 0x37390000 | (f9l & 0xffff)) ||
+            poke((uint32_t)(uintptr_t)tr_case9_stub + 16,
+                 0x3c190000 | (f9w >> 16)) ||
+            poke((uint32_t)(uintptr_t)tr_case9_stub + 20,
+                 0x37390000 | (f9w & 0xffff)) ||
+            poke((uint32_t)(uintptr_t)tr_case8_stub,
+                 0x3c190000 | (f8l >> 16)) ||
+            poke((uint32_t)(uintptr_t)tr_case8_stub + 4,
+                 0x37390000 | (f8l & 0xffff))) {
+            L("v11.7: row stub pokes failed");
+            return;
+        }
+        my_click_table[8] = (uint32_t)(uintptr_t)tr_case8_stub - GP_APP;
+        my_click_table[9] = (uint32_t)(uintptr_t)tr_case9_stub - GP_APP;
+    }
+    /* settings v1 §2.2: rows 10..13 through the same proven stub pattern */
+    {
+        static void (*const nr_stub[4])(void) = {
+            tr_case10_stub, tr_case11_stub, tr_case12_stub, tr_case13_stub,
+        };
+        static void (*const nr_work[4])(void) = {
+            dpll_picker_case_worker, jit_case_worker, dith_case_worker, thd_case_worker,
+        };
+        for (int k = 0; k < 4; k++) {
+            uint32_t fs = (uint32_t)(uintptr_t)nr_work[k];
+            if (poke((uint32_t)(uintptr_t)nr_stub[k],
+                     0x3c190000 | (fs >> 16)) ||
+                poke((uint32_t)(uintptr_t)nr_stub[k] + 4,
+                     0x37390000 | (fs & 0xffff))) {
+                L("v13: row %d stub poke failed", 10 + k);
+                return;
+            }
+            my_click_table[10 + k] = (uint32_t)(uintptr_t)nr_stub[k] - GP_APP;
+        }
+    }
+    L("v11.6: click table @%p [0]=%08x [1]=%08x [8]=%08x [9]=%08x [10]=%08x [13]=%08x stub9=%p entry=%p",
+      (void *)my_click_table, my_click_table[0], my_click_table[1],
+      my_click_table[8], my_click_table[9], my_click_table[10], my_click_table[13],
+      (void *)(uintptr_t)tr_case9_stub, (void *)(uintptr_t)iir_case_entry);
+    /* the trampoline's four immediates (absolute relocs are not PIC-legal,
+     * so the asm ships zeros; jr $t9 crosses segments safely) */
+    uint32_t fe = (uint32_t)(uintptr_t)iir_case_entry;
+    uint32_t fw = (uint32_t)(uintptr_t)iir_case_worker;
+    if (poke(fe,     0x3c190000 | (fw >> 16)) ||
+        poke(fe + 4, 0x37390000 | (fw & 0xffff)) ||
+        poke(fe + 16, 0x3c190000 | (TR_EXIT_STUB >> 16)) ||
+        poke(fe + 20, 0x37390000 | (TR_EXIT_STUB & 0xffff))) {
+        L("v11: trampoline poke failed");
+        return;
+    }
+    if (verify(row_patches, N(row_patches), "row patches")) return;
+    if (apply(row_patches, N(row_patches))) return;
+    L("v11: IIR row applied (adapter poke + count/label/click hooks, case @%#x)",
+      (uint32_t)(uintptr_t)iir_case_entry);
+    L("v13: settings v1 rows applied (14-row list: IIR cycle, DPLL picker, 3x reg-13 cycle)");
+}
+
+static void anim_init(void)
+{
+    uint32_t f = (uint32_t)(uintptr_t)hd_step;
+    FILE *ff = fopen("/data/mod/fps", "r");
+    if (ff) {
+        int v;
+        if (fscanf(ff, "%d", &v) == 1 && v >= 10 && v <= HD_N && HD_N % v == 0) hd_fps = v;
+        else L("anim: /data/mod/fps must be 10, 12, 15, 20, 30 or 60 - using %d", hd_fps);
+        fclose(ff);
+    }
+    hd_skip = HD_N / hd_fps;
+    int period = 1000 / hd_fps / 2;                 /* tick twice per frame: no beat/judder */
+    if (period < 10) period = 10;                   /* GUI loop granularity */
+    anim_patches[3].repl = 0x24050000 | period;
+    anim_patches[4].repl = 0x3c190000 | f >> 16;
+    anim_patches[5].repl = 0x37390000 | (f & 0xffff);
+    if (verify(anim_patches, N(anim_patches), "anim patches") || apply(anim_patches, N(anim_patches))) return;
+    L("dpsmod: reel animation patched (hd_step @%#x, %d fps, timer %d ms)", f, hd_fps, period);
+}
+
+#include "keymap.inc"
+
+__attribute__((constructor)) static void dpsmod_init(void)
+{
+    char exe[256] = {0};
+    if (readlink("/proc/self/exe", exe, sizeof exe - 1) <= 0 || !strstr(exe, "hiby_player")) return;
+#if !DPSMOD_FINAL
+    if (access("/data/mod/nodebug", F_OK) != 0) {
+        /* v11.4: append-mode, never truncate - a later boot's shutdown mirror
+         * to the card must not eat the previous session's diagnostics (that
+         * is how the v11.3 test session was lost).  The S92 version reset
+         * cleans the file at each flash, so it stays bounded. */
+        dlog = fopen("/data/mod/dpsmod.log", "a");
+        if (dlog) { fprintf(dlog, "=== boot ===\n"); fflush(dlog); }
+    }
+#endif
+    /* /data/mod/mode: bit0 = code patches (+ boot re-apply), bit1 = label hooks,
+     * bit2 = HD reel animation (default 7) */
+    int mode = 7;
+    FILE *mf = fopen("/data/mod/mode", "r");
+    if (mf) { if (fscanf(mf, "%d", &mode) != 1) mode = 7; fclose(mf); }
+    L("dpsmod v%d (V1.3 player): init in %s, mode %d", VER, exe, mode);
+    km_init();                          /* button remapping: independent of the mode bits */
+    if (!(mode & 7)) { L("dpsmod: mode 0 - loaded, nothing patched"); return; }
+
+    if (mode & 4) anim_init();          /* independent of the filter patches */
+    if (mode & 1) row_init();           /* dps-l2-rea v10: the IIR row */
+
+    if (verify(patches, N(patches), "code patches")) return;
+    if (*(uint32_t *)GOT_DATA_GET != 0x4212c0 || *(uint32_t *)GOT_SET_TV != 0x41fa40) {
+        L("GOT mismatch (%#x %#x) - nothing patched", *(uint32_t *)GOT_DATA_GET, *(uint32_t *)GOT_SET_TV);
+        return;
+    }
+
+    if (mode & 1) {
+        if (apply(patches, N(patches))) return;
+        L("dpsmod: code patches applied (8 entries: 7 filters + NOS)");
+        pthread_t th;
+        if (pthread_create(&th, NULL, reapply, NULL) == 0) pthread_detach(th);
+    }
+    if (!(mode & 2)) return;
+
+    if (verify(hook_patches, N(hook_patches), "hooks") || apply(hook_patches, N(hook_patches))) return;
+    L("dpsmod: hook prologues made t9-independent");
+
+    orig_get = (data_get_t)*(uint32_t *)GOT_DATA_GET;
+    orig_tv  = (set_tv_t)*(uint32_t *)GOT_SET_TV;
+    *(uint32_t *)GOT_DATA_GET = (uint32_t)(uintptr_t)my_get;    /* GOT is writable data */
+    *(uint32_t *)GOT_SET_TV   = (uint32_t)(uintptr_t)my_tv;
+    L("dpsmod: 2 GOT hooks applied");
+    /* dps-l2-rea v11.13: the ENTER routing ends at the screen's widget
+     * registration record {0x38, 0x127cc, 0x4a6600, 0x704} at 0x701310 -
+     * INSIDE THE READ-ONLY RX SEGMENT (the exec LOAD runs 0x400000..
+     * 0x70F810; the RW LOAD starts at 0x71F810 - v11.12 wrote to the
+     * unmapped gap between them and crash-looped at init).  Swap the
+     * record's function word (0x701318) via the standard poke() so the
+     * screen build registers OUR wrapper as the handler: sel==9 -> the
+     * IIR toggle worker; everything else -> the stock interceptor. */
+    {
+        if (*(uint32_t *)0x701318 == 0x4a6600) {
+            if (poke(0x701318, (uint32_t)(uintptr_t)row9_enter_wrap)) {
+                L("v11.13: widget record poke failed @0x701318");
+            } else {
+                L("v11.13: widget record 0x701318 -> our wrapper");
+            }
+        } else {
+            L("v11.13: record 0x701318 holds %#x (expected 0x4a6600) - skipped",
+              *(uint32_t *)0x701318);
+        }
+    }
+}

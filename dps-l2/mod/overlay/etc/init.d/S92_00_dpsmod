@@ -1,0 +1,34 @@
+#!/bin/sh
+# DPS-L2 mod: on the first boot of a newly flashed mod version, reset /data/mod state.
+# Runs after S91_early_mount, before S92_03 (player) and S93 (scrobbler).
+# v4 passed the full on-device self-test (all 5 stages) on V1.1; v6 (V1.3 port, same
+# hook technique) starts directly in mode 3; v7 adds bit 2 (60-frame reels) -> mode 7;
+# v8: reel frame rate configurable (/data/mod/fps, default 60). The early-exit safety net in hiby_player.sh stays
+# active. To re-run the staged self-test manually: echo 1 > /data/mod/stage; reboot
+#
+# Every boot: memory reserve for atomic allocations (audio DMA, SD/USB, BT) on this
+# 32 MB box; stock /etc/sysctl.conf leaves the generic 630 KB.  Revert:
+# touch /data/mod/nosysctl
+# NOTE: rcS stops running init scripts at the first one that exits non-zero, and the
+# last one (S99__99__end) clears the reset watchdog - this script must always exit 0.
+VER=42
+case "$1" in
+  start)
+	M=/data/mod
+	mkdir -p $M
+	if [ "$(cat $M/ver 2>/dev/null)" != "$VER" ]; then
+		# old diagnostics only - scrobbler.log / scrobbler.pending (scrobble history) are kept
+		rm -f $M/disable $M/noscrobble $M/crashcount $M/results $M/diag.txt $M/stage
+		for f in $M/*.log; do [ "$f" = $M/scrobbler.log ] || rm -f "$f"; done
+		echo 7 > $M/mode
+		echo done > $M/stage
+		echo $VER > $M/ver
+		echo "$(date) mod version $VER installed (dpsmod 2.0.4 final)" >> $M/boot.log
+		sync
+	fi
+	if [ ! -f $M/nosysctl ]; then
+		echo 1024 > /proc/sys/vm/min_free_kbytes 2>/dev/null
+	fi
+	;;
+esac
+exit 0

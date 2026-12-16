@@ -15,7 +15,7 @@
         "REA_OBJDUMP_COMMAND": "/nix/store/xp6bgs9fzbdy5xxqp6dfxnpv89rgald7-binutils-wrapper-2.46/bin/objdump",
         "REA_PWNTOOLS_PYTHON": "/nix/store/cxh0xb2mpfw9i4vzaxzcwvcfsqiall28-python3-3.14.10-env/bin/python3",
         "REA_RIZIN_COMMAND": "/nix/store/nbapiw6jd9qbj87qflf46mxmb0r2cjqm-rizin-0.9.1/bin/rizin",
-        "REA_UNBLOB_COMMAND": "/nix/store/haxin159z0m9jhbbrs89bf0kj26lzs0h-unblob-26.6.4/bin/unblob",
+        "REA_UNBLOB_COMMAND": "/nix/store/m0sg5kmqsf81rlsacsk7prwc7r98iq1i-unblob-26.6.4/bin/unblob",
         "REA_YARA_COMMAND": "/nix/store/jq8ijg3ssip2xf0qkzb8abpd86wdzf61-yara-4.5.7/bin/yara"
       }
     }

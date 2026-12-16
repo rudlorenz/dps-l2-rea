@@ -1,0 +1,30 @@
+# DPS-L2 button remapping
+#
+# To use: copy this file to  keymap.txt  in the same folder (SD card: dpsmod/),
+# keep the lines you want and remove the "#" in front of them.
+# Changes apply within ~2 s of the next button press - no reboot needed.
+# To go back to the stock layout: delete dpsmod/keymap.txt.
+#
+# Format:   button = action
+#
+# buttons / actions:
+#   menu     MENU   (left, top)
+#   return   RETURN (left, bottom)     also: back
+#   prev     PREW   (right, top)       also: up
+#   next     NEXT   (right, middle)    also: down
+#   enter    ENTER  (right, bottom)    also: ok
+#   power    power button
+#   none     (action only) the button does nothing
+#
+# A button acts exactly like the button it is mapped to, everywhere (menus and
+# Now Playing), including long presses.  The play/pause button can't be remapped.
+# Keep at least one button mapped to "enter" and one to "return", or you can't
+# navigate the menus (fix: edit this file on a computer).
+
+# Example: swap PREW and NEXT
+#prev = next
+#next = prev
+
+# Example: swap MENU and RETURN
+#menu = return
+#return = menu

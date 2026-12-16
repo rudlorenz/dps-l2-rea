@@ -2,9 +2,13 @@
 
 Oriolus DPS-L2 (HiBy "X30", Ingenic X1000 / MIPS32r2, ES9038PRO)
 firmware-analysis workbench, plus the "dpsmod" homebrew project.
-**Findings live in `dps_l2_report.md`** — read its TOC first; this file
-is environment only. `dps-l2/` (untracked) holds firmware images,
-extracted artifacts, mod sources and device log mirrors.
+**Findings live in `dps_l2_report.md`** — read its TOC first; this
+file is environment only. `docs/` holds the preserved evidence
+records (`sota_report.md`, `kernel_research.md`,
+`kernel_research_results.md`, `mmsota_report.md`) — read-only
+history; new findings go into the report itself. `specs/` holds the
+build specs (`settings_v1_spec.md`). `dps-l2/` holds firmware
+images, extracted artifacts, mod sources and device log mirrors.
 
 ## Rules
 
@@ -12,11 +16,13 @@ extracted artifacts, mod sources and device log mirrors.
   including for files under `dps-l2/`.
 - New firmware images go in `dps-l2/firmware/custom/` (e.g.
   `update_<version>.upt`).
-- `dps-l2/` is untracked by design, with exceptions: `dps-l2/firmware/`
-  is tracked (Git LFS for `.upt` images) and `dps-l2/analysis/` is
-  gitignored. Other exceptions can exist per file (e.g. the ESS
-  datasheet PDF) — check `git status` rather than assuming `?? dps-l2/`
-  is correct.
+- `dps-l2/` is mostly untracked by design, with tracked exceptions:
+  `dps-l2/firmware/` (Git LFS for `.upt` images) and `dps-l2/mod/`
+  (the dpsmod sources and build flow); `dps-l2/analysis/` is
+  gitignored, as are the mod build outputs (`dps-l2/mod/out/`,
+  `dps-l2/mod/scrobbler/out/`, `__pycache__/`). Other exceptions can
+  exist per file (e.g. the ESS datasheet PDF) — check `git status`
+  rather than assuming `?? dps-l2/` is correct.
 - Nix flakes see only git-tracked files: `git add` new nix files
   before evaluating.
 - After a `flake.lock` bump, store paths change — re-run
@@ -24,9 +30,18 @@ extracted artifacts, mod sources and device log mirrors.
 
 ## Shells
 
+- **All nix invocations on this machine must pass
+  `--accept-flake-config`** (e.g. `nix develop --accept-flake-config
+  .#ghidra`): the global substituters are unreachable from this
+  network and evals hang without the flake's Yandex-mirror
+  substituter applied.
 - `nix develop` — REA workbench: rea, binwalk, unblob, rizin, yara,
   objdump, `ubireader_*`
 - `nix develop .#ghidra` — adds Ghidra 12.2 + its JDK (deep decompile)
+- `nix develop .#fwbuild` — the dpsmod build environment: zig
+  (mipsel cross via `zig cc`), mkfs.ubifs, python3+fontTools+Pillow;
+  builds `libdpsmod.so`, scrobbled and the full update image
+  (`dps-l2/mod/build_v13.sh` flow)
 
 Files an agent may touch: `pkgs/rea-agents.nix` (REA from the npm
 tarball; update = bump version+hash, rebuild, re-copy the skill into
@@ -38,6 +53,16 @@ REA's Ghidra MIPS lane. The vendored skill is served from
 
 ## Traps (learned the hard way)
 
+- `ubireader_extract_files` **drops file modes/ownership unless
+  `-k`** (which needs root or fakeroot). A rootfs repacked from a
+  plain extraction has *no executable files* — busybox init can't
+  run `/etc/init.d/rcS` and the device boot-loops into the
+  updater, reflashing forever. Extract with
+  `fakeroot -s STATE -- ubireader_extract_files -k …` and run
+  mkfs.ubifs under the same fakeroot state; verify by raw-scanning
+  the image's inode mode histogram (magic `31 18 10 06`, node
+  type 0, mode at common-header+92 via ubi_reader's
+  `UBIFS_INO_NODE_FORMAT`) and comparing against the source image.
 - `.upt` files are **ISO 9660**, not zip.
 - Host binutils `objdump` cannot disassemble MIPS — use rizin.
 - Kernel raw image loads at `0x80010000`:

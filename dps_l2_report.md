@@ -4,30 +4,46 @@ Scope: the three stock firmwares in `dps-l2/firmware/` —
 `L2-V1.1/update.upt`, `L2-V1.2/update.upt`, `L2-V1.3/update.upt`
 (V1.3 = the product baseline; V1.1 = the "good-sounding" reference) —
 plus the `custom/` dpsmod and experiment images. The V1.1 → V1.3
-sound-signature investigation is **resolved to two testable
-mechanisms** (§13.5, §16.5); the current phase is the device
-experiment round (§24) and the residual gateware open items (§26).
+sound-signature investigation is **resolved and shipped**: the
+mechanisms were confirmed on device (§24.7–§24.9), the structural
+fix is the C1 clock-architecture transplant (§25), and the answer
+ships as the settings layer on two firmwares (§29) — with the
+remaining open items collected in §31.
 
-- **Revision 3 (2026-12-13).** This revision supersedes the 2026-12-09
-  text. It merges `sota_report.md` (clock/gateware deep-dive + the
-  built experiment images) and `mmsota_report.md` (codec/userspace/
-  board re-derivation + the V1.2 bisect) into this file, correcting the
-  earlier model where the two reports disproved it. Every load-bearing
-  number was re-verified against the binaries during the merge
-  (ledger + correction list: §25). The two source reports remain in
-  the repo, unmodified, as primary evidence records; `§V…` cites refer
-  to `sota_report.md`, bare `§…` to this file.
+- **Revision 4 (2026-12-16).** This revision makes this file the single
+  comprehensive report. It merges the remainder of `sota_report.md`
+  (§V20–§V26: the device-test rounds, the C1 clock-architecture
+  transplant, the settings-surface deep dive, the kernel space survey,
+  the settings layer and both shipped firmwares) plus
+  `kernel_research.md` (the host-agent research brief) and
+  `kernel_research_results.md` (its results) into the sections they
+  belong to. **Correction convention change with this revision:**
+  superseded claims are rewritten in place — the paragraph now states
+  the corrected fact, not a pointer to a later section. The three
+  source documents remain in the repo, unmodified, under **`docs/`**
+  (alongside `mmsota_report.md`, the parallel-session evidence
+  record merged at revision 3) as primary evidence;
+  `sota_report.md`'s `§V…` numbering is preserved
+  there and cited below only as "sota §V…" where the evidence trail
+  matters. (Revision 3, 2026-12-13, had already merged sota §V1–§V19
+  and `mmsota_report.md` and re-verified every load-bearing number;
+  that ledger's substance is folded into §30.)
 - Dates of analysis: 2026-12-09 (baseline, §1–§12), 2026-12-12/13
   (re-derivation, gateware decode, V1.2 bisect, experiment build),
-  2026-12-13 (cross-verification and this merge).
+  2026-12-13/14 (device-test rounds 1–2, the C1 transplant, the
+  settings-surface decode, the kernel space survey), 2026-12-15
+  (source hunt, settings spec), 2026-12-16 (settings layer v1/v1.1,
+  the build host, both firmwares, this merge).
 - Analysis environment: this repo's flake devshell (REA 7.0.0 MCP +
   binwalk 3.1.0 + binutils + rizin 0.9.1 + vendored `ubi_reader`
-  0.8.16, see `pkgs/ubi-reader.nix`), plus a local apicula clone at
-  `../apicula` for the FPGA bitstream work (§20.8).
+  0.8.16, see `pkgs/ubi-reader.nix`), the `.#fwbuild` devshell
+  (zig 0.17.1 + mkfs.ubifs + python3/fontTools/Pillow — §29.2), plus
+  a local apicula clone at `../apicula` for the FPGA bitstream work
+  (§20.8).
 - Artifacts: `dps-l2/analysis/` (deliberately untracked, §11).
 - All digests below were verified against REA's independent ISO
   inventory and the vendor's own MD5 manifest inside each package, and
-  re-verified for this revision (§25).
+  re-verified across revisions (§30).
 
 ---
 
@@ -65,19 +81,43 @@ Because the ES9038PRO runs with its **jitter eliminator/DPLL
 disabled** (`reg 13 = 0xC0`, never rewritten) in *every* version,
 MCLK phase noise reaches the modulator unfiltered — which is why the
 clock change is audible at all. No level/gain register changed, so
-"louder" is most likely perceptual. The owner's earlier custom builds
-already carried `reg 7 = 0x40` (IIR reverted — verified in their
-kernels, §24.2) and still sounded rough ⇒ the clock step (V1.3) is the
-leading suspect for the residual, with the IIR bit a smaller,
-separately testable candidate.
+"louder" is most likely perceptual.
 
-**Where the work stands:** four **built and audited experiment firmware
-images** (§24) isolate the two clock sub-mechanisms on real hardware —
-`expA` (jitter eliminator re-enable, reg 13 → 0xE0), `expB1` (codec
-lane → 128·fs with firmware-sanctioned divisor codes), `expAB` (both),
-`expA_v11` (the reg-13 patch on stock V1.1, as control) — plus a
-**zero-flash stock V1.2 listen** that isolates the IIR bit with no
-flashing at all. The listening protocol and decision matrix are §24.3.
+**This is no longer a hypothesis — it is settled by the device-test
+rounds (§24.7–§24.9) and fixed in the shipped firmwares:**
+
+1. **The phase-noise mechanism is confirmed.** Enabling the chip's
+   DPLL at successively lower bandwidth (reg 13 → 0xE0, reg 12 →
+   serial bw 5 then 1) improves the sound monotonically, with no
+   unlock at the lowest setting: stock V1.3's harshness/thinness is
+   substantially **jitter from the synthesized (rPLL) clock domain
+   reaching a DPLL-off modulator** — a confirmed, tunable 2-byte
+   kernel patch (the "A2l" set).
+2. **The IIR bit is the "details" knob, not the harshness driver**:
+   the zero-flash V1.2 listen showed 50 kHz reads as "tiny bit more
+   details" with fine highs; the harshness tracks the clock chain.
+3. **V1.3's I2S interface itself is paced by the FPGA's divided,
+   rPLL-derived clock** (the "M-IF" model, confirmed by the B3
+   experiment): V1.1 matches the ES9038PRO datasheet's
+   synchronous-128fs design, V1.3 moved the entire audio chain into
+   the synthesized domain. The ratio alone is not reachable from
+   V1.3 software — which is why the structural fix is a **clock-chain
+   transplant**.
+4. **The structural fix is built and device-verified**: **C1**
+   (§25) = the V1.1 FPGA image + V1.1's 9-bit driver cluster ported
+   into the V1.3-based dpsmod kernel — playback, NOS and shutdown all
+   clean on silicon.
+
+**Where the work stands:** the goal — *"1.1 sound with the details of
+1.3"* — ships as a **settings layer on two firmwares** (§29):
+`update_13_205.upt` (the 1.3-clock base; the DPLL/jitter/dither/THD
+rows tame the synthesized chain) and `update_11_205.upt` (the C1
+1.1-clock base). Five new play-settings rows (IIR Bandwidth and DPLL
+Bandwidth as stock-style scale dialogs, three reg-13 toggles), all
+applied live, persisted in `/data/mod`, silicon-verified via the
+driver's own register read-back. Both images are built and byte-audited
+(§29.5); the 1.3-clock variant's row machinery is device-validated on
+the predecessor `update_205.upt` (§29.4).
 
 ### Contents
 
@@ -93,11 +133,16 @@ flashing at all. The listening protocol and decision matrix are §24.3.
 | 17–19 | dpsmod UI campaign history: 2.0.3 round, filter picker, litegui guide |
 | 20 | The companion FPGA (GW1N-1): driver map, bitstreams, gateware, **clock laws**, protocols, the sa2k lane |
 | 21 | The X30 board model (platform devices, pin maps, machine driver, CGU) |
-| 22 | `hiby_player` internals: libsmartaudio pipeline, EQ/PEQ neutrality |
+| 22 | `hiby_player` internals: libsmartaudio pipeline, EQ/PEQ neutrality, the crossed filter labels |
 | 23 | The litegui framework map (object model, activities, `lg_list`) |
-| 24 | Experiment images, listening protocol, decision matrix, verification |
-| 25 | Verification ledger + corrections applied in this revision |
-| 26 | Open items / next steps |
+| 24 | The experiment campaign: images, listening protocol — **and the device-test results (rounds 1–2, mechanisms confirmed)** |
+| 25 | **C1** — the V1.1 clock-architecture transplant into the V1.3 kernel (build, failures, device-verified v4) |
+| 26 | The settings surface: kernel control inventory, the 204 filter-menu audit, the FIR-table truth |
+| 27 | Kernel space survey: free-space proofs, deadness standard, the hosting traps, new driver decodes |
+| 28 | The kernel source hunt: HiBy GPL path, Ingenic SDK + exact toolchain, sibling devices |
+| 29 | The settings layer (v1/v1.1), this machine as the build host, and the two shipped firmwares |
+| 30 | Verification ledger (this revision) |
+| 31 | Open items / next steps |
 
 ## 1. Package container
 
@@ -208,7 +253,7 @@ is an Altera MAX II/MAX V CPLD programmer** (expected IDCODE
 5M40Z-class part, §20.12). It is **dynamically unreachable on this
 board in both kernels** (the HBC-version gate is hard-wired to 3000),
 so it is a shared-image leftover; whether any MAX V is physically
-populated is a board question (§26). No CPLD was observed in the
+populated is a board question (§31). No CPLD was observed in the
 owner's visual teardown (partial evidence, §20.7).
 
 **Board inventory (owner's visual teardown — partial evidence only;
@@ -524,7 +569,16 @@ Tool inventory added by the 2026-12-12/13 campaign (all in
 | `gowin_fs_diff.py` | companion blob → apicula `.fs` + frame-aligned diff (§20.8) |
 | `hbc_netlist.py`, `hbc_sim.py`, `hbc_run.py`, `hbc_run13.py`, `hbc_decode.py`, `hbc_netlist_analyze.py` | netlist loader, event simulator, V1.1/V1.3 scenario runners (§20.10) |
 | `build_exp_upt.py` | builds the four experiment images (§24) |
-| `upt_audit.py` | re-runs the §25 static proofs; audits/decodes any `.upt` |
+| `build_c1_upt.py` | builds `update_c1.upt` — the C1 transplant; also emits the `runtime_patch_reserves` guard list (§25, §27) |
+| `build_c1s_upt.py` | builds `update_11_205.upt` — C1 kernel + the 45-word settings table (§29.5) |
+| `gen_settings_v1_words.py` | emits/proofs the 45-word C1-S settings table (§29.1) |
+| `deadspace_scan.py` | kernel free-space survey (§27.3; full listing also preserved in `docs/kernel_research.md` Appendix A) |
+| `upt_audit.py` | re-runs the static proofs (§30.1); audits/decodes any `.upt` |
+
+Mod-side generators (in `dps-l2/mod/`, not the analysis tree):
+`gen_scale_pngs.py` (the IIR/DPLL scale bar PNGs, §29.5),
+`gen_turntable_hd.py` (§15.2), the theme tools (`fit_theme.py`,
+`theme_tweaks.py`, `theme_font.py`, `seg7.py`).
 
 REA notes: `inspect_firmware_regions`/`extract_firmware` require
 `REA_FIRMWARE_PRLIMIT_COMMAND` (wired in `modules/devshells.nix`);
@@ -573,7 +627,7 @@ Resolved since the 2026-12-09 revision (evidence in the sections given):
    plumbing + dormant PEQ; FPGA image byte-identical to V1.1's
    (§13.5, §24.2).
 
-Still open (details §26):
+Still open (details §31):
 
 1. Whether a physical SA2000/MAX V CPLD exists on the board — the
    firmware can't answer (the lane is unreachable in both kernels,
@@ -592,8 +646,11 @@ Still open (details §26):
    U-Boot's embedded lzo magic or a small compressed payload —
    undecided. Recovery kernel contents (on-device NAND `0x900000`
    only).
-5. The ears-only experiment round (§24) — the decisive data still to
-   be collected on the device.
+5. On-device validation of the two shipped settings firmwares
+   (`update_13_205.upt`, `update_11_205.upt`) and the
+   suspend/resume + rate-change coherence pass (§31).
+6. The GPL source request to HiBy (and optionally Cayin) — drafted,
+   not yet sent (§28.2).
 
 ## 13. V1.1 → V1.3 diff — the sound-signature investigation, resolved into two firmware steps
 
@@ -610,7 +667,7 @@ See §1 for the full three-version digest table. Build banners:
 
 | | V1.1 | V1.2 | V1.3 |
 |---|---|---|---|
-| Kernel banner | `Linux 3.10.14 (xjh@HiBy-Linux) #2 PREEMPT Fri Jan 22 15:34:24 CST 2021` | `#1 PREEMPT …` (2021-05-12 build) | `Linux 3.10.14 (fkp@HiBy-Linux) #1 PREEMPT Fri Jun 4 16:10:02 CST 2021` |
+| Kernel banner | `Linux 3.10.14 (xjh@HiBy-Linux) #2 PREEMPT Fri Jan 22 15:34:24 CST 2021` | `Linux 3.10.14 (fkp@HiBy-Linux) #1 PREEMPT Wed May 12 16:45:45 CST 2021` | `Linux 3.10.14 (fkp@HiBy-Linux) #1 PREEMPT Fri Jun 4 16:10:02 CST 2021` |
 | hiby_player build string | Dec 30 2020 | **Apr 29 2021 16:44:33** ("HiBy Engine") | Jun 4 2021 16:10:24 (same "HiBy Engine" resource build string as V1.2) |
 
 All three kernels are distinct builds; `UBOOT.BIN` changed only by a
@@ -747,19 +804,30 @@ code-identical; V1.2+'s PEQ surface dormant and flat after factory
 reset, §22.4), the companion chip itself (one GW1N-1 in all versions),
 and **V1.2's FPGA image = V1.1's byte-for-byte**.
 
-Ranked suspects for the audible change:
+Ranked conclusions for the audible change — **resolved by the
+device-test rounds** (§24.7–§24.9; the original pre-round ranking is
+preserved in sota §V19.1):
 
-1. **The V1.3 clock step** (leading suspect for the residual
-   "rough/loud/messy highs"): a synthesized MCLK (rPLL, VCO = 16×
-   reference) replacing a cleanly divided one, plus a deterministic
-   128→256·fs modulator-clocking change — with the chip's jitter
-   eliminator disabled in every version (§16.3), so whatever the
-   companion produces hits the modulator unattenuated. Not revertable
-   in userspace and not touched by the IIR revert — matching the
-   owner's report that the IIR-reverted customs still sounded off.
-2. **The V1.2 IIR step**: datasheet reads as mostly a DSD-path effect
-   (FIR bypassed there); subtle for PCM. The customs data
-   weak-exonerates it as the sole cause (§24.2).
+1. **The V1.3 clock step — confirmed as the harshness driver, via its
+   phase-noise component.** The rPLL-synthesized domain (VCO = 16×
+   reference) replaced a cleanly divided one, and with the chip's
+   jitter eliminator disabled in every version (§16.3) whatever the
+   companion produces hits the modulator unattenuated. On-device A/B
+   showed the improvement is **monotone in DPLL bandwidth** (stock
+   serial bw 15 → 5 → 1, no unlock at 1) — the confirmed, tunable
+   mitigation is the 2-byte A2l register set (reg 13 → 0xE0,
+   reg 12 → 0x1A). Round 2 additionally established that V1.3's
+   **I2S interface itself is FPGA-divider-paced** (the M-IF model):
+   the synthesized domain clocks the whole chain, not just the DAC —
+   the structural fix is the C1 transplant (§25), built and
+   device-verified.
+2. **The V1.2 IIR step — the "details" knob, not the harshness.** The
+   zero-flash V1.2 listen: overall similar to V1.1, highs fine in both
+   IIR positions, 47.44 kHz "a bit more pleasant", 50 kHz "tiny bit
+   more details". V1.3's only reported advantage over V1.1 ("more
+   details") is exactly this bit — so the detail delta and the
+   harshness delta separate cleanly, and both are now UI rows on the
+   shipped firmwares (§29).
 3. **No static level/gain change anywhere** — "louder" is most likely
    perceptual (HF energy), not a gain step.
 
@@ -860,22 +928,22 @@ live-chip baseline results in §16.7.
    never carries them. The parametric EQ remains complete-but-unused
    plumbing in the shipped app; nothing activates it by default.
 
-### 14.4 Refined sound-signature conclusion (superseded by §13.5/§16.5)
+### 14.4 Refined sound-signature conclusion (the Ghidra-lane contribution)
 
 With the app layer's shipped tuning proven unchanged and the new DSP
 machinery proven dormant-by-default, the audible V1.1 → V1.3 change
-is attributed with high confidence to the **kernel-side audio path**:
+was attributed to the **kernel-side audio path** — the step the
+device-test rounds then confirmed (§13.5, §16.5, §24.7–§24.9):
 
 1. **The companion-clock generation (V1.3)** — new gateware,
-   protocol and clocking for DAC MCLK and SPDIF. *(Corrected in
-   revision 3: not "HBC3000-equipped hardware vs V1.1's HBC2500
-   path" — the same GW1N-1 chip in all versions, loaded with a
-   different image; see §16.3, §20.7, §20.10.)*
-2. **ES9038PRO input-source select + SPDIF-in (V1.2)**. *(Corrected:
-   the `Set Dpll`/`THD` controls exist in all versions and are
-   never driven — §16.4; the input-select path is likewise never
-   driven in stock. The register-level verdict is §16.5: reg 7 IIR
-   at V1.2, clock chain at V1.3.)*
+   protocol and clocking for DAC MCLK and SPDIF, on the same GW1N-1
+   chip in all versions (loaded with a different image; §16.3,
+   §20.7, §20.10).
+2. **Not the V1.2 codec plumbing**: the `Set Dpll`/`THD` controls
+   exist in all versions and are never driven (§16.4); the
+   input-select path is likewise never driven in stock. The only
+   register-level V1.2 change is the reg-7 IIR bit (§16.1) — the
+   confirmed "details" knob.
 
 ### 14.5 V1.3 factory EQ curves (dB, 10 bands, from vaddr 0x74e610)
 
@@ -1029,7 +1097,7 @@ before writing. The full change set for the V1.3 build:
 | 3394136–3394188 | 53 | same, DSD branch (uninitialized-byte compare that could **skip the DoP bypass write** removed) |
 | 3394353–3394360 | 8 | **fix 1 (DPLL)**: `set_es9038_dsd_bandwidth` — `reg12 = (reg12 & 0x0F) \| 0x50` instead of a sticky `\|= 0x50` |
 | 3955617–3955824 | 208 | hand-written hook code in end-of-.text padding (stock: all nops): DPLL masked-write stub + **NOS path** (save volume, mute, 200 ms, `FIR_LOAD`, `FIR_EN(1)`, 200 ms, restore volume) + reg37=0 exit path |
-| 4249097–4249124 | 28 | **NOS stage-1 FIR taps** in HiBy's unused custom table: taps 26/27 = `0x7FFFFFFF` (2× zero-order hold; stage 2's stock table is already a 4-tap boxcar → 8× NOS total) |
+| 4249097–4249124 | 28 | **NOS stage-1 FIR table rewrite** (the table lives @`0x8041d5a4`; these are taps 25–31): idx 25/28–31 zeroed, idx 26/27 ← `0x7FFFFFFF` (Q31 +1.0) — a 2-tap unity pulse at tap position 3 replacing stock's designed 8-phase minimum-phase pulse; stage-2 (idx 12/13 = +0.9359, `0x77ca8d00`) left stock. DC gain exactly 2.0 in both (§26.2) |
 | 5104741 / 5104749 | 2 | driver register cache: **reg 6 `0x4a`→`0x4e`** (volume/soft-mute ramp rate 2→6: stock faded in ~0.37 s on every track start/resume; ~23 ms after) and **reg 7 `0x42`→`0x40`** (IIR bandwidth back to V1.1) |
 
 The V1.1 build (`update_1`, from `patch_kernel.py`) carries the same
@@ -1039,6 +1107,18 @@ V1.1 already initializes reg 7 to `0x40`, and its stock ramp was left
 alone. Note the patcher's observation: *the stock ALSA control already
 allows 0..15; only the kernel's put handler ignored ≥ 8* — so NOS
 needed no control-range patch, just the put path and the FIR tables.
+
+**Patcher provenance (resolved 2026-12-16, sota §V26):**
+`mod/patch_kernel.py` is the **V1.1-kernel** patcher and
+`mod/patch_kernel_v13.py` the **V1.3** one — same patch set, two
+firmware bases (the v13 header documents the +0x78..+0x3f8 port
+deltas). Proof: importing `patch_kernel_v13.py` and assembling its
+cave program reproduces the shipped **204 and C1** cave bytes
+word-for-word — 101 words, 0 mismatches — so `patch_kernel_v13.py`
+*is* the patcher that built 204. The complete dpsmod hunk map as
+decoded from the shipped 204 kernel (10 hunks, 436 B — including the
+NOS entry's `Audio_FIR_Init` call path and the reg-54 DoP rework) is
+§25.8; the settings-layer hunks it gained later are §29.1/§29.3.
 
 ### 15.4 Device state (dps-l2/dpsmod mirror = /data/mod)
 
@@ -1086,11 +1166,17 @@ kernels carry the reg-7 cache byte `0x40` — §24.2.)
     either way: reg 13 = 0xC0 disables the jitter eliminator/DPLL
     entirely (§16.3), so reg 12 only matters on paths that
     re-enable it.
-  - reg 37: `prog_en`[0] + `stage2_even`[2] (= 5) — cosine-symmetric
-    28-coefficient stage 2, exactly as the patcher documents; reg37=0
-    restores the built-in `filter_shape` filters; the datasheet's own
-    `bypass_osf` path (external 8× oversampling) was deliberately not
-    used — NOS is built from the programmable FIRs instead.
+  - reg 37: `prog_en`[0] + `stage2_even`[2] (= 5) — engages the
+    **custom 144-tap programmable FIR** (128-word stage-1 + 16-word
+    stage-2; the loader protocol writes regs 32–36 = RAM address +
+    data bytes, reg 37 `prog_we` per word); the stage-2 even-latch
+    selects the cosine-symmetric coefficient pair (both known tables
+    use the single pair idx 12/13 = +0.9359, `0x77ca8d00`).
+    reg37=0 restores the built-in `filter_shape` filters; the
+    datasheet's own `bypass_osf` path (external 8× oversampling) was
+    deliberately not used — it requires 8×fs-oversampled input, which
+    this transport cannot supply; dpsmod's NOS is built from the
+    programmable FIRs instead (§25.8, §26.2).
   - reg 54: `DoP Bypass` bit 7 (0 = DoP transcoder enabled), reserved
     [6:0] default 1110000 (0xF0) — datasheet p. 36 ✓; the stock
     driver wrote 0x00/0x80, wiping the reserved bits, and the
@@ -1312,11 +1398,17 @@ firmware steps**, which the shipped V1.2 image separates:
 
 Everything else — app, EQ, PEQ, kcontrols, 23 of 24 chip registers,
 the SoC audio path, the machine driver, the board map — is identical
-or inert. The two mechanisms are independently addressable on real
-hardware: the IIR bit via the owner's existing customs (which carried
-`reg 7 = 0x40` and still sounded rough ⇒ **not the sole culprit**) or
-the zero-flash V1.2 listen; the clock mechanisms via the §24 images.
-The listening protocol and decision matrix: §24.3.
+or inert. The device-test rounds then split the two cleanly
+(§24.7–§24.9): the IIR bit is the "details" knob (benign for the
+harshness — the zero-flash V1.2 listen and the IIR-reverted customs
+agree), and the clock step carries the harshness, **via its
+phase-noise component** — confirmed by the monotone DPLL-bandwidth
+response — with the further finding that V1.3's whole chain (I2S
+interface included) is paced inside the synthesized domain. Both
+mechanisms are now shipped as addressable settings rows on the two
+firmwares (§29): the IIR Bandwidth scale, the DPLL Bandwidth scale,
+and the reg-13 toggles on the 1.3-clock base; the C1 clock-chain
+transplant (§25) as the structural alternative on the 1.1-clock base.
 
 ### 16.6 On-device verification — the instruments are already in the kernel
 
@@ -1351,6 +1443,10 @@ echo off > $D/debug
 This is also the **log-verification channel for experiment A** (§24.5):
 with the debug flag on, the resume burst's reg writes are traced, so
 `reg 13` shows `0xE0` on expA/expAB where stock shows `0xC0`.
+
+Full attribute decode (write-only; store format `"<reg-decimal>
+[<value-hex>]"`; the raw-write client-load site that dpsmod's merge
+cave hooks; no register-range restriction): §27.2.
 
 ### 16.7 Live-chip verification — results (2026-12-03 round)
 
@@ -1403,6 +1499,122 @@ Additional outcomes from the same captures:
   NACK); this kernel has **no `/proc/asound` playback-status
   entries** (the mod's scrobbler had already worked around the same
   quirk).
+
+### 16.8 The complete ALSA control inventory (decoded for the settings layer, 2026-12-14)
+
+Registered by `es9038_pro_probe` @`0x8034bbd4`:
+`snd_soc_add_codec_controls(codec, 0x8041d824, 9)` — nine records ×
+**48 B** (this kernel's `struct snd_kcontrol_new`: `iface`@+0 (=2,
+MIXER), `name`@+0xC, `info`@+0x1C, `get`@+0x20, `put`@+0x24,
+`private_value`@+0x2C). `private_value` points at a
+`struct soc_mixer_control {min, max, platform_max, …}` at
+`0x804ee690 + 0x20/control` — the source of amixer's element-info
+bounds. The count 9 is an immediate at `0x8034bc00`.
+
+| control | `.put` (V1.3) | semantics | amixer max |
+|---|---|---|---|
+| Left/Right Playback Volume | `set_volume_left/right` | volume | 255 |
+| **ES9038_PRO Digital Filter** | `digital_filter_put` @`0x8034bc14` | shapes 0–4/6/7, 8=NOS, 9/10=IIR (dpsmod dispatch) | **15** |
+| ES9038_PRO THD C2 / C3 | `thd_c2_put` @`0x8034ce94` / `thd_c3_put` @`0x8034cff4` | 32-bit THD-compensation coefficient → regs 28/29 (C2), 30/31 (C3) | 65535 |
+| ES9038_PRO FIR Filter | `fir_filter_put` @`0x8034bf84` | the programmable-FIR engage (§16.2, §25.8) | 2 |
+| System Registers | `system_registers_put` @`0x8034b830` | value<<2 → **reg 0 [3:2] `clk_gear`** (cache-mediated + read-back) | 4 |
+| **ES9038_PRO Set Dpll** | `set_dpll_put` @`0x8034cd58` | the DPLL bandwidth selector — §16.9 | 15 |
+| ES9038_PRO Enable Spdif In | `set_spdif_in_put` | spdif input (V1.2+) | 5 |
+
+**The Digital Filter control's amixer max was 15 all along** — values
+9/10 (IIR) and 11/12 pass the stock info bound untouched, and the
+dpsmod dispatch masks the value to 4 bits anyway. No "max-raise"
+patch exists or was ever needed (an early reading that mistook the
+mod's stage-1 FIR-table rewrite for a control-max patch is corrected
+in §25.8, hunk 9).
+
+### 16.9 `ES9038_PRO Set Dpll` decoded — the DPLL selector is (nearly) free
+
+`set_dpll_put(value)`: stores the global at `0x8058b568`, then if
+`value−1 < 15` (i.e. **1–15**) calls `set_es9038_pcm_bandwidth(value)`
+@`0x8034cc0c`. **Value 0 is stored but never applied in stock.**
+
+`set_es9038_pcm_bandwidth(value)`: RMWs the **reg-12 cache byte**
+(`0x804EE494`): `reg12 = (value << 4) | (reg12 & 0x0f)` — the serial
+DPLL nibble — plus a reg-1 [3:0] mode-fixup (cleared for PCM, `|=3`
+in DSD), then `i2c_write(1)` + `i2c_write(12)` → **cache-coherent →
+the resume burst carries it; suspend/resume-safe by construction**.
+No mute (the vendor doesn't mute for DPLL changes). Two rate gates:
+
+- current rate < `0x2B1100` (≈DSD64): the serial nibble = the manual
+  value — the setting applies;
+- at DSD rates the serial nibble is **not** applied; the vendor's
+  automatic ladder lands on the DSD nibble instead: `0xa` at
+  DSD64(44.1k), `0xe` below DSD128, `0xf` at/above.
+
+Caller scan: **nothing else calls it** — no `hw_params`/automatic
+path exists to stomp a manual setting. Dead siblings: `set_dpll_val`/
+`get_dpll_val` @`0x8034c278/84` (their only "callers" are
+kallsyms-address-array words — not references), the empty
+`set_es9038_bandwidth_reg`, and `set_es9038_dsd_bandwidth` (never
+called; its ladder lives inside `pcm_bandwidth`). The control's
+*get* is `dummy_get` — `amixer cget` always reads 0, so a UI must
+track its own state (exactly the IIR-row pattern, §17). The
+settings-layer firmware adds a real readback get: a 3-instruction
+stub returning the `0x8058b568` global, installed by repointing the
+get field @`0x8041d994` (§29.1).
+
+**The DPLL "Off" position (value 0 = datasheet `dpll_bw_serial`
+4'd0) is one kernel word**: at `0x8034cd94` `sltiu v0, v0, 0xf`
+(`0x2C42000F`, testing value−1) → `sltiu v0, s0, 0x10`
+(`0x2E020010`, testing the value) — value 0 then applies serial
+nibble 0 = DPLL off, cache-coherent like the rest. The word is
+delay-slot-safe by construction: `addiu v0, s0, -1` sits in the
+`beqz` delay slot at `0x8034cd78`, so both paths reach `0x8034cd94`
+with v0 = value−1 and s0 = the control value — replacing the compare
+source is the only change.
+
+Datasheet scale (v3.6, re-verified 2026-12-14): `4'd0: DPLL Off`,
+`4'd1: Lowest Bandwidth`, … 15 highest; **datasheet default 4'd5**.
+Stock HiBy ships the serial nibble at **15 — the widest bandwidth**
+(reg 12 = 0xFA), overriding the datasheet default; the A2l
+experiments' 0x1A (serial 1) is the round-2-validated sweet spot
+(§24.9).
+
+**THD C2/C3 and System Registers (settings relevance):** the THD puts
+split the 32-bit control value into hi/lo bytes and write **regs
+28–31** via raw `i2c_smbus` byte writes (`0x802e50cc`) — *not*
+cache-mediated, and outside the resume burst (regs 1–23), so
+persistence across suspend depends on the codec keeping power; a
+cold-boot reapply would be needed for UI persistence (the gets are
+`return 0` dummies). System Registers = `clk_gear` (reg 0 [3:2]) —
+cache-mediated, not needed by the settings plan but exposed.
+
+### 16.10 Codec-driver function map (debug-name-verified)
+
+Identification via the driver's own debug-name strings
+(`lui+addiu` xrefs, `kernel_xref.py`; V1.1 heads shift ~−0x640):
+
+| function (driver debug name) | V1.3 head | notes |
+|---|---|---|
+| `Audio_FIR_Filter_Switch` | `0x8034bee8` | the andi/ori fn — the `ES9038_PRO FIR Filter` put (§16.2) |
+| `es9038_pro_i2c_write` | `0x8034b78c` | cache-write helper (§16.1) |
+| `Audio_Filter_stage1/2` | `0x8034bfa4`/`0x8034c0f8` | custom-FIR RAM loaders — dead in *stock*, **live under dpsmod's NOS entry** via the `Audio_FIR_Init` trampoline @`0x8034c250` (§25.8) |
+| `es9038pro_set_lrch_volume` | — | volume |
+| `es9038_pro_set_digital_filter` | `0x8034bc14` | the Digital Filter `.put` |
+| `es9038_pro_trigger` / `_shutdown` | — | debug-print stubs, no-ops |
+| `es9038_pro_i2c_read` | `0x8034bd84` | **live** — jal callers in `spdif_info_get` and `set_input_source` (§27.2) |
+| `es9038_pro_dump_reg` | `0x8034be0c` | live via `set_input_source` |
+| `es9038_pro_set_mute` | `0x8034c31c`,`0x8034c380` | reg-7 bit-0 RMW (the live 0x42→0x43) |
+| `resume_es9038_pro_status` | `0x8034c4cc` | rewrites cache regs 1..23, then reg54=0x00, ~11 ms, reg39=0x10 |
+| `es9038_pro_input_sel` | — | |
+| `es9038_pro_set_input_source` | `0x8034c5f0` | **V1.2+ only** (absent in V1.1); never driven in stock |
+| `set_es9038_pcm_dsd_fmt` (the real one) | `0x8034c968` (V1.1 `0x8034c594`) | writes **reg 54 only** (§16.2) |
+| `set_es9038_dsd_bandwidth` | `0x8034cac8` | reg 12 low nibble by rate — **dead code** (zero callers) |
+| `set_es9038_pcm_bandwidth` | `0x8034cc0c` | reg 12 high nibble = arg (§16.9) |
+| `es9038_pro_spdif_info_get` | — | the one stock control with a real get (reads the chip's SPDIF status) |
+| `set_es9038_test` | `0x8034b51c` | the `es9038_test` sysfs store handler (§16.6, §27.2) |
+| `jz_pcm_*` (open/hw_params/trigger/…) | `0x8034d31c`+ | the codec DAI ops |
+
+The `es9038_test` write path's client load sits at exactly
+`0x8034b704` — the single instruction the dpsmod MERGE cave replaces
+with its jump (§15.2, §25.8 hunk 1): every `es9038_test` write passes
+through the mod's reg-7/reg-13 fold.
 
 ## 17. The 2.0.3 feature round — v10/v10.1 post-mortem, the hiby_player UI framework map, and v11
 
@@ -2222,6 +2434,22 @@ not reach `lv+0x6c`.
     don't own. The kernel caves (IIRAPPLY/MERGE) fold only
     the iir bits with the stock volume discipline; the raw
     `es9038_test "7 N"` write is a full-byte write — avoid.
+12. **Calling a method through an object slot: the dereference is
+    not optional — and the compiler will not warn.**
+    `(*(tr_vmethod_t)((char *)obj + off))(obj, arg)` casts the
+    slot's *address* to a function pointer and calls it — `*f` on a
+    function pointer is a no-op in C, so this jumps to the object's
+    bytes and executes data as code (silent, instant death). The
+    correct forms (all device-proven): read first —
+    `tr_vmethod_t m = *(tr_vmethod_t *)((char *)obj + off);
+    m(obj, arg);` — or deref inside the cast:
+    `(*(tr_vmethod_t *)((char *)obj + off))(obj, arg);` /
+    `((void (*)(void *)) * (void **)((char *)obj + 0x40))(obj);`.
+    This exact bug shipped in the scale dialogs (8 sites) and
+    crashed the player on row press (§29.6); it compiles cleanly
+    and no runtime guard can catch a segfault. When writing slot
+    calls, diff against the v12 idiom — and when reviewing, grep
+    for the single-star call form `(\*(tr_vmethod_t)(`.
 
 ### 19.6 The recipes
 
@@ -2795,15 +3023,33 @@ feeding an ES9038PRO running **clock-direct** (reg 13 = `0xC0`,
    analog PLL, not of the crystal. The rPLL's actual jitter is
    unmeasured here — a strong mechanism candidate for "rougher,
    messier highs", not a proof.
-2. **MCLK/fs ratio**: V1.1 codec lane = 128·fs; V1.3 = 256·fs
-   (uniformly). The ES9038PRO's modulator is clocked from MCLK —
-   a deterministic operating-mode change, not a noise property.
-   Notably, 256·fs is nominally the "better" OSR direction, which
-   points more strongly at *which clock* (rPLL-synthesized) than
-   *how fast*.
+2. **MCLK/fs ratio of the f7 output**: V1.1 codec lane = 128·fs;
+   V1.3 = 256·fs (uniformly) — a chain-level fact pinned by the rate
+   tables. **Its DAC-level interpretation is conditional** (device
+   round 1, §24.7): the expB1 experiment halved the f7 divisor and
+   playback ran at half speed — the f7 divider output paces the
+   **entire chain, the I2S interface included**, not just a DAC-side
+   MCLK/OSR knob. Under the confirmed "M-IF" model (§24.9), V1.3's
+   interface clocks are themselves FPGA-divider-paced, so the ratio
+   is not testable or changeable from V1.3 software; V1.1's `'a'`
+   128·fs output is plausibly the SoC AIC's master/reference clock,
+   and the datasheet's synchronous condition (MCLK = 128·FSR + DPLL
+   bypass) describes the V1.1 *system* design. Whether V1.1's DAC
+   itself saw 128fs or a 256fs-class MCLK needs the board netlist or
+   a scope (§31).
 3. **Both are integer dividers** — no fractional spur content in
    either version; the difference is source quality and ratio, not
    fractional mess.
+
+**The device-test verdict (§24.7–§24.9)**: the audible harshness is
+the **phase noise of the synthesized domain** reaching a clock-direct
+modulator — confirmed by the monotone DPLL-bandwidth response — and
+the broadband exposure is worse than "MCLK synthesis" alone, because
+V1.3's *entire* audio chain (interface clocks included) runs in that
+domain. The structural fix is the V1.1 image + driver-cluster
+transplant (§25), device-verified; the register-level mitigation is
+the A2l set (§24.9), shipped as the default on the settings firmwares
+(§29).
 
 The pad-level routing also changed wholesale (V1.3: `R10C1_OA/OB`
 and `R1C10_OB` became IOBUFs, the `R7C1_B` input path is gone,
@@ -2864,7 +3110,7 @@ the mode to 5** (`signal_type=0`) / 0 (`sig=1`) regardless of the
 case — the per-case mode values (4/6/7/6/7/6) apply only
 out-of-range. **DSD goes out with mode 7** on this device (lane 6 =
 the ct∈{2,4,6} out-of-range mode — never sent here; its pad behavior
-is the §26 open item).
+is the §31 open item).
 
 Rate tables (verified from the image; bases are without the mode
 bits — OR the mode in; every table A–F physically carries 13
@@ -2988,7 +3234,7 @@ the DPS-L2: nothing, either way.** The lane cannot run on this board
 under either firmware; it matches other HiBy X1000 products. No CPLD
 was observed in the owner's visual teardown (partial evidence,
 §2). Settling presence/absence needs a board re-check around the DAC
-or a logging firmware that probes the `JTAG_*` pins (§26).
+or a logging firmware that probes the `JTAG_*` pins (§31).
 
 ## 21. The X30 board model (recovered from firmware; V1.1 ≡ V1.3)
 
@@ -3220,6 +3466,36 @@ V1.2 and is never driven (it cannot explain the signature *unless*
 a unit ships a non-reset `/data/eq.ini`, which the owner's factory
 reset rules out).
 
+### 22.5 The stock filter wiring — the crossed labels (decoded 2026-12-14)
+
+`system_if_set_digital_filter` @`0x48a4a0` builds a stack-local
+`labels[]` (the seven datasheet descriptions in order — the 7th,
+"fast roll-off, minimum phase filter", is a string-suffix of the
+hybrid label at `0x6883a0`) and `values[] = {2, 3, 0, 1, 4, 6, 7}`,
+validates 0 ≤ index < 7, logs `labels[index]`, and tail-calls
+`ot_set_analog_ctrl("ES9038_PRO Digital Filter", values[index])`.
+
+**The stock table crosses the linear/min-phase pairs against the
+chip.** `values[0] = 2` carries the label "fast roll-off, *linear*
+phase", but mixer 2 = shape 010 = "fast roll-off, *minimum* phase"
+(chip truth: the kernel writes reg7[7:5] = value, the datasheet
+defines the shapes, and the §16.7/§17.9 silicon readbacks confirm:
+mixer 2 → 0x4X base, mixer 1 → 0x2X). Likewise idx 1 (label
+"slow…linear") → mixer 3 = slow *min*-phase, idx 2 (label
+"fast…minimum") → mixer 0 = fast *linear*, idx 3 → mixer 1 = slow
+*linear*. The stock cycler (`lg_system_data_get(33)` →
+`next = (cur+1) & 0x80000001` — a 0↔1 toggle with a bit-31 guard)
+cycles data33 {0,1} → mixers {2,3} = the **min-phase pair, displayed
+with linear labels**.
+
+204's `hiby_player` is **byte-identical** to stock V1.3's — every
+app-side change is an in-memory `.so` patch. The mod's picker
+compensates the crossing **by list order** (its label array is
+min-phase-pair-first, so every label lands on its datasheet-correct
+shape without touching the value table) — audit in §26.1; the same
+crossing is why the stock "Sharp/Slow Decay" menu shows only two
+entries.
+
 ## 23. `litegui` — the in-app UI framework (map; V1.1 ≡ V1.3)
 
 The product UI is **HiBy `litegui`**, compiled into `hiby_player`
@@ -3398,12 +3674,15 @@ literal); persistent options via `lg_system_data_set/get`; live DAC
 applies via the existing `ES9038_PRO Digital Filter` / `es9038_test`
 paths (§16.6).
 
-## 24. The experiment round — built images, listening protocol, verification
+## 24. The experiment campaign — design, images, listening protocol, and the device-test results
 
-Everything static analysis can do has been done (§13.5). What
-remains is to *hear* which mechanism carries the signature. All
-experiments are **reversible** (reflash the stock image) and need no
-FPGA bitstream work.
+Everything static analysis can do was done (§13.5); the campaign then
+*heard* which mechanism carries the signature. All experiments were
+**reversible** (reflash the stock image) and needed no FPGA bitstream
+work. §24.1–§24.6 are the design and build record as executed;
+§24.7–§24.10 record what the device rounds actually established —
+the confirmed model that §25 (the transplant) and §29 (the settings
+layer) then act on.
 
 ### 24.1 The two testable mechanisms
 
@@ -3422,8 +3701,10 @@ FPGA bitstream work.
 - (B2 — flipping the table-case load immediate to select table E —
   is **disqualified**: a full A→E swap also changes the DSD e7 codes
   (E's {3,1,0} vs A's {1,0,4} → DSD DCK 4·fs regression). C — the
-  V1.1 image + driver-cluster transplant — stays deferred behind
-  A/B; it is the only way to remove the rPLL itself.)
+  V1.1 image + driver-cluster transplant — was deferred behind A/B
+  at design time; the confirmed M-IF result (§24.9) then made it the
+  structural fix, and it is built and device-verified as **C1**
+  (§25) — the only way to remove the rPLL itself.)
 
 A/B decomposition: A on stock 256·fs, B1 alone, then A+B1 — three
 listens separate "DPLL-off phase noise" from "256·fs modulator
@@ -3447,15 +3728,16 @@ OSR" from "both".
 
 ### 24.3 The protocol and decision matrix
 
-Fixed, familiar track set; one image at a time; note **character**
-(rough/messy/sibilance, treble decay) and **loudness** separately —
-no delta predicts a level change, and roughness easily reads as
-loudness, so volume-match by ear (or RMS) before judging character.
-44.1k–192k material carries the B1 verdicts (32k rides the
-not-gate-verified ÷12 tap; DSD is untouched by design). Order:
-**stock V1.3 (re-anchor) → expA → expB1 → expAB → expA_v11**,
-ending on stock V1.1 as the reference sound — plus the zero-flash
-V1.2 listen as the IIR isolate.
+The pre-round design, kept as the matrix the outcomes below are read
+against (outcomes: §24.7–§24.9). Fixed, familiar track set; one image
+at a time; note **character** (rough/messy/sibilance, treble decay)
+and **loudness** separately — no delta predicts a level change, and
+roughness easily reads as loudness, so volume-match by ear (or RMS)
+before judging character. 44.1k–192k material carries the B1 verdicts
+(32k rides the not-gate-verified ÷12 tap; DSD is untouched by
+design). Order: **stock V1.3 (re-anchor) → expA → expB1 → expAB →
+expA_v11**, ending on stock V1.1 as the reference sound — plus the
+zero-flash V1.2 listen as the IIR isolate.
 
 | result | conclusion | next |
 |---|---|---|
@@ -3466,7 +3748,7 @@ V1.2 listen as the IIR isolate.
 | expAB | the two effects in combination | — |
 | expA_v11: little/no change (expected) | V1.1's clock is clean → little for the DPLL to filter; expA's effect on V1.3 is attributable to V1.3's MCLK | — |
 | expA_v11: audible change | the DPLL's re-timing itself has a signature | interpret expA-on-V1.3 *relative* to this control |
-| everything flat | clock path + IIR exonerated as audible factors | the delta lives outside the analyzed set (board/analog/PSU, or perception) — go to the scope capture (§26) before believing any static claim |
+| everything flat | clock path + IIR exonerated as audible factors | the delta lives outside the analyzed set (board/analog/PSU, or perception) — go to the scope capture (§31) before believing any static claim |
 
 ### 24.4 The images, their addresses, and the contingency knobs
 
@@ -3566,202 +3848,1822 @@ python3 dps-l2/analysis/tools/upt_audit.py decode dps-l2/firmware/custom/update_
 python3 dps-l2/analysis/tools/build_exp_upt.py
 ```
 
-## 25. Verification ledger (this revision) and corrections applied
+### 24.7 Device-test round 1 (2026-12-13) — results and the pacing discovery
 
-Every load-bearing claim merged from `sota_report.md` and
-`mmsota_report.md` was re-checked against the binaries on
-2026-12-13 before being written into this file. Results:
+**Results (owner's listening):**
 
-**Container/digest level — all verified:** the three ISO sha256/md5
-values and member sizes; uImage entries
-(`0x803C9BE0`/`0x803CA000`/`0x803CA220`); the three vmlinux md5s;
-the V1.1-vs-V1.2 first-differing byte (32,943); V1.2 rootfs = 747
-files with `hiby_player` = 3,914,506 B (extracted fresh from the LFS
-image); V1.1/V1.3 hiby_player sizes.
+- **expB1 / expAB — untestable: playback runs at ~0.5× speed** (pitch
+  dropped an octave). The B1 word change is the only common factor
+  (expAB = A + B1 and also half-speeds ⇒ reg 13 exonerated).
+- **expA** (V1.3 + DPLL on, *stock max* bandwidth): "not really
+  audible — something changes, but it's still 1.3"; highs still
+  harsh with "zing", grainy; lows/mids less defined/lush than V1.1.
+- **expA_v11**: good, close to V1.1 (maybe a bit clearer — needs a
+  longer A/B against V1.1). The control is clean.
+- **V1.2 (stock listen)**: similar to V1.1 overall, differs in
+  details — 47.44 kHz "a bit more pleasant", 50 kHz "ok, tiny bit
+  more details"; highs fine in both (unlike V1.3).
+- Overall verdict: **V1.1 is great; V1.3's only sound advantage is
+  "more details"** — which matches the V1.2 finding (V1.3 carries the
+  same 50 kHz IIR bit), so the "detail" delta and the "harsh" delta
+  separate cleanly: **details ≈ IIR bandwidth; harshness/lushness ≈
+  the clock chain.**
 
-**Byte level — all verified:** kallsyms table offsets and symbol
-counts (17,538/17,544/17,541; addresses arrays first symbol
-`0x80010400`); the ES9038 init cache at `0x804ee430` in all three
-kernels — **reg 7 is the only value that differs** (0x40/0x42/0x42),
-reg 12 = 0xFA, reg 13 = 0xC0, gate flag at `0x804ee4f0` = 1; the
-GW1N blobs (vaddr, "GW1N" magic, md5s `3e1c…`/`3e1c…`/`9d73…`,
-USERCODE `0x1c8e`/`0x1c8e`/`0xa66c`); the frame-aligned V1.1↔V1.3
-diff (274 × 160-B frames, 235 differ, 5,378 data bytes, 10,282 bits,
-0x12-byte header shift — and the naive 10,220-byte count); the V1.1
-16/9-entry rate tables and the V1.3 jump table + all seven rate
-tables (bases, e7 columns, the 128·fs table E, the spdif
-705.6k/768k aliasing); `codec_type` = 3 static at file `0x4e9ae8`;
-the sa2k IDCODE constant `dd 50 0a 02` and the 5M40Z silicon-ID
-signature in both kernels; the hbc-version static defaults
-(2500/3000).
+**What the half-speed result establishes:**
 
-**Disassembly level — all verified:** the `andi/ori` sites
-(V1.1 `0x8034bb90..`: `andi 0x1f`/`ori 0x40` in the two `beqz`
-branches + `jal 0x8034b714`; V1.3 `0x8034bf20..`: `andi 0x1d`/
-`ori 0x42` + `jal 0x8034b78c`; the reg-37 pairing; the i2c client
-global `0x8058b564`); the write helper's cache access + gate +
-client check; the real `set_es9038_pcm_dsd_fmt` (four reg-54 sites,
-zero reg-7 sites, zero 0x40/0x42 immediates); `hw_version_detect`
-calling `set_hbc_version(0xbb8)` with a constant in both kernels;
-the 9-bit (loop 9, `andi 0x100`) vs 12-bit (loop 12, `andi 0x800`)
-SPI writers; the V1.3 sender's stride-8 loop and word composition at
-`0x80353bc0+`; the count-13 delay slot and the in-range mode-5/0
-override at `0x80353b6c+` (including the `signal_type` byte at
-`0x8058b845`); `resume_es9038_pro_status`'s reg-54/39 writes; V1.1's
-`Thbc3000_set_jtag_io`/`Thbc3000_program_ram` in its own kallsyms
-and the `[HBC2500] … %02x End` / `hbc3000 id code:0x%x` strings.
+1. The f7 divider output is **load-bearing for the playback rate
+   itself**, not just a DAC-side MCLK/OSR knob — halving it halves
+   the pace of the whole chain.
+2. One model is eliminated: a DAC that blindly computed
+   `FSR = MCLK/128` in the DPLL-off corner would make *stock* V1.3
+   (256·fs) play 2× **fast** — it plays correctly. Two models
+   survived the round:
+   - **M-256** — in the undocumented corner (`jitterelim_en=0`,
+     `128fs_mode=0`) the chip's timing assumes `MCLK = 256·FSR`
+     (stock correct; 128·fs → half-speed); corollary: V1.1's DAC
+     MCLK would be 256fs-class, fed by the external-clock path
+     (`R7C1_B → R1C11_OA`, §20.10.3) — and the "128 vs 256·fs
+     modulator OSR" delta evaporates.
+   - **M-IF** — the V1.3 chain paces the **I2S interface itself**
+     (BCLK/LRCK generation derived from an FPGA-fed clock; the SoC's
+     `cgu_audio` "ext1" parent and the board's `100m sel` mux are
+     the candidates). Halving the FPGA output halves LRCK → the
+     slave DAC plays half-rate cleanly. Under M-IF, V1.1's `'a'`
+     128·fs output is plausibly the *SoC AIC's* master/reference
+     clock, and the datasheet's synchronous condition
+     (MCLK = 128·FSR + DPLL bypass) is exactly the V1.1 system
+     design.
+3. Either way, **the B1-style ratio experiment is not directly
+   runnable via the f7 table** (pacing follows it). The
+   datasheet-sanctioned way to run 128·fs is `128fs_mode` (reg 10
+   bit 4, "synchronous mode: the DPLL can be bypassed if the incoming
+   PCM audio is synchronous to MCLK with MCLK=128FSR") — **B3**
+   (§24.8) tests that *and* discriminates the models.
 
-**Tool-rerun level — all verified:** `upt_audit.py all` (jump
-tables, tables, codec_type, ops-struct deadness — zero references
-—, setter deadness, reg cache, customs reg-7 = 0x40 ×3, and the four
-experiment images: patches in place, zero stray kernel diffs, uImage
-hcrc, UPDATE.TXT md5 lines, all eight md5 fingerprints);
-`litegui_map.py` (60 classes / 28 activities / 634 funcs, only
-`lg_view_charge` resized); `hbc_run.py` (V1.1 law: output period
-`4·(code+1)` ticks for every PCM rate; DSD bank quiescent);
-`hbc_run13.py` (all 13 words load; capture/lane layers validate;
-word-independent T128 pad = the characterized recovery artifact).
+**Why expA's null does not exonerate phase noise:** expA enabled the
+DPLL at the **stock** `reg 12 = 0xFA` → `dpll_bw_serial = 0xF` =
+**maximum** bandwidth. Per the datasheet, "For best performance, the
+DPLL bandwidth should be set to the minimum setting that will keep
+the DPLL reliably in lock" — at maximum bandwidth the DPLL tracks
+jitter almost transparently and filters almost nothing. expA ≈
+still-1.3 is therefore the *expected* result under the phase-noise
+hypothesis, not evidence against it. Note also that stock V1.3 runs
+the DAC in an **undocumented corner** (`jitterelim_en=0`,
+`128fs_mode=0`, MCLK = 256·fs — the documented DPLL-bypass condition
+is 128·fs only); both A2 and B3 move the chip from that corner into
+*documented* operating modes (jitter-eliminator mode /
+synchronous-128·fs mode respectively).
 
-**Source level:** apicula's `gowin_pll.py`/`gowin_pack.py`
-formulas checked directly — `CLKOUT = FCLKIN·(FBDIV_SEL+1)/(IDIV_SEL+1)`
-= 2×FCLKIN, `VCO = FCLKIN·(FBDIV_SEL+1)·ODIV_SEL/(IDIV_SEL+1)` =
-16×FCLKIN for this bitstream's defparams; netlist re-inspected
-(rPLL defparams, `R6C11_TRPLL0CLK0 = R1C18_F4`, PLL RESET = VSS;
-cell counts 174/600 DFF, 42/319 LUT4, 1/47 LUT2, 7/15 ALU, 232/800
-MUX2).
+### 24.8 Round-2 images (built + verified, same pipeline as round 1)
 
-**Rootfs level:** BT init chain (CSR8811 psload + hciattach;
-`brcm_patchram_plus` unreferenced); the EQ preset tables (blues row
-`−2 0 2 1 0 0 0 0 −2 −4`; V1.1 copy at vaddr `0x74d810`, V1.3 at
-`0x74e610`, byte-identical); PEQ/pregain/cookie strings present in
-V1.2, absent in V1.1; MQA UI flags (`mqa_enable`, `mqa_max_rate`,
-`PCM Downmix Lib`, `m_meta_only`) present in V1.1, gone from
-V1.2/V1.3; V1.2↔V1.3 `hiby_player` meaningful-string delta = build
-date only; adb/adbd identical V1.2↔V1.3, changed V1.1→V1.2; X30 GPIO
-names (`100m sel` etc.) and the `mod_*` registry present as
-claimed.
+| image | patches (file offsets) | tests |
+|---|---|---|
+| `update_expA2d.upt` | reg13 `0x4DE49C` → 0xE0; reg12 `0x4DE494` `0xFA→0x5A` (bw 5 = datasheet default) | jitter eliminator ON at a *filtering* bandwidth |
+| `update_expA2l.upt` | reg13 → 0xE0; reg12 `0xFA→0x1A` (bw 1 = lowest) | maximum jitter filtering (unlock → fall back to A2d) |
+| `update_expB3.upt` | B1's ten e7 bytes + reg10 `0x4DE484` `0x00→0x10` (128fs_mode) | speed/pacing discriminator + sanctioned 128·fs run |
 
-**Conflicts between the two source reports — resolved as follows:**
+Fingerprints (`upt_audit.py verify`): A2d kernel
+`0abe1ea4f0dcf4d445b9fed62352b8a2`, member
+`3229f28724c446c3a493b156aa1823f9`; A2l kernel
+`c1c88c29b8870c784c07325c21d74d76`, member
+`755efab02fda171f0ba869b7cb0be6ea`; B3 kernel
+`f9d64b03567223f1f1eaa3fea028c439`, member
+`4491edc8d4d41fcef85ed1db22e2cbdc`. Unlock behavior note: reg 14 =
+`0x8A` → `soft_stop_on_unlock=0`, so a DPLL unlock at A2l degrades
+audibly (clicks/dropouts) rather than muting — that itself is a
+diagnostic (the input clock is too jittery for bw 1; record it and
+use A2d).
 
-1. **rPLL ratio**: `mmsota` §10.5's `fCLKOUT = fCLKIN/4, fVCO =
-   2·fCLKIN` (which it itself flagged as below the VCO band) vs
-   `sota` §V14.4/V18.2's `CLKOUT = 2×FCLKIN, VCO = 16×FCLKIN`.
-   **sota is right** — apicula's source (checked directly) has the
-   formulas sota quotes, and only sota's reading puts the VCO in
-   band (722.5/786.4 MHz) and matches the fabric's 2×-crystal GB00
-   domain. mmsota's own §7.1/§18.2 already defer to sota §V14.
-2. **V1.2→V1.3 rootfs**: mmsota §18.4 said "17 changed, 0 new,
-   0 removed"; the file counts (747 → 739) and a fresh extraction
-   show **17 changed + 8 removed** (the V1.2-added turntable
-   frames 17–24). Artwork-only; corrected in §13.2.
-3. **Active V1.3 rate table**: sota's first pass had table D
-   (`0x8041e33c`) as the ct=3 table; mmsota §3.3/§10.3 had A
-   (`0x8041e204`) — **mmsota is right** (jump table verified:
-   ct3 → case `0x80353ac4` → A), and sota §V18.3 adopted it. The
-   e7/MCLK columns are identical in A and D, so no MCLK conclusion
-   changed; only the word values (e6/lane bits) were corrected.
-4. **V1.2 blob**: sota's first pass claimed a V1.2≠V1.1 blob
-   (extraction bug); mmsota had byte-identical — **byte-identity
-   verified** (md5 `3e1c…` for both).
-5. **Blob diff size**: mmsota's "10,220 bytes differ" is the naive
-   byte count; sota's frame-aligned 5,378 data bytes / 10,282 bits
-   is the meaningful measure — both are true, both agree on the bit
-   count, the frame-aligned figures are used in §20.8.
-6. **Rate-table reachability marks**: mmsota §10.3's per-case "—"
-   marks (rates "not present within that case's search count")
-   contradict both the physical tables and mmsota's own §3.3
-   count-13 correction — a fresh dump shows **all tables A–F
-   physically carry 13 records** (G carries 11 + 2 string bytes).
-   The physical dump wins; §20.11 presents it. (No effect on any
-   conclusion: the active case reads table A, which carries all 13.)
+### 24.9 Device-test round 2 (2026-12-13) — mechanisms confirmed
 
-**Corrections applied to the previous (2026-12-09) revision of this
-file** (each verified before applying):
+**Results (owner's listening):**
 
-- §2/§16.7: Bluetooth is **CSR8811**, not Broadcom (brcm_patchram_plus
-  ships but is invoked by nothing).
-- §7: the audio-pipeline diagram no longer implies the SoC feeds
-  DAC clocks — the **GW1N companion generates MCLK**
-  (`es9038_pro_set_dai_sysclk` is a logging no-op).
-- §13.3/§13.6/§16.3/§20.1/§20.2: the "HBC2500 vs HBC3000 two-silicon
-  / runtime-probe" model is replaced by the one-GW1N-1 model; V1.1
-  also uploads over JTAG; the version word is hard-set to 3000 in
-  both kernels; there is no 2500 fallback on this board.
-- §13.4: the PEQ/pregain surface **landed at V1.2** (not V1.3) and
-  is dormant (full neutrality trace in §22.4); V1.3 is a rebuild.
-- §14.5: EQ `blues` row last two bands corrected (−2.0, −4.0);
-  `0x74e610` identified as the V1.3 copy (V1.1: `0x74d810`).
-- §16.2: the second reg-7 anchor is in **`Audio_FIR_Filter_Switch`**
-  (the `ES9038_PRO FIR Filter` kcontrol put), not
-  `set_es9038_pcm_dsd_fmt` (which never touches reg 7); the
-  `andi/ori` pair is one `beqz`'s two branches; both branches also
-  write reg 37; "doubly anchored" corrected — the second anchor is
-  dead wiring in stock; the cache-write gate choreography (§16.1)
-  pins when reg 7 actually reaches the silicon.
-- §16.5/§13.5: verdict restated as the **two-step decomposition**
-  (IIR = V1.2 step; clock = V1.3 step), with the 128→256·fs and
-  rPLL specifics and the §24 experiment plan.
-- §20.0: kallsyms parse details completed (3 pad words;
-  `skipped_first` type char).
-- §20.6: the proof-experiment root cause restated (no second chip to
-  fall back to; the transplant = experiment C).
-- §18 (in the picker section): the three then-open adapter/refresh/
-  key-handler unknowns marked closed (§23.5).
+- **expA2d** (DPLL on, bw 5): sounds good — treble a bit better, not
+  as thin or as bright as stock V1.3.
+- **expA2l** (DPLL on, bw 1): even better — more bass, treble
+  controlled much better, background more detailed, sounds smooth.
+  **Both A2 configs stayed locked.** Residual: still some harshness
+  on treble-heavy tracks that V1.1 doesn't show.
+- **expB3** (B1 + `128fs_mode`): **still slowed down** — "a bit
+  differently", still not listenable.
 
-Claims from the two source reports that could **not** be re-verified
-from this checkout (no `dps-l2/es9038log/` corpus, `dps-l2/mod/`,
-or `dps-l2/dpsmod/` trees here — §11) are carried as recorded
-results and marked as such where they appear: the live-chip
-register table (§16.7), the device-log choreography quotes (§20.2),
-and the dpsmod build/state details (§15). None of them is in
-tension with anything verified; the customs' reg-7 state was
-re-verified from the shipped kernels themselves (§24.2).
+**Interpretation — the model is settled:**
 
-## 26. Open items / next steps
+1. **Phase-noise mechanism CONFIRMED.** The improvement is monotone
+   in DPLL bandwidth (stock 15 → 5 better → 1 better still), with no
+   unlock at bw 1. Stock V1.3's harshness/thinness/brightness is
+   substantially **jitter from the synthesized clock domain reaching
+   a DPLL-off modulator** — and it is filterable. The mitigation is a
+   confirmed, tunable **2-byte kernel patch** (reg 13 → 0xE0, reg 12
+   → low `dpll_bw_serial`).
+2. **M-IF CONFIRMED.** B3 told the DAC "MCLK = 128·fs" and the
+   playback rate stayed halved (with a changed artifact character —
+   the DAC's internal ratio handling shifted while the interface
+   stayed half-paced). So in V1.3 **the I2S interface itself is paced
+   by the FPGA's divided, rPLL-derived clock**, and the datasheet's
+   synchronous-128·fs DPLL-bypass design describes the **V1.1 system
+   architecture**. Consequences: (a) the MCLK/fs ratio is not
+   testable or changeable from V1.3 software; (b) V1.3's *entire*
+   audio chain — interface clocks included — runs in the synthesized
+   domain (broadband exposure, consistent with the grainy/less-
+   defined character); (c) the **V1.1 clock-chain transplant** is
+   the structural fix, with confirmed motivation (→ §25).
+3. **The residual gap** (A2l still harsher than V1.1 on treble-heavy
+   content): the part the DPLL cannot filter. Candidates: the
+   disabled dither/THD-comp (stock `0xC0`; datasheet defaults = on),
+   the 50k IIR's interplay with a cleaned-but-not-clean clock, and
+   the DPLL's own floor. The DPLL is a bandage on a synthesized
+   domain — it fixes most of the symptom, not the source.
 
-- [x] Baseline extraction and container/digest inventory (all three
-      versions) — §1, §25.
-- [x] Codec driver map: every function identified, dead code
-      inventoried, cache/gate choreography decoded — §16, §20.1.
-- [x] Companion campaign: silicon identity (GW1N-1), blobs, command
-      protocols, rate tables, enable choreography, capability
-      deltas — §20.7, §20.8, §20.11.
-- [x] Gateware decode + clock laws: V1.1 divider law gate-validated
-      (128·fs); V1.3 rPLL decoded (2× out, 16× VCO) and its law
-      pinned 13/13 by the tables (256·fs codec / 512·fs spdif /
-      8·fs DSD); the V1.3 "DCK = crystal/16" reading retracted;
-      V1.3 full gate validation blocked by characterized netlist
-      defects — §20.10.
-- [x] SoC-side deltas: none that matter — §13.3 item 5, §21.
-- [x] V1.2 bisect: codec step isolated, FPGA image byte-identical
-      to V1.1's, PEQ surface dormant — §13, §22.
-- [x] sa2k lane identified (Altera MAX V programmer, 5M40Z-class)
-      and proven unreachable in both kernels — §20.12.
-- [x] litegui framework mapped; §18's three open items closed —
-      §23, §23.5.
-- [x] Experiment images built + audited (expA/expB1/expAB/expA_v11)
-      — §24.5.
-- [ ] **User: the listening round** — stock V1.3 re-anchor → expA →
-      expB1 → expAB → expA_v11, ending on stock V1.1; plus the
-      zero-flash stock V1.2 listen as the IIR isolate (§24.3);
-      revert = stock images. Report findings for interpretation
-      against the §24.3 decision matrix.
-- [ ] Board: settle whether any SA2000/MAX V is populated
+### 24.10 Round-3 images and the path to "1.1 sound with 1.3 details"
+
+| image | patches (file offsets) | probes |
+|---|---|---|
+| `update_expA3L.upt` | reg13 `0x4DE49C` `0xC0→0x20` + reg12 `0x4DE494` `0xFA→0x1A` | A2l + full datasheet reg-13 defaults (jitter elim ON, dither ON, THD comp ON) |
+| `update_expA2l47.upt` | reg13 `0xC0→0xE0` + reg12 `0xFA→0x1A` + reg7 `0x4DE46C` `0x42→0x40` | A2l + V1.1's 47.44 kHz IIR — the "pleasant vs details" knob on the cleaned clock |
+
+Notes: A2l/A2l47 keep V1.1's dither/THD *state* (off) — matching the
+reference sound; A3L deviates toward datasheet defaults. The reg-7
+patch is cache-byte-only: the code-side `0x42` force lives in the
+never-driven `ES9038_PRO FIR Filter` put (§16.2) — the live writer is
+the resume cache loop (§16.1), so the cache byte alone carries it
+(the customs' extra code-side immediate patch was belt-and-braces on
+a dead path). Fingerprints (`upt_audit.py verify`): A3L kernel
+`421a128fad87de707a19f2802b809b53`, member
+`ebc0538c354545b57be331222f6bd4e0`; A2l47 kernel
+`1c62402aaefe0031a1328242dd26fd08`, member
+`468d6c3e47d98e7012ab519c980aeab3`. (The round-1 images were removed
+from `custom/` after testing — every image is reproducible from its
+spec via `build_exp_upt.py`; their fingerprints stay recorded in
+§24.5.)
+
+**The goal decomposed** (owner: *"1.1 sound with the details of
+1.3"*): *1.3 details* = the 50 kHz IIR bit (the V1.2 finding) +
+V1.3 userspace (identical DSP anyway, §22.4); *1.1 sound* = the V1.1
+clock-chain architecture — interface + MCLK from divided crystals,
+chip in its documented synchronous mode — approximated by A2l's DPLL
+bandage (close, residual harshness remains). Two paths were laid
+out: a keeper selection among A2l/A3L/A2l47 (a 2–3-byte permanent
+patch), and **C1 — the V1.1 clock-chain transplant into the V1.3
+kernel** as the structural fix. C1 was built, debugged on device and
+verified (§25); the shipped answer became the **two-firmware settings
+layer** (§29): the 1.1-clock base is C1 itself, and the 1.3-clock
+base ships the A2l register set as its default, with every knob
+(IIR bandwidth, DPLL bandwidth, the reg-13 bits) now a UI row —
+so the "keeper" question is answered per-listener, per-track, in the
+settings menu instead of in a reflash.
+
+## 25. C1 — the V1.1 clock-architecture transplant into the 204 custom (`update_c1.upt`)
+
+The structural fix for the confirmed clock-chain mechanism (§24.9):
+overwrite the 204 custom's (V1.3 + dpsmod) FPGA image with **V1.1's**
+and port V1.1's driver cluster, so the companion runs the
+divided-crystal chain while everything else stays V1.3/dpsmod.
+Builder: `dps-l2/analysis/tools/build_c1_upt.py` (verify-then-write
+throughout). The build went through four revisions — each failure is
+documented because each one taught a device-proven lesson that is now
+a builder invariant.
+
+### 25.1 Scope and the 204 IIR audit (the verification half)
+
+- **204's IIR switch is correct.** With the round-2 writer map (live
+  writer = the resume cache burst, §16.1; the code-side `0x42` forcer
+  is the never-driven FIR Filter put, §16.2; `set_mute` RMWs only bit
+  0 from the cache): 204's reg-7 cache byte = **0x40** (shape 010,
+  iir_bw = 00 → 47.44 kHz — V1.1's setting), the dead-path immediates
+  were also patched belt-and-braces (`andi 0x1d→0x1f` @`0x8034bf40`,
+  `ori 0x42→0x40` @`0x8034bf44` — matching V1.1's own values), and
+  the full reg-cache diff vs stock V1.3 shows **only one other
+  delta: reg 6 = 0x4e** (bits [2:0] `volume_rate` 2→6 — the dpsmod
+  volume-ramp speedup, ≈375 → ≈6000 dB/s at 48 kHz; audio-neutral in
+  steady state, deemph bits untouched). The 204 image carries exactly
+  what it should.
+
+### 25.2 What the recon changed vs the original sketch
+
+1. **The "expected tag" is not an `ori 0xa66c` constant.** V1.3's
+   `program_ram` (`0x803531f0..0x8035346c`) reads the FPGA image tag
+   via a register read `f(0x13)` and compares it as **two byte
+   immediates** (`>>8 == 0xa6`, `&0xff == 0x6c`) — at the *pre-upload*
+   "skip if already running this image" check (`0x80353270/0x80353278`)
+   and again at the *post-upload* verify (`0x803533d4/0x803533e0`).
+   The tags live in the images themselves at offset 0xab90 (V1.3:
+   `a6 6c`, V1.1: `1c 8e`; V1.1 also carries it in its header word
+   @4). C1 patches the four byte-immediates `0xa6→0x1c`,
+   `0x6c→0x8e`. Both directions stay correct: cold boot → no tag
+   match → upload → verify 0x1c8e; warm reboot → the FPGA still
+   reports 0x1c8e → skip upload. (The first check, `f(0x11) ==
+   0x0900281b`, is the FPGA's IDCODE — version-independent,
+   untouched.)
+2. **The dead region ends earlier than remembered.** The dead
+   `Audio_Filter_stage1/2` span is `0x8034bfa4..0x8034c26c` — live
+   snd-layer functions at `0x8034c26c`/`0x8034c290` (jal'd from
+   `0x803553xx/0x80355bxx/0x80355exx`) bound it; zero outside
+   references into the true span (branch/jal scan). **Corrected again
+   in §25.8:** "dead" was judged from *stock* liveness only —
+   dpsmod's NOS entry resurrects the stock `Audio_FIR_Init` trampoline
+   @`0x8034c250`, whose two targets sit inside this span, so v1/v2
+   wedged the player on NOS select; v3 moved the cluster out and left
+   the span stock.
+3. **V1.3's enable has an already-enabled short path** (flag
+   @`0x8058b844`) that tail-jumped to `spi_write(0xC00)` — a
+   V1.3-blob re-init word — and skipped the saved-rate re-apply.
+   Simply NOPing it (as first sketched) would lose the rate on
+   resume. **v1** turned the short path's `beql` into an
+   unconditional `b` to the full power-up path; **v2** (the kept
+   design, §25.7) instead re-applies only the saved rate — matching
+   V1.1's own enable semantics.
+4. **V1.1's enable sends no FPGA words** (verified by disassembly:
+   its only spi_write callers are `set_samplerate` and a separate
+   "set_gpo" helper @`0x803531f4`), confirming the design's premise
+   that the V1.1 image needs no enable-time init frames. The three
+   V1.3 init sends (the 0xC00 tail-jump — now dead code — and the two
+   jals at `0x80353dc8/0x80353ddc`) are neutralized;
+   `set_signal_type`'s site `0x80353ebc` stays untouched (dead
+   function, §20.1).
+5. **Compatibility facts established by disassembly:** pdata layout
+   identical (pins at +0x28/+0x2c/+0x30/+0x34, power fn-ptr at +0x8,
+   pdata global `0x8058b840`, spdif-flag global `0x8058b848` — the
+   latter *written by a live setter* @`0x80353edc` with 6 jal
+   callers, so the ported table-select works for SPDIF too); helpers
+   `0x801f9850` (gpio), `0x801e6c10` (udelay 10), `0x801e6be0`
+   (udelay 1000) **byte-identical** in V1.1 and 204 (their jals copy
+   unchanged); V1.3's saved-rate global is `0x804f9aec` (V1.1 used
+   `0x804f9ac8`) — the ported store's offset is remapped; the ops
+   struct @`0x8042f760` confirmed dead with a window-based pointer
+   scan (re-verified after fixing the adjacent-pairs-only scanner bug
+   that also hid the blob pointer: `lui 0x804f + addiu -0x1170`).
+6. **Tables:** V1.1's two 12-byte-entry rate tables (16-entry PCM/DSD
+   @`0x8041e200`, 9-entry SPDIF @`0x8041e194`; word =
+   `rec[8]<<4 | rec[7]<<5 | rec[9] | rec[6]<<6 | rec[5]<<7 |
+   rec[4]<<8`) are hosted verbatim in the dead V1.3 codec-table
+   rodata @`0x8041e26c/0x8041e32c` (tables B..G die with V1.3's
+   `set_samplerate`; table A left intact anyway; the only other
+   reference in the span — the spdif setter's printk string
+   @`0x8041e4cc` — lies outside the hosted range and is preserved).
+   The V1.1 table's own e7-codes confirm the chain law at a glance:
+   e.g. 352.8 kHz carries divisor code 0 (xtal/1 ≈ 128·fs) where
+   V1.3's table A carries 4 (2× bypass = 256·fs).
+
+### 25.3 The patch manifest (all verify-then-write)
+
+| # | change | where |
+|---|---|---|
+| 1 | FPGA image ← V1.1's (44,032 B, md5 `3e1c9453dfc2a2e6dd402b4d3ef7130f`) | file `0x4dee90` |
+| 2 | expected image tag `0xa66c→0x1c8e` (4 byte-immediates) | `0x80353270/78`, `0x803533d4/e0` |
+| 3 | V1.1 `spi_write` (9-bit, 268 B, 0 remaps) relocated (v1/v2 @`0x8034bfa4`; **v4: `0x80353a28`**, §25.9) | → dead home |
+| 4 | V1.1 `set_samplerate` (83 words / 332 B) relocated, 12 word-remaps: table ptrs → `0x8041e26c/0x8041e32c`, saved-rate sw → `0x804f9aec`, `jal spi_write` → cluster, `jal printk` ×2 → `0x803cb4c8`, 3 string ptrs → hosted rodata (v1/v2 @`0x8034c0b0`; v3 @`0x80024d38`; **v4: `0x803d5d34`**, §25.9) | → dead home |
+| 5 | V1.1 tables + printk strings hosted in dead rodata | `0x8041e26c..0x8041e3fa` |
+| 6 | `set_samplerate` callers redirected (enable/snd/spdif) | `0x80353de8`, `0x803550d4`, `0x80356088` |
+| 7 | enable: init-word jals NOPed; short path → rate re-apply only (v2) | `0x80353dc8`, `0x80353ddc`, `0x80353c60` |
+| 8 | A2l register set: reg13 `0xC0→0xE0`, reg12 `0xFA→0x1A` | file `0x4de49c`, `0x4de494` |
+
+Kept from 204: reg 7 = 0x40 (V1.1's 47.44 kHz IIR), reg 6 = 0x4e
+(dpsmod volume ramp), rootfs/userspace, all other dpsmod kernel
+hunks (the hunk map proves none intersect C1's write regions).
+
+### 25.4 Audit performed
+
+- Pre-write: every patched word asserted against the 204 kernel
+  (values recorded in the builder); cluster/hosting/blob destinations
+  asserted **byte-identical to stock V1.3** (proving no dpsmod hunk
+  intersects); source anchors asserted (prologues, tail delay slots,
+  string contents, blob md5s).
+- Post-write: kernel diff vs 204 = **0 bytes outside the declared
+  spans**; ISO diff = member span + dir-record size + md5 line only;
+  slack untouched; uImage hcrc/dcrc recomputed; the relocated cluster
+  disassembled from the built image and read back instruction-by-
+  instruction (9-bit loop, hosted table pointers with counts 9/16,
+  the `0x804f9aec` store, the internal `jal` to the spi_write home,
+  printk retarget); tag sites read back as `addiu …, 0x1c / 0x8e`;
+  enable region read back; reg bytes read back
+  `0x1a/0xe0/0x40/0x4e`.
+- One build-time assert fired and was fixed before any write: V1.1's
+  `set_samplerate` is 83 words (332 B), not 84 — the tail check caught
+  the off-by-one against enable's prologue.
+
+### 25.5 Fingerprints & reproduction
+
+```text
+update_c1.upt  (v4, playback + NOS fix)   kernel md5 f9e7e7df2948a8f44495cb39a6a70d3e
+                                         member md5 654f46785d058a4eb1be06818e354461
+(v1: kernel 8982ffe693f4b69a4b8a3a6a7089da74 — NOS hang, §25.8;
+ v2: kernel bac2b4035f9ad133574f9923fd5dc621 — NOS hang, §25.8;
+ v3: kernel 2ae0cf2014d38e9c0aa1544cf8b8c618 — playback dead, §25.9)
+rebuild: python3 dps-l2/analysis/tools/build_c1_upt.py
+```
+
+Post-flash device log check (§16.6 debug flags): V1.1-style
+`[HBC2500] hbc2500_set_samplerate …` lines from the ported code, and
+program_ram's "already this image" skip path on warm reboots.
+
+### 25.6 Expected behavior, failure modes, and variants
+
+- **Expected**: boot as 204/V1.3 does (all userspace identical); FPGA
+  programmed with the V1.1 divided-crystal chain; PCM and SPDIF rate
+  words in V1.1's 9-bit format; DPLL on at bw 1 (A2l) as a
+  belt-and-braces filter on top of the clean chain; IIR 47.44 kHz.
+  Failure mode is audio-path-only (probe-time, not boot); stock or
+  204 reflash recovers.
+- A flagged enable re-applies **only the saved rate** (fast, no FPGA
+  config-bus traffic, no power calls) — V1.3's short-path philosophy
+  with V1.1's rate re-apply. Neither stock version ever runs
+  `program_ram` mid-session (V1.3's flagged path sends a single
+  12-bit word; V1.1's enable never calls program_ram at all) — a
+  latent hazard in v1's "replay the full path" design, fixed in v2
+  and kept in v3/v4 even though it turned out not to be the NOS
+  hang's cause.
+- **Variants** (each a 2-byte change to the builder): *pure C1* —
+  reg13/reg12 back to `0xC0/0xFA` (V1.1's own DPLL-off state;
+  isolates the transplant's effect from the A2l filter); *C1 + 50 kHz
+  IIR* — reg7 `0x40→0x42` (the "1.3 details" bit). The shipped
+  settings firmwares make both of these UI rows instead (§29).
+- Known residual unknowns (listening questions, not correctness
+  questions): whether the FPGA retains its runtime word across
+  suspend (handled either way by the rate re-apply), and how much of
+  A2l's filter is still wanted on top of the clean chain.
+
+### 25.7 Device round 1 (C1 v1): the NOS hang — the v2 enable hardening
+
+**Finding (owner's device, C1 v1):** selecting NOS froze the player —
+UI unresponsive, no button reaction, but the backlight timeout still
+fired (kernel alive; one app thread blocked forever). IIR selections
+did not hang; NOS hung identically with IIR 50 and 47.44.
+
+**Initial diagnosis — wrong, kept for the record.** The first theory
+was that the NOS *selection* forces an audio-pipeline restart which
+re-enters `enable()` with the already-enabled flag set, and v1's
+merged short path then replayed the full cold sequence
+(`program_ram`'s GPIO tag-readback and 44 KB re-upload against a
+*streaming* FPGA) mid-session. **Wrong — the NOS path never calls
+`enable()` at all; superseded by §25.8** (the real cause: the v1/v2
+cluster overwrote the `Audio_Filter_stage1/2` bodies that dpsmod's
+NOS entry calls via `Audio_FIR_Init`). The mechanism was never
+exercised — but the *design error it exposed was real*: neither
+stock version ever runs program_ram mid-session. The v2 hardening
+fixes that latent hazard and stays in v3/v4.
+
+**Hardening (built as v2, kept):** restore the original `beql` flag
+check (cold path untouched: power-up + program_ram + rate) and rewire
+the flagged path — the old restore block at `0x80353c68` — to jump
+directly to the saved-rate re-apply:
+
+```text
+0x80353c60  beql v1, zero, 0x80353c90   (original, restored)
+0x80353c68  move s3, v0                 (epilogue flag-store needs s3)
+0x80353c6c  b    0x80353dc8             (-> nop, nop, jal set_samplerate(saved))
+0x80353c70  nop                         (delay slot)
+```
+
+The rest of the old restore block (`0x80353c74..0x80353c8c`, incl.
+the dead `j spi_write(0xC00)` tail) is unreachable (verified: no
+branch targets into it). Verified in the built image by disassembly;
+cold path byte-identical to v1's.
+
+Along the way the settings layer's kernel surface was mapped for the
+audit trail: the live ALSA control puts (`ES9038_PRO FIR Filter` put
+@`0x8034bee8` — the reg-7 shape/IIR setter, ending in an immediate
+`es9038_pro_i2c_write` @`0x8034b78c` = the cached value pushed via
+the real I2C stack at `0x802e50cc`; `Set Dpll` put @`0x8034cd58`;
+`Enable Spdif In` get @`0x8034bea0` reads the read-only regs 73/74;
+the DoP transcoder toggle @`0x8034c968` = RMW of reg 54 bit 7 "DoP
+Bypass", called from the snd layer on format changes), the control
+table at `0x8041d980+`, and the "Automatic/Manual Set DPLL" strings
+are dead (zero live references — no DPLL polling anywhere). The
+complete control decode is §16.8–16.9.
+
+### 25.8 The real NOS root cause: dpsmod decoded from its artifact — the complete hunk map (v3)
+
+**Trigger.** The owner corrected the record: stock V1.3-base images
+(incl. A2l) show only "Sharp Decay"/"Slow Decay" in the filter menu —
+**NOS and every extra filter entry are the owner's own dpsmod
+additions** (present only in 204-based images), so the proposed
+A2l-fallback test was impossible. The mod sources are not part of the
+analysis tree, so the mod was decoded from its artifact: a full
+byte-diff of the 204 kernel vs stock V1.3.
+
+**The complete dpsmod kernel patch set** (first full enumeration:
+10 hunks, 436 bytes):
+
+| # | site | change |
+|---|---|---|
+| 1 | `0x8034b704` | `lw a0, i2c_client` → `j 0x803d5c74` — IIR-merge stub: on reg-7 writes, merge the caller's `iir_bw` bits [2:1] into the cached value |
+| 2 | `0x8034bc58` | `beqz` → `j 0x803d5bac` — filter-menu value dispatch (below) inside `es9038_pro_digital_filter_put` |
+| 3 | `0x8034bcb8` | `jal i2c_write(7)` → `j 0x803d5c44` — stub: raw-write reg 37 = 0 (programmable FIR off), then push cached reg-7 |
+| 4 | `0x8034bf40` | `andi 0x1d` → `andi 0x1f` — the FIR-put "NOS off" restore path keeps the IIR bits (stock clears them) |
+| 5–6 | `0x8034c9dc..0x8034ca18`, `0x8034ca57..0x8034ca8b` | DoP handler reworked: reg 54 written as an RMW of the read-back byte with bit 7 (DoP Bypass) forced clear in one branch, set in the other (V1.3 wrote a fixed 0) |
+| 7 | `0x8034cb30` | `b +0xd` → `j 0x803d5ba0` — DoP tail inserts `v1 = (v1 & 0xf) \| 0x50` |
+| 8 | `0x803d5ba0..0x803d5d2f` | **400 B of new code** (+ a scratch byte @`0x803d5f00`) in the dead zero gap `0x803d5b9c..0x803d6000` — past `_etext` (`0x803d4144`), i.e. in rodata territory, but executable (MIPS kernel image, no NX) and device-proven |
+| 9 | `0x8041d608..0x8041d623` | the **stage-1 FIR table rewrite** (the table lives @`0x8041d5a4`; these are taps 25–31) — idx 25/28–31 zeroed, idx 26/27 ← `0x7fffffff` (Q31 +1.0). (An earlier pass misread these 7 words as a control-max raise — no max-raise exists or was needed; §16.8) |
+| 10 | `0x804ee464/0x804ee46c` | reg-cache bytes: reg 6 `0x4a→0x4e` (volume ramp), reg 7 `0x42→0x40` (47.44 kHz IIR) |
+
+**The mod's filter menu, decoded** (`es9038_pro_digital_filter_put`,
+control value 0–10):
+
+- **0–4, 6, 7** — the stock shape dance, unchanged: reg 7 =
+  `(reg 7 & 0x1f) \| (value << 5)`, with stub #3 also raw-writing
+  reg 37 = 0 on the way; mute (reg 16/17 = 0xff) → 201 ×
+  udelay(1000) ≈ 200 ms → write → 200 ms → unmute.
+- **5** — skipped (stock gap).
+- **8 = NOS** — save reg 16/17, mute, 200 ms, **`jal Audio_FIR_Init`
+  @`0x8034c250`**, **`jal 0x8034bee8` with value 1** (the FIR-put
+  body), 200 ms, unmute. Two stock functions do the real work:
+  - `Audio_FIR_Init` = `{ Audio_Filter_stage1();
+    Audio_Filter_stage2(); }` — uploads the 128-word and 16-word
+    coefficient tables (stock rodata @`0x8041d5a4`/`0x8041d7b8` — the
+    data of the never-wired `Audio_FIR_Filter_Switch`/`stage1/2`
+    controls) into the ES9038's programmable-FIR RAM: codec I2C
+    regs 32–36 = address + 4 data bytes per word, reg 37 = `prog_we`
+    per word, final reg 37 = the even-latch value;
+  - the FIR-put body with value 1 clears the reg-7 shape bits
+    (shape 000 = the programmable-FIR position) and writes
+    **reg 37 = 5 = `prog_en` \| `stage2_even`**.
+  So dpsmod "NOS" is the ES9038's **custom 144-tap programmable FIR**
+  — not raw OSF bypass (the datasheet's `bypass_osf` requires
+  8×fs-oversampled input, which this transport cannot supply). Pure
+  codec I2C: no FPGA words, no spi_write, no enable. The table
+  *contents* are the mod's own 2-tap unity pulse — the stock tables
+  they displaced are decoded in §26.2.
+- **9/10** — IIR corner 47.44 / 50 kHz: reg 7 bits [2:1] ← 00/10,
+  the same mute/write/unmute dance (these jump to `0x8034bcc0` and
+  never touch the old cluster span — which is why they worked on
+  v1/v2 while NOS hung, with either IIR value).
+
+**Why v1/v2 hung.** The C1 cluster was placed at
+`0x8034bfa4..0x8034c1fc` — exactly the bodies of `Audio_Filter_stage1`
+(`0x8034bfa4..0x8034c0f7`) and the head of `Audio_Filter_stage2`
+(`0x8034c0f8..`). "Dead" was judged from stock liveness (no stock
+caller) — but dpsmod's value-8 path resurrects `Audio_FIR_Init`,
+whose two targets are precisely those bodies. On v1/v2, selecting
+NOS therefore (1) called the relocated V1.1 `spi_write` with the NOS
+path's leftover register state as arguments — a garbage runtime word
+to the FPGA, reconfiguring the clock chain mid-stream — and (2)
+tail-jumped to `0x8034c0f8` = set_samplerate+0x48, executing the V1.1
+function from an arbitrary interior entry with garbage registers.
+Both inside the amixer ioctl (process context) → the app thread
+blocked forever: frozen UI, live kernel (the backlight timeout still
+fired) — exactly the reported symptom. A second channel exists — a
+dead, unreferenced function-address array at `0x8042f580..0x8042f7bc`
+also lists stage1/2/`Audio_FIR_Init` — inert (0 refs), and correct
+again once the bodies are restored.
+
+**Fix (C1 v3).** Relocate the cluster out of the codec driver
+entirely. v3's chosen home (the dead .text span
+`0x80024c2c..0x80025170`) turned out to be fatally wrong — §25.9;
+the v4 homes are there. `Audio_Filter_stage1/2` + `Audio_FIR_Init`
+are left stock (now a builder assertion).
+
+### 25.9 Device round 2 (C1 v3): the copy_page reserve — mechanism-level homes (v4), device-verified
+
+**Findings (owner's device, C1 v3):** on every digital filter, press
+play → progress bar stays 00:00, the playing animation runs, no
+sound. NOS itself applied (mute gap + custom FIR engaged) but
+playback stayed dead. Shutdown after any play attempt hung at the
+SEE YOU screen — without a play attempt, shutdown was clean.
+Flashing another firmware crashed the updater.
+
+**Root cause.** The v3 home `0x80024c2c..0x80024e84` sits inside
+`__copy_page_start..__copy_page_end` — kallsyms: `copy_page` =
+`__copy_page_start` @`0x80024c28`, `__copy_page_end` @`0x80025170`
+(the twin `clear_page` reserve is `0x80024b00..0x80024c28`). Those
+bracket symbols exist precisely so the MIPS uasm patchers can fill
+the region at boot: `build_clear_page()`/`build_copy_page()`
+(`0x80527b28`/`0x8052808c` in kallsyms) generate the real page-copy
+routine into the placeholder (`j .` = spin-if-called-before-patch,
+then the reserved nop tail) during early CPU init — **every boot**.
+Boot-time patching overwrote the relocated `spi_write` and the head
+of `set_samplerate` before the audio driver ever ran. Symptom
+mechanics: the rate word never reached the FPGA → no I2S clocks →
+DMA never advances → 00:00/no sound with the animation running;
+every audio-touching path then wedged (the SEE YOU shutdown hang
+after a play attempt, and the flash crash downstream of the same
+state). NOS still applied because that path is pure codec-I2C and
+never touches the cluster.
+
+**The scanner lesson (cost: one device round).** A `j .` entry + a
+long nop tail + a kallsyms name is not a "neutralized removed
+function" — it is **reserved scratch for runtime code generation**.
+Static dead-space claims must additionally check (a) kallsyms for
+`__x_start..__x_end` bracket pairs and `build_*` patcher functions,
+and (b) references to the *entry* address, not just into the span.
+Both are now permanent builder invariants (an explicit reserve check
+from kallsyms, applied to every home) — codified in §27.4.
+
+**Fix (C1 v4).** Two homes whose deadness is **mechanism-level, not
+scan-level**:
+
+```text
+spi_write       -> 0x80353a28  (268 B)
+  inside V1.3's own hbc2500_set_samplerate body (0x80353a28..0x80353c28)
+  — dead *because C1 redirects its only three callers*; the switch
+  jump-table @0x8041e1a0 and the dead ops-array word @0x8042f7a4 are
+  the only other references, both inert. Real compiled .text;
+  204 == stock V1.3 there; ends 0x80353b34, clear of enable (0x80353c2c).
+set_samplerate  -> 0x803d5d34  (332 B)
+  the tail of the dpsmod's own hosting gap (0x803d5b9c..0x803d6000):
+  all-zero in 204 and stock V1.3, zero references under the full
+  six-lens scanner, no kallsyms symbol inside (not a patch target),
+  and device-proven executable — the mod's own code runs at its head
+  (0x803d5ba0). Ends 0x803d5e80, clear of the mod's delay slot
+  (0x803d5d30) and scratch byte (0x803d5f00).
+```
+
+Everything else is unchanged from v3 (the v2 enable hardening, the
+stage1/2 restoration, tag repoint, blob swap, A2l regs, rodata
+hosting). Verified in the built image by disassembly: both homes'
+prologues, the internal `jal 0x80353a28`, the three redirects →
+`0x803d5d34`, the copy_page reserve left stock, the `Audio_FIR_Init`
+trampoline + stage1/2 prologues, and the v2 enable region.
+
+**v4 verified on device (2026-12-14):** playback clean on every
+filter, NOS applies with the expected two-stage ~0.5 s gap (mute →
+stage-1 upload → brief sound → stage-2 upload + engage → sound
+restored) and plays normally, shutdown clean. **C1 v4 is the working
+base** — the 1.1-clock half of the settings-layer firmware pair
+(§29.5) is built on exactly this kernel.
+
+## 26. The settings-surface deep dive and the 204 filter-menu audit (2026-12-14)
+
+Before building the settings layer, three decode jobs: the kernel's
+ALSA control surface (→ §16.8–16.9: the DPLL selector needs zero
+kernel work; THD C2/C3 controls already exist; amixer max was 15 all
+along), the app-side filter wiring (→ §22.5: the stock labels are
+crossed and the mod's picker already compensates), and the FIR-table
+truth (§26.2, correcting §25.8's first table attribution). Everything
+here is static analysis of the stock V1.3 kernel/`hiby_player` plus
+the artifacts extracted from `update_204.upt` itself.
+
+### 26.1 The 204 filter-menu audit — verdict: done properly
+
+The shipped `libdpsmod.so` (21,160 B, stripped, `DPSMOD_FINAL`) was
+extracted from `update_204.upt`'s rootfs and decoded:
+
+- **Patch discipline intact**: the patch descriptors are
+  `{app_addr, stock_word, mod_word}` triples; **54/54 orig words
+  match the stock binary exactly** — verify-then-patch, the same
+  discipline as the kernel patcher.
+- **The picker mapping is 100% correct.** The label array (.so
+  vaddr `0x245e0`) is in data33 order: {Fast Min-Phase, Slow
+  Min-Phase, Fast Linear, Slow Linear, Apodizing, Hybrid, Brickwall,
+  NOS} → the stock values `{2, 3, 0, 1, 4, 6, 7}` + the mod's 8.
+  Because the list is ordered min-phase-pair-first, every label
+  lands on its datasheet-correct shape — the mod **compensated the
+  stock crossing (§22.5) by list order** instead of patching the
+  value table. Silicon-corroborated: 'Fast Min-Phase' = mixer 2 =
+  0x4X base (§16.7), 'Slow Linear' = mixer 1 = 0x2X (§17.9).
+- **The NOS slot trick**: the patch at `0x48a4b4` turns
+  `addiu v0,v0,−0x7d04` (labels[0] := "fast roll-off, linear phase")
+  into `addiu v0, zero, 8` — labels[0]'s stack slot doubles as
+  `values[7] = 8` (NOS); the index bound widens `sltiu a0, 7 → 8`
+  @`0x48a54c`. Safe: `labels[]` is stack-local and its only other
+  reader, the log's label fetch @`0x48a570`, is pinned to a constant
+  (`lw a3, 0x38(sp)`). Consequence: the *stock* log line now prints
+  one label for every apply — cosmetic; `DPSMOD_FINAL` gates the
+  mod's own logging anyway.
+- The click machinery matches the §19.4 inventory exactly (dispatch
+  relocation with `sll s0, t0, 2` kept and the stock table-base load
+  neutralized @`0x4a66b0`; row bound `sltiu s1,v1,8 → 0xa` @`0x4a667c`;
+  the `tr_count`/`tr_lbl`/`tr_create` hook sites), and the
+  `lg_system_data_get` (`0x4212c0`) / `prep_list_clear` (`0x41fa40`)
+  prologues are pinned to the app gp constant `0x772060` — the "call
+  app code from the .so" enabler (§19.0).
+
+**Warts (all non-blocking, in rough order of worth-fixing):**
+
+1. The cycler patches (`0x4a6864–74` — the original 8-filter cycle
+   math, restored at v11) are still applied, but the v12 picker owns
+   the Digital Filter row (case[1] = the picker trampoline).
+   **Confirmed dead on device (2026-12-14)**: the row opens the
+   picker on ENTER, no button combination does one-press stepping
+   (the UI is the 5 front + 5 top buttons, no touchscreen), and other
+   rows (Update Library: Manual/Auto) still cycle fine — the stock
+   case machinery is healthy; only the filter row's entry was
+   repointed. The three patched words are dead patch surface: a
+   cleanup candidate, or a future "step mode" by repointing case[1]
+   back.
+2. The stock crossed table remains underneath everything — the
+   `my_tv` display hook is load-bearing; any unhooked display path
+   would show crossed names.
+3. The app-log label is now constant (above).
+4. The IIR row labels ("47.44 / 50 kHz") don't note the fs/44100
+   scaling — at 48k-family rates the corners are 51.6 / 54.4 kHz.
+5. Architectural: shapes + NOS + IIR multiplex one control's value
+   space. It works and is silicon-verified, but the settings layer
+   uses dedicated surfaces where they exist (`Set Dpll` §16.9; the
+   reg-13 merge cave §29.1).
+
+**About-rebrand history — closed.** The display-time matcher
+(`my_tv`) never fired for the About screen's version string (that
+screen renders through a different litegui call than the
+`lg_lv_set_textview` GOT slot the hook wraps), and the earlier direct
+overwrite of the value source crashed the firmware outright (§17.5
+addendum) — it never worked, and is parked by owner decision (skip
+until everything else is done). The leftover '2.0.3' UTF-16 string in
+the `.so` is inert. If ever revived: find the About screen's actual
+render call first; do not patch the value source.
+
+**Kernel side** (§25.8): the dispatch (0–4/6/7 shapes, 8 = NOS,
+9/10 = IIR fold), the volume-save/mute/write/unmute discipline, the
+reg-7 cache coherence, and the reg-37 stub are all correct; the
+reg-cache diff vs stock is exactly reg 6 (volume ramp) + reg 7 (the
+mod restored the datasheet-default 47.44 kHz IIR — stock V1.3 ships
+50 kHz as its default).
+
+### 26.2 The FIR-table truth (corrects §25.8's first table attribution)
+
+The "stock tables are degenerate" reading in §25.8 took the tables
+from **204** — i.e. after dpsmod's hunk 9. The real stock V1.3
+stage-1 (`0x8041d5a4`, 128 words) is a **designed 8-phase
+minimum-phase pulse**, which the mod replaced with the 2-tap unity
+pulse to build NOS:
+
+| | stock V1.3 | 204 (dpsmod) |
+|---|---|---|
+| stage-1 nonzero taps | idx 25–31 (7) | idx 26, 27 (2) |
+| values (Q31) | +0.2118, +0.6521, +0.7116, +0.3357, +0.0812, +0.0122, −0.0046 | +1.0, +1.0 |
+| structure | one coefficient per output phase (1–7), tap position 3 | phases 2–3 only, tap position 3 |
+| DC gain | 2.000000 | 2.000000 |
+| passband (44.1k) | −0.14 dB @10k, −0.57 dB @20k, −0.68 dB @22.05k | −0.03 dB @10k, −0.17 dB @22.05k |
+| first image (10k tone → 34.1k) | −1.52 dB re carrier | −0.37 dB re carrier |
+
+Stage-2 is identical in both: idx 12/13 = +0.9359 (`0x77ca8d00`) ×2.
+
+- **The stage-1 layout convention, revealed by both tables**:
+  `idx = tap_position × 8 + phase` (16 tap positions × 8 phases). Both
+  known-good tables are single-position pulses at position 3 with DC
+  gain exactly 2.0 → **any 8-sample pulse at position 3 summing to
+  2.0 is a valid stage-1** — the mod's authors evidently decoded
+  this from the vendor table. The FIR-"personality" probe plan
+  shrinks to one confirmation image (normalization + whether
+  multi-position kernels work as the polyphase math says).
+- The mod's NOS pulse is *narrow* (2/8 of a period): almost no droop
+  (−0.17 dB @22.05k) but near-full-strength images at every 44.1k
+  spacing — textbook NOS character, matching the owner's listening
+  impression. Under it, the IIR corner (§16.2) is the response —
+  which is why the IIR row colors NOS so strongly.
+- Image rejection at the pulse level is weak in *both* tables
+  (vendor −1.5 dB at the first image) — in custom-FIR mode the
+  anti-imaging burden sits on the IIR corner and downstream stages.
+- **Consequence**: the vendor's designed FIR personality is displaced
+  on 204 — the stock `ES9038_PRO FIR Filter` control now engages the
+  degenerate kernel. It is trivially recoverable as a table pair + a
+  personality dispatch (the same mechanism the settings layer uses),
+  which also gives a personality lineup a vendor-designed reference
+  filter for free.
+
+### 26.3 What this means for the settings layer (the two-firmware plan)
+
+- **DPLL selector: zero kernel work** for levels 1–15 —
+  `amixer cset 'ES9038_PRO Set Dpll' N` is live, cache-coherent and
+  resume-safe on both clock bases (C1 never touched this driver
+  region). The Off position = the one-word bound patch (§16.9), if
+  wanted. Cold-boot persistence = state file + boot reapply (the
+  IIR-row pattern) or the image's reg-12 cache byte as the default
+  (the A2l pattern).
+- **reg 13 (jitter eliminator [5], dither [7], THD-enb [6])**: no
+  existing control writes it. Two clean routes: (a) **new
+  kcontrols** — host 48-B records + `soc_mixer_control`s in free
+  kernel space and add a second `snd_soc_add_codec_controls` call at
+  the probe tail (~5 instructions) — amixer-visible, orthogonal
+  names; (b) the **es9038_test + merge-cave pattern** extended to
+  reg 13 (fold-only-own-bits), reusing the IIR persistence
+  infrastructure — less kernel surgery, no new controls. Both are
+  cache-coherent if written like the IIR cave. **Chosen: the merge
+  cave** (≈64 B, fits C1's last free fragment with room to spare; a
+  clone of the device-proven reg-7 fold) — §29.1.
+- **IIR 60/70 kHz**: values 11/12 through the established dispatch
+  (same cave pattern as 9/10); the row cycles 4 states.
+- **THD C2/C3** are already exposed — future advanced rows; note the
+  raw-write persistence caveat (§16.9).
+- **Kernel-space budget**: the settings v1 additions fit comfortably
+  in the gap fragments left above C1's `set_samplerate` home
+  (`0x803d5e80..0x803d5f00` = 128 B and `0x803d5f04..0x803d6000` =
+  252 B) — **C1's home need not move for settings v1** (the wider
+  survey: §27.3).
+- **Two-firmware invariance**: `hiby_player` is byte-identical on
+  both images, so every `.so` patch address is valid on both; the
+  kernel caves sit in regions C1 never touched — one `.so` + one
+  kernel hunk set serve both clock bases.
+
+**Owner decisions (2026-12-14):** the DPLL row ships as a picker with
+states **{15, 10, 5, 1, Off}**, default 1 (the A2l value) — the Off
+word is in. **All three reg-13 rows** ship (Jitter Elim / Dither /
+THD). The reg-13 write route: merge-cave. Cheap optional line item:
+**readback gets** — `Set Dpll`'s put already stores its value at
+`0x8058b568`, so a 3-instruction get plus one control-record word
+patch (get field @`0x8041d994`, currently `dummy_get`) yields a real
+`amixer cget`; the Digital Filter can read the truth from the reg-7
+cache the same way.
+
+## 27. Kernel space survey, dead-space proofs, and the hosting traps
+
+Trigger: the settings layer's "proper ALSA" route (~850 B) exceeds the
+380 B of proven-safe gap left on C1, and the FIR-personality feature
+(512 B/table) needs far more — so the free-space problem and the
+kernel-source question (a matching config + source would give the
+dead-space map wholesale, §28) were both attacked. The binary-side
+survey ran here; the source hunt was delegated to a host agent
+(§28.1).
+
+### 27.1 The kernel build, identified from its own banner
+
+`Linux version 3.10.14 (fkp@HiBy-Linux) (gcc version 4.7.2 (Ingenic
+2015.02)) #1 PREEMPT Fri Jun 4 16:10:02 CST 2021` — Ingenic SDK
+lineage, single-core PREEMPT, board-file style platform code
+(`x1000_pm_enter` @`0x80019150`, `x1000_pm_init` @`0x80504b3c`), no
+appended DTB, no embedded `.config` (IKCFG absent). Image layout:
+`_stext` `0x80010400` (first 0x400 bytes = exception vectors),
+`_etext` `0x803d4144`, `__init_begin` `0x80502000` (freed at boot),
+file ends `0x8053db64` (bss beyond file end); 17,541 kallsyms symbols;
+the kallsyms address array is at `0x8042f500..0x80440714` (**must be
+excluded from any liveness scan — it references everything**). The
+MIPS `sys_call_table` lives at a text-range address, `0x800219a8`,
+with `{function, arg-shift}` entry pairs.
+
+### 27.2 New symbol discoveries (2026-12-14)
+
+- **`set_es9038_test` @`0x8034b51c` — decoded** (the `es9038_test`
+  sysfs node's store handler, extending §16.6). The attribute struct
+  @`0x804ee680` = {name "es9038_test" @`0x804a487c`, mode 0x80
+  (S_IWUSR — **write-only**), show = NULL, store = `0x8034b51c`}:
+  `cat` is impossible; reads ride the store's one-field mode.
+  Format: **`"<reg-decimal> [<value-hex>]"`** — the vendor's own
+  usage strings are in the image ("example1: echo 10 0x1A >
+  es9038_test", "example2: echo 10 > es9038_test"). Two fields →
+  printk + **raw** write via `0x802e50cc(client, reg, 1, &val)` — the
+  same primitive the THD puts use; the cache is bypassed by design,
+  and dpsmod's hunk 1 hooks exactly this write's client-load at
+  `0x8034b704` (§25.8) — the merge-cave mechanism confirmed at the
+  instruction level. One field → raw read via
+  `0x802e5144(client, reg, 1, &val)` + printk of reg/value →
+  **read-back via dmesg, any register** — no range restriction in the
+  parse, so FIR RAM (regs 32/33… + 37) is userspace-reachable: a
+  pure-userspace personality push is viable as a fallback.
+- **`es9038_pro_i2c_read` @`0x8034bd84` / `es9038_pro_dump_reg`
+  @`0x8034be0c` — live, not dead**: jal callers sit in
+  `spdif_info_get` (the one stock control with a real get — it reads
+  the chip's SPDIF status) and `set_input_source` (input-switch
+  reads + register dumps). The read-back channel is wired into live
+  paths.
+- **`sa2k_program` @`0x80354630` (~1,568 B)** and **`switch_report`
+  @`0x803564a0` (~268 B)** — HiBy-specific functions **proven dead
+  at the full reference-class standard** (zero j/jal, branch,
+  pointer-word — anywhere in the image, text-located tables included
+  — and computed-address references): 1,836 B of text, and no custom
+  hunk touches them (the builders' site assertions cover the
+  customs). Identification of what they *were* awaits sources; the
+  source hunt contextualizes them inside HiBy's
+  companion/output-switch cluster (§28.3). Deadness-for-hosting is
+  established regardless.
+- reg 37 fields pinned from the datasheet: [7] `bypass_osf`, [4]
+  `filter_length`, [3] `prog_ext`, [2] `stage2_even`, [1] `prog_we`,
+  [0] `prog_en`; reg 32 = "Programmable FIR RAM Address" [7:0] —
+  the personality-upload protocol.
+
+### 27.3 Free-space survey, first pass — and the per-gap proofs
+
+Tool: `dps-l2/analysis/tools/deadspace_scan.py` (pure Python, no
+deps; the full listing is also preserved in `docs/kernel_research.md`
+Appendix A). Reference model: j/jal targets, branch/bal targets,
+pointer words outside text and the kallsyms array, lui+addiu/ori-
+computed addresses; uasm runtime-patch reserves excluded via the C1
+builder's guard.
+
+- **Zero runs ≥64 B — per-gap proof complete**: 1,135 runs,
+  219,752 B total — ~185.6 KB in the post-text pre-init region
+  (rodata + data mix; data zeros are live variables, trap 3 below),
+  ~31.5 KB inside `__init` (freed — unusable), ~1.6 KB inter-function
+  text padding, 1,024 B pre-text (vectors). The nine rodata-class
+  gap candidates were proofed individually ("no reference points
+  into the gap": computed references from text-located instructions —
+  j/jal, branches, lui+addiu/ori, lui+mem — plus pointer-words
+  anywhere outside the kallsyms array): **four gaps are CLEAN** —
+  `0x803e0430` (1,020 B), `0x803e0dc8` (872 B), `0x803ff934`
+  (1,020 B), `0x80410274` (664 B) = **3,576 B**, proven to the same
+  static standard the device-proven gap met (the checker reproduces
+  `0x803d5b9c`'s cleanliness as its sanity check). Five gaps are
+  **excluded — live**: `0x803e19d4` (a live code reference targets
+  `0x803e1a30` inside it), `0x803f3058`/`0x803fe37c`/`0x803fe88c`
+  (pointer-table words at `0x803e20c0`/`0x803e23a0`/`0x803e2428`
+  reference objects inside them), `0x803ff034` (a .data word at
+  `0x804f6a40` points inside) — live zero-filled data (sparse-table
+  tails / empty strings), exactly the trap class.
+- **Dead-function candidates — refined scan**: pointer words are
+  counted at any image location (including text-located pointer
+  tables such as `sys_call_table` @`0x800219a8`), which pruned only
+  2 of 226: **224 candidates ≥24 B, ~44.5 KB**, each pointed at by
+  nothing anywhere in the image. Validation: the method reproduces
+  every session-proven dead function (`hbc2500_set_samplerate`,
+  `set_es9038_dsd_bandwidth`) and correctly keeps
+  `i2c_read`/`dump_reg` off the list (live jal callers). Residual
+  risk classes are the flagged runtime-wired names and exception
+  vectors.
+- **Free-space outlook (the strategic result)**: proven-class space
+  now totals ≈ **6.3 KB** — the known gap's 380 B free (after the
+  settings-layer additions: 128 B + 252 B fragments, §29.3) +
+  3,576 B of newly proven-clean gaps + the 536 B left of the dead
+  rate-table region (tables B..G, `0x8041e26c..0x8041e4e4`;
+  codec_type is statically 3 and `set_codec_type` has zero callers —
+  C1 already hosts 192 B there) + the 1,836 B of
+  `sa2k_program`/`switch_report` — before touching the remaining
+  ~42 KB of leads. The "new-kcontrols" settings route (~850 B) fits
+  without relocation, and several resident FIR personalities
+  (512 B/table) fit too. Caveat: the new regions are proven to the
+  same *static* standard the `0x803d5b9c` gap met before its device
+  proof — device-confirm each region at first use (the builders'
+  staged assertions cover this).
+
+### 27.4 The hosting traps (each one is a device-proven lesson)
+
+1. **Never place code in a MIPS uasm runtime-patch reserve.**
+   Functions like `__copy_page` have kallsyms names but their bodies
+   are rewritten at boot by `build_*()` code generation. Signature: a
+   `__x_start`/`__x_end` bracket symbol pair in kallsyms (the
+   builder derives the list). Hosting code there killed playback on
+   device — the C1 v3 round, §25.9. The reserves found so far:
+   `__clear_page` `0x80024b00..0x80024c28`, `__copy_page`
+   `0x80024c28..0x80025170`, `cgroup_iter` `0x8007ebc0..0x8007f0a0`,
+   `blk_queue_bypass` `0x801c358c..0x801c3608`, `tty_port_close`
+   `0x80219504..0x802196cc`, `dpm_resume` `0x802407cc..0x80240bd8`,
+   `dpm_suspend` `0x80241124` region, `sfc` `0x80277ff0..0x80278308`,
+   `__sched_text` `0x803ce9a0..0x803d11f0`, `__lock_text`
+   `0x803d11f0..0x803d1b18`, `__kprobes_text`.
+2. **Never place runtime-called code in `__init` sections** (from
+   `__init_begin` = `0x80502000` onward): freed at boot, pages
+   recycled.
+3. **Zero regions in `.data` are live variables** (initialized-to-
+   zero storage, runtime-writable). The rodata/data boundary is
+   unknown (no `_sdata` symbol in kallsyms) — treat zero runs past
+   the kallsyms data (~`0x80440714`) as **live until proven
+   otherwise**. Zero gaps in rodata (before that, same class as the
+   device-proven gap) are the safe candidates.
+4. **The deadness standard**: a function is dead only with zero live
+   references of ALL kinds: (a) j/jal computed targets; (b)
+   branch/bal targets; (c) function-pointer words in rodata/data
+   **and in text-located pointer tables** (`sys_call_table`); (d)
+   lui+addiu/ori-computed addresses; (e) not an exception vector,
+   uasm block, or runtime-selected implementation (memcpy variants…);
+   **excluding the kallsyms address array** (`0x8042f500..0x80440714`
+   in this image), which references everything. Then check
+   transitivity (referenced only by dead code = still dead) — and
+   *mod-awareness*: what is dead in stock may be live under dpsmod
+   (§25.8's NOS lesson) or under your own patch.
+5. Any hosting still requires the verify-then-patch discipline
+   (original-word assertions) — a free region is not a license to
+   skip them.
+6. **References to the *entry* count too**: the v3 failure was missed
+   because the scanner's spans started at +4 and never saw the
+   reference to the function *entry* (`0x80024c28`, the `j .`
+   word). Include entry addresses in every reference scan.
+
+**Known-live zones (never host):** codec driver
+`0x8034b300..0x8034d100`; reg cache `0x804EE438+`; kcontrol array
+`0x8041d824`; FIR tables `0x8041d5a4`/`0x8041d7b8`; rate table A
+`0x8041e204`.
+
+## 28. The kernel source hunt — GPL path, Ingenic SDK, and sibling devices
+
+The source question matters because a matching source + `.config`
+would (a) give the dead-space map wholesale (§27's heuristics
+replaced by ground truth), (b) hand over the exact struct layouts
+(the "new kcontrols" route is currently hand-derived:
+`snd_kcontrol_new` = 48 B, `soc_mixer_control` = 32 B), (c) give the
+hbc2500/hbc3000 protocol and the FIR upload sequence in C, and (d)
+long-term enable rebuild-from-source. **A V1.1 source tree would also
+let the C1 transplant (§25) be audited against the actual C code**
+instead of decompiled approximations. The hunt was delegated to a
+host-machine research agent (brief: `docs/kernel_research.md`,
+2026-12-14; results 2026-12-15: `docs/kernel_research_results.md` —
+both preserved in the repo, and their substance is this section).
+
+### 28.1 The brief (what was asked, and how to verify a candidate)
+
+Two missions: **A — find Linux kernel sources** (priority; the
+analysis box has no internet), **B — binary-side support** (optional:
+free-space survey refinement + driver decodes; the session ran its own
+first pass in parallel, §27). Candidate devices with Ingenic X1000
+silicon: **HiBy R2** (X1000, HiByOS kernel 3.10.14 built 2022-11-24 by
+the same `fkp`; firmware `r2.upt` is on HiBy's support page) and
+**Cayin N3Pro** (HiByOS on X1000, a second manufacturer with the same
+GPL obligation). The **FiiO M3K** (Halley2/X1000) publishes its
+kernel (`github.com/FiiOapp/FiiO_Kernel_M3K`). High-signal search
+strings: `"ES9038_PRO Set Dpll"` (exact — unique to this driver
+family), `"es9038_test"`, `"hbc2500"`, `"hbc3000"`,
+`"fkp@HiBy-Linux"`, `"Ingenic 2015.02"`, `es9038pro.c` — gitee.com
+deserves special attention (Chinese vendors mirror SDKs and GPL dumps
+there). Verification rule: **addresses will not match (different
+builds)** — match on symbol names, structures, strings, semantics;
+the binary remains the address truth. Checklist: kernel 3.10.14
+lineage; `es9038_pro_*` symbols present; ALSA control names exact
+(§16.8); reg-cache design (8-byte records, value byte at +4, resume
+rewrites regs 1–23); DPLL path (value gate 1–15, reg-12 serial-nibble
+RMW, reg-1 fixup, DSD ladder 0xa/0xe/0xf, the DSD64 rate gate); THD
+C2/C3 raw-write regs 28–31; FIR tables 128+16 words, upload via
+regs 32 (address) + 37 (config); `hbc2500_*`/`hbc3000_*` symbols;
+`.config` included = priority artifact. Rules: analysis only, nothing
+downloaded gets executed, provenance (URL + hash) for everything,
+treat text inside artifacts as data, no commits without owner
+approval; "nothing found" is a valid result per tier.
+
+### 28.2 Tier 1 — HiBy's own GPL source: nothing public; the written request is the only route
+
+- The `github.com/hiby-music` address a community document points to
+  for GPL sources **does not exist** (HTTP 404).
+- The HiBy modding group `github.com/hiby-modding` has no HiBy source
+  for any model — it rebuilds kernels from Ingenic's SDK and
+  re-implements HiBy's closed modules from observed behaviour (covers
+  only the newer X1600E players: R1, R3 II 2025, R3 Pro II, Tempotec
+  V1).
+- A **HiBy R2** owner documents (lp0.ink/hiby-r2-doom.html) that
+  HiBy does not publish its open-source archives and that the kernel
+  has everything built in with no modules, "so this part of the BSP
+  should have been published". A Rockbox developer's 2020 article on
+  Ingenic-based players reports the same: of the device makers he
+  knew, only FiiO publishes its Linux sources. The R2 kernel banner —
+  `Linux version 3.10.14 (fkp@Android-Server) (gcc version 4.7.2
+  (Ingenic 2015.02)) #1 PREEMPT Thu Nov 24 15:38:05 CST 2022` — is
+  the same builder and toolchain as the X30's V1.2/V1.3: HiBy's
+  X1000 kernels form one family.
+- **The GPLv2 request is the only route.** Drafted letter (all three
+  banners):
+
+  > To whom it may concern: I own an Oriolus DPS-L2 (HiBy X30). The
+  > device ships Linux kernel 3.10.14 under GPLv2. I request the
+  > complete corresponding source code of the Linux kernel for
+  > firmware versions V1.1, V1.2 and V1.3, including the build
+  > configuration and build scripts. The kernels identify themselves
+  > as: "Linux version 3.10.14 (xjh@HiBy-Linux) (gcc version 4.7.2
+  > (Ingenic 2015.02)) #2 PREEMPT Fri Jan 22 15:34:24 CST 2021"
+  > (V1.1), "… (fkp@HiBy-Linux) … #1 PREEMPT Wed May 12 16:45:45 CST
+  > 2021" (V1.2), and "… (fkp@HiBy-Linux) … #1 PREEMPT Fri Jun 4
+  > 16:10:02 CST 2021" (V1.3). Thank you.
+
+- **A second company to ask:** Cayin (N3Pro: HiByOS on the same
+  X1000; the Rockbox port `github.com/ctzjj/Rockbox-N3Pro` lists the
+  same companion pin names as this kernel — `GPIO_HBC2500_PIN_{RES,
+  SDO,CS,CLK}`, GPIO bank B, pins 39–42). Same GPL obligation, same
+  driver family. Not yet contacted (§31).
+
+**The three kernel banners, verbatim** (read with `strings` from the
+local images — closes the old "V1.1 banner not extracted" gap):
+
+```text
+V1.1  Linux version 3.10.14 (xjh@HiBy-Linux)  (gcc version 4.7.2 (Ingenic 2015.02) ) #2 PREEMPT Fri Jan 22 15:34:24 CST 2021
+V1.2  Linux version 3.10.14 (fkp@HiBy-Linux) (gcc version 4.7.2 (Ingenic 2015.02) ) #1 PREEMPT Wed May 12 16:45:45 CST 2021
+V1.3  Linux version 3.10.14 (fkp@HiBy-Linux) (gcc version 4.7.2 (Ingenic 2015.02) ) #1 PREEMPT Fri Jun  4 16:10:02 CST 2021
+```
+
+**V1.1 — the best-sounding, clock-architecture donor — was built by a
+different engineer (`xjh`) than V1.2/V1.3 (`fkp`).**
+
+### 28.3 Tier 2 — no public ESS driver; two open HBC3000 re-implementations confirm the protocol
+
+GitHub code search: **no kernel source matches** any of
+`"ES9038_PRO Set Dpll"`, `"es9038_test"`, `"fkp@HiBy-Linux"`,
+`"Ingenic 2015.02"`, `es9038pro.c` — HiBy's ES9038PRO codec driver
+has no public source. `hbc2500` matches only an OEM dump (below), the
+HiBy R5 config and the Rockbox N3Pro notes; `hbc3000` only the open
+re-implementations and their copies.
+
+**Two open re-implementations of the HBC3000 driver** (both written
+for the HiBy R3 Pro II, Ingenic X1600, kernel 4.4.94 — semantic
+references for the V1.3-era `hbc3000_*` family only; neither covers
+the older `hbc2500` 9-bit path V1.1 uses):
+
+- **`sa_sound_hbc3000.c`** (`hiby-modding/hiby-custom-kernel`): powers
+  the FPGA, loads HiBy's configuration over JTAG into the FPGA's
+  SRAM (lost whenever the FPGA loses power), then drives it with
+  12-bit words, MSB first, over three of the JTAG pins. JTAG load
+  sequence: reset, REPROGRAM ×2, CONFIG_ENABLE, ERASE_SRAM ×2,
+  CONFIG_DISABLE, CONFIG_ENABLE, WRITE_SRAM, shift the configuration
+  (MSB first), CONFIG_DISABLE + NOOP, then read USERCODE. (Its
+  comment notes the GW1N-1 reports a user code that does not match
+  and still works; pin tables for both GW1N-1 and GW1N-9, because the
+  R3 Pro II ships with either — the X30 has the GW1N-1.)
+- **`hbc3000.v`** (`seilent/funeos`): a Verilog model of the
+  companion written with Gowin GW1N primitives — the same family as
+  the X30's chip — with a constraint file, pin table, and scripts
+  using the same apycula tools this project used (§20.9).
+
+**Register map — the three sources agree:**
+
+| Bits 11:10 | Register | Contents |
+|---|---|---|
+| 0 | clock word | bit 9 crystal select, bits 8:7 clock mode, bits 6:3 bit-clock divider, bits 2:0 format |
+| 1 (`0x400`) | GPO group 0 | ten output bits (`gpo0 <= s[9:0]`) |
+| 2 (`0x800`) | GPO group 1 | ten output bits (`gpo1 <= s[9:0]`) |
+| 3 (`0xC00`) | misc | bit 9 module power-down (active low), bits 8:7 crystal power-downs, bit 6 set after loading, bit 5 clock output off |
+
+This matches the `0x400`/`0xC00` frames of §20.11. **Word layout
+independently confirmed**: the open driver builds
+`(reg & 3) << 10 | xtal << 9 | (mode & 3) << 7 | (div & 15) << 3 |
+(low & 7)` — the same five fields, positions and masks as the §20.11
+decode of the V1.3 sender. **The values are firmware-specific** (the
+R3 Pro II uses a different FPGA config and crystals; its divider
+codes are documented as "0 ÷1, 1 ÷2, 2 ÷4, 3 ÷6, 4 ÷8, 5 ×2, 6 ÷12,
+7 ×4" — consistent with this project's reading of odd codes
+÷(code+1) plus code 4 as bypass, and with HiBy's R5 Kconfig offering
+`SA_HBC3000_FW_QCOM_45_49MHZ`: several FPGA configurations exist,
+selected by crystal frequency). The crystal column matches the X30's
+exactly: the second crystal for the 48 kHz family and its multiples.
+**The Verilog model has the FPGA generating the BCLK and LRCK that go
+to the SoC** — the FPGA is the I2S master — independent supporting
+evidence for the M-IF finding (§24.9).
+
+**Ingenic's own "smart audio" reference BSP.** An OEM X1000 dump
+(github `YuanhuanLiang/X1000`, board `idriver` / `BOARD_X1000_IDRIVER_
+V10`) carries files with the same `sa_` prefix as the HiBy drivers
+(`sa_sound_switch`, `sa_sound_setting`, `sa_earpods_wire.h`,
+`sa_keypad_ring.h`), and one codec file (`ak4490-i5-snd-soc.c`) calls
+`hbc2500_set_samplerate()` and includes `plat/hbc2500.h` (header not
+in the tree). So the `sa_*`/`hbc*` interface — even the V1.1-era
+HBC2500 one — originates in **Ingenic's reference code for audio
+players**, which HiBy built on; more OEM dumps may carry the actual
+`hbc2500` driver source (a concrete round-2 lead). The dump also
+contains `sound/soc/ingenic/asoc-v13/` — the SoC side of this audio
+path. It contextualizes the dead leads: `sa2k_program` and
+`switch_report` sit inside HiBy's companion/output-switch cluster
+(`0x80352e00..0x80356ad0`, 96 symbols: `hbc2500/3000_*`, `jtag_*`,
+`switch_*`, `sa_*`, `sa2k_*`) — output-switch/companion code, matching
+`sa_sound_switch`, which hiby-modding re-implemented for the newer
+players (an open semantic reference for identifying them).
+
+**Sibling devices (corrected):**
+
+| Device | What it is | Value |
+|---|---|---|
+| **HiBy R2** | Ingenic X1000, HiByOS, kernel 3.10.14 built 2022-11-24 by `fkp`, same toolchain | a later HiBy X1000 kernel from the same engineer — a symbol-table diff against the X30's would separate shared HiByOS code from X30-specific code |
+| **Cayin N3Pro** | HiByOS, Ingenic X1000 | a sibling from a second manufacturer with the same GPL obligation |
+| **HiBy R5** | Snapdragon arm64 (kernel 3.18), **not** Ingenic | its kernel config (github `snoopy112/hiby_r5_kernel_module`) shows HiBy's own options: `SA_HBC2500`, `SA_HBC3000`, `SA_HBC3000_FW_QCOM_45_49MHZ`, `SND_SOC_ES9028Q2M_DUAL`, … — the HBC driver family is shared across HiBy's Snapdragon and Ingenic products |
+| **FiiO M3K** | Ingenic X1000 on the Halley2 reference design | a DAP vendor's GPL kernel for the same SDK (`halley2_linux_sfcnand_mass_defconfig`); no ESS codec driver in it |
+| iBasso DX200 | **Rockchip** Android device | **not** a sibling — an early list had it as Ingenic X1000 in error |
+| HiBy R3 Pro II / R1 | Ingenic X1600E | the source of the open re-implementations |
+
+### 28.4 Tier 3 — the Ingenic X1000 SDK and the exact toolchain (found, from the official server)
+
+**Ingenic's Git server is alive** (`http://git.ingenic.com.cn:8082/gerrit/`,
+anonymous read; the older `git1.ingenic.cn` no longer resolves):
+
+| Repository | Contents |
+|---|---|
+| `Manhattan/platform/manifest` | SDK manifests, 312 branches. The X1000 kernel-3.10.14 line: `halley2-v2.0-20160411`, `phoenix-v3.0-20160411`, `pansy-v1.0-20160801`, `x1000-v4.0-20160918`, `v5.0-20161213`, `v6.0-20170428`, `v7.0-20170919`, `v8.0-20180316`, `v8.2-20181116`, `v9.0-20191212`; plus Halley3 and kernel-4.4.93 branches |
+| `AOSP/kernel/mips` | the kernel repo for SDK versions up to v6.0 (1,086 refs; also 2015 tags Halley-v2.0/2.1/2.2, Phoenix-v1.0/2.0) |
+| `kernel/kernel-3.10` | the kernel repo from v7.0 on, branch `ingenic-kernel-3.10.14` |
+| `bootloader/u-boot` | U-Boot, branch `ingenic-master` |
+| `toolchains/install/mips-gnus/mips-gcc472-glibc216` | **the gcc 4.7.2 toolchain** — branches `linux_r1.0`, `r2.0`, `r2.0-32bit`, `r2.1`, `r2.1-32bit`, `r2.2`, `r2.2-32bit` |
+| `toolchains/install/mips-gnus/mips-gcc520-glibc222` | gcc 5.2 (v7.0+) |
+| `toolchains/install/mips-gnus/qemu-ingenic` | a QEMU build |
+
+**The exact compiler HiBy used is available for Linux**: branches
+`linux_r2.1` (x86-64, 546 MB) and `linux_r2.1-32bit` (i386, 619 MB)
+both carry `--with-pkgversion='Ingenic 2015.02'` — an exact match to
+all three kernel banners (all are gcc 4.7.2 / CodeSourcery 2012.09,
+glibc 2.16, mips32r2 hard-float). A Windows-hosted copy sits on
+Ingenic's FTP (`ftp://ftp.ingenic.com.cn`, guest credentials
+`ingenic_public`/`BFdg2f9B12` as published in the README of
+`hiby-modding/hiby_os_crack`). **A rebuild-from-source path now
+exists** (the long-term endgame; not needed for the current
+firmware work).
+
+**Which SDK version HiBy's kernel comes from** (function-name
+comparison, 17,394 text symbols vs three official trees):
+
+| SDK version | Names explained | Explained only by this version/group |
+|---|---|---|
+| April 2016 (`halley2-v2.0-20160411`) | 15,385 of 17,394 (88.5%) | 7 names (`x1000_pm_enter`, `x1000_pm_init`, 5 × dwc2 USB controller) |
+| v6.0 (2017-04-28) | 15,390 (88.5%) | 5 names (`ssi_underrun`/`overrun`, `rxfifo`/`txfifo_rreq`, `sfc_end`) |
+| v9.0 (2019-12-12) | 15,359 (88.3%) | none on its own |
+
+The kernel carries names unique to the April 2016 tree **and** names
+that only exist from v6.0 on (`dmic_*`, `softclk_enable`, `ecm_*`,
+`jz_pcm_prepare`, …), plus 28 `sfc_*` names in the pre-v9.0 form.
+Reading: **HiBy's base is an SDK of the v3.0–v6.0 era with a few
+later pieces merged** (fits the gcc 4.7.2 toolchain, which Ingenic
+replaced at v7.0); the April 2016 tree is the closest reference for
+PM/USB, everything else is near-identical across versions.
+
+### 28.5 How the SDK tree relates to the V1.3 kernel — HiBy's own code localized
+
+Method: every text symbol name looked up for a definition in the SDK
+tree. 15,390 of 17,394 names (88.5%) are explained; the remaining
+2,004 sit in 212 contiguous clusters (macro-generated names —
+`SyS_*` stubs, `.isra` suffixes, exception handlers — count as
+unexplained but are ordinary kernel code). **The genuinely HiBy
+clusters**, largest first:
+
+| Address range | Size | Symbols | Content |
+|---|---|---|---|
+| `0x80518194..0x80523c34` | 47,776 B | 178 | `__init` functions of the HiBy drivers (`es9038_pro_i2c_driver_init` … `sa_sound_setting_init`) — freed at boot |
+| `0x80198324..0x801a0340` | 32,796 B | 132 | exFAT (53 symbols) + FAT/buffer helpers |
+| `0x80191860..0x8019779c` | 24,380 B | 105 | exFAT driver |
+| `0x802e71f0..0x802eb310` | 16,672 B | 89 | AXP power-management chip driver |
+| `0x80352e00..0x80356ad0` | 15,568 B | 96 | companion + output-switch code (§28.3) |
+| `0x8034b2f0..0x8034d080` | 7,568 B | 56 | **ES9038PRO codec driver** |
+| `0x8024d2e0..0x8024e7b0` | 5,328 B | 17 | `sa_config_*`, `sa_pwm_led_*` |
+| `0x802dcaf0..0x802dd9c0` | 3,792 B | 14 | `earpods_adc_*`, `adc_key_*` |
+| `0x802cd44c..0x802cdba8` | 1,884 B | 3 | `uac_sa_*` USB-audio gadget |
+| `0x8030f5c0..0x8030fbd0` | 1,552 B | 8 | `sau_*` verification driver |
+
+Several have the same names as modules hiby-modding re-implemented
+for the X1600 players (`uac_sa`, `sau`, `sa_config`, the earpods
+ADC) — those open sources are semantic references for this kernel
+too. **No module support** (`CONFIG_MODULES` off): everything is
+built in — which corroborates the zero-reference candidate list
+(compiled-in, unreachable subsystems).
+
+**Configuration inferred from the symbol table** (no `.config`
+available; `config_infer.py` over 7,590 options, approximate):
+compared with Ingenic's `halley2_linux_sfcnand_ubi_defconfig` — 57
+reference-enabled options are absent (camera, Ethernet, netfilter,
+USB NICs, `PERF_EVENTS`, `SECCOMP`, LED framework — things a player
+doesn't have), and 418 options are compiled in although the reference
+lists them not-set (mostly sub-options, but real additions like the
+regulator framework for the AXP chip). Largest compiled-in
+subsystems: USB 107 KB (incl. the Android gadget: ADB, mass storage,
+ECM/RNDIS/ACM/functionFS), sound 80 KB, TTY/VT 66 KB, cgroups 46 KB,
+regulator+regmap 48 KB, crypto ~60 KB, serial 36 KB, I2C 16 KB, raw
+MIDI 14 KB, debugfs 13 KB. Cgroups, the terminal layer, raw MIDI,
+RFKILL and several USB gadget functions are plausibly unused on a
+music player — removable only by rebuild, not by binary patching
+(§31).
+
+### 28.6 What the hunt did not cover (round-2 leads)
+
+Not searched yet: gitee, Head-Fi, Opus #1/#2, code-search services
+other than GitHub; the HiBy R2 `r2.upt` (kallsyms diff vs the X30);
+the full `idriver` OEM dump (hunt `hbc2500`/`hbc3000` sources across
+Ingenic's git branches and other dumps); hiby-modding's
+`sa_sound_switch` re-implementation (to identify
+`sa2k_program`/`switch_report` exactly); the X1000 software manual's
+audio/BSP chapters; a trial SDK build with the official toolchain
+(reproducibility probe for the rebuild endgame). Not contacted: HiBy,
+Cayin. Nothing downloaded was executed; nothing committed.
+
+### 28.7 Artifacts, provenance, and reproduction
+
+All host-side downloads live under `/tmp/opencode/kernel_research/`
+(outside the repo; ephemeral) with `SHA256SUMS` — key items: the SDK
+v6.0 kernel tree (GitHub mirror `hx1056211238/…` commit
+`4f1a99e1…` + the official copies from Ingenic Git, commits
+`552c0a8f…`/`6cb86f14…`/`7eb1f76c…`), both official toolchains
+(commits `206cfb1c…`/`a41d3344…`), the OEM dump (commit
+`d0001592…`, incl. the X1000 software manual PDF), the two open
+HBC3000 sources (commits `80db6993…`, `hbc3000.v` sha256
+`e8eca7c8…`), and the analysis scripts (`lineage_overlap.py`,
+`config_infer.py`, `extract_rate_tables.py`, `version_diff.py` —
+regenerable). Reproduction:
+
+```sh
+# official kernel versions (anonymous read access)
+git clone --depth 1 --branch ingenic-linux-kernel3.10.14-x1000-v6.0-20170428 \
+    http://git.ingenic.com.cn:8082/gerrit/AOSP/kernel/mips v6.0
+# official toolchain, 64-bit Linux host
+git clone --depth 1 --branch linux_r2.1 \
+    http://git.ingenic.com.cn:8082/gerrit/toolchains/install/mips-gnus/mips-gcc472-glibc216
+# function-name / config comparison against our kallsyms
+python3 lineage_overlap.py dps-l2/analysis/V1.3/kernel/kallsyms.txt src out.txt
+python3 config_infer.py dps-l2/analysis/V1.3/kernel/kallsyms.txt src out.tsv \
+    src/arch/mips/configs/halley2_linux_sfcnand_ubi_defconfig
+```
+
+**Corrections the results applied to the brief** (kept for the
+record): the FPGA is a **Gowin** GW1N-1 (the brief had said Lattice);
+iBasso DX200 is Rockchip, not Ingenic; only the X1000 HiBy models
+(R2, Cayin N3Pro) are siblings, the R5 is Snapdragon. Everything else
+in the brief checked out against this machine's artifacts.
+
+## 29. The settings layer (v1/v1.1), this machine as the build host, and the two shipped firmwares
+
+The deliverable plan (§26.3) became a spec —
+**`specs/settings_v1_spec.md`** (ferryable): Part 1 kernel words for
+both clock bases, Part 2 `.so` rows, Part 3 build/flash/test plans,
+Appendix A the V1.1-kernel port table. The word generator lives at
+`dps-l2/analysis/tools/gen_settings_v1_words.py` (needs the
+`/tmp/opencode/k204.bin`/`kc1.bin` kernel images as inputs). This
+section records what was verified to write it, the build-host work,
+and the shipped results.
+
+### 29.1 The spec's kernel contracts (all pinned by disassembly)
+
+- **The patcher discrepancy is resolved — there was none.**
+  `patch_kernel.py` is the **V1.1-kernel** patcher and
+  `patch_kernel_v13.py` the **V1.3** one (§15.3) — the encoder proof:
+  importing `patch_kernel_v13.py` and assembling its cave program
+  reproduces the shipped 204 and C1 cave bytes word-for-word.
+- **Kernel contracts**: put value at `ucontrol+0x48`; the put
+  epilogue's `move v0,zero` → v0 dead at both exits (the IIR ladder
+  rewrite is unconstrained); the DPLL put's stored-value global
+  `0x8058b568` (→ the readback get, §16.9); `pcm_bandwidth` writes
+  `reg12 = (reg12 & 0x0F) | (v << 4)` for rates < 2.826 MHz and
+  forces 0xE/0xF above (**DPLL Off is a PCM state**); kcontrol `.get`
+  at entry+0x14, Set Dpll field `0x8041d994` = `dummy_get`; the
+  `es9038_test` buffer byte = sp+0x11 (`0x8034b714`).
+- **reg-13 polarity, corrected from the datasheet** (v3.6 p.27): bits
+  [7] `ns_dither_enb` / [6] `thd_enb` are *disable* bits. **A2l
+  `0xE0` = jitter eliminator ON, dither OFF, THD OFF** — the earlier
+  "all three on" shorthand was wrong (ESS default `0x20` is all-on;
+  HiBy ships `0xC0` = all-off). The shipped firmware keeps the
+  listened-and-chosen `0xE0` default and the UI labels tell the
+  truth. The composed-byte UI convention that follows from the
+  polarity: default `0xE0`; jitter off → `0xC0`; dither on → `0x60`;
+  THD on → `0xA0`; all three on → `0x20`.
+- **C1-S**: the reg-13 merge stub + readback get fit the C1 image's
+  last free fragment **exactly** (`0x803d5e80..0x803d5f00`, 128 B:
+  26-word MERGE13 + 6-word get, scratch byte untouched); the IIR
+  ladder rewrite is in-place (10 words at `0x803d5cb4`, external
+  branch targets preserved). The full 45-word table with
+  verified-against-image originals is the spec §1.1–1.4;
+  `build_c1s_upt.py` applies it (verify-then-write per word, audit:
+  0 stray diffs vs the C1 kernel outside the 5 declared settings
+  spans). **v205**: same hunks as patcher-source edits; the new cave
+  layout ends `0x803d5d64` (412 B still free).
+- Stock defaults re-verified on all three kernels: V1.3 and V1.1 both
+  ship `reg12 = 0xFA` / `reg13 = 0xC0` (→ the 2-byte A2l patch);
+  **C1 v4 already carries the full A2l set** (`0x40/0x1A/0xE0`).
+- **The .so source inventory** (2026-12-16): the repo now carries the
+  v12 source — `libdpsmod/libdpsmod_trace.c` (VER 42,
+  `DPSMOD_FINAL 1`, the Digital Filter picker + IIR row + cycler +
+  keymap + boot reapply), restored to the production configuration
+  by commit `131ccf6` after the tree had been left in the v13
+  HBC-proof configuration (VER 43, debug build) — a fresh clone
+  builds 2.0.4 out of the box, and the restored source rebuilds
+  **byte-identical** to the shipped 2.0.4 binary. The v9
+  (`libdpsmod.c`) and v5 (`libdpsmod_v11.c`) sources remain for the
+  older bases. One build-flow catch: `build_v13.sh` still compiles
+  `libdpsmod.c` (v9) — retarget it to `libdpsmod_trace.c` or new
+  rows won't exist in a full-flow build (not used for the 205/11_205/
+  13_205 images, which drop the built .so into 204's extracted
+  rootfs instead).
+
+### 29.2 This machine builds the firmware
+
+A `fwbuild` devshell was added to the flake (`modules/devshells.nix`:
+zig 0.17.1, mkfs.ubifs via mtd-utils 2.3.1, python3 + fontTools +
+Pillow; all nix invocations on this host must pass
+`--accept-flake-config`). Proven on the first try:
+
+- **`libdpsmod.so` builds here byte-identical** to the shipped 2.0.4
+  binary (`zig cc -target mipsel-linux-gnueabihf.2.16 -mcpu=mips32r2
+  -Os -shared -fPIC -s libdpsmod_trace.c -ldl` → md5
+  `10b954da8928518d6aa74023581b2e0e` — nixpkgs' zig 0.17.1 bundles
+  the same clang/LLD the original WSL build used, per the
+  `.comment` fingerprint). (Side finding: `libdpsmod.c` v9 no longer
+  compiles standalone — the shared `keymap.inc` evolved with the v12
+  source and references `tr_enter_down`.)
+- **The kernel side reproduces 204 byte-for-byte here**:
+  `patch_kernel_v13.py` on the stock V1.3 UIMAGE (extracted from
+  `dps-l2/firmware/L2-V1.3/update.upt`) → vmlinux md5
+  `fe0507feace92327e8bf0b72b4038146`, 5,430,116 B, **0 differing
+  bytes vs the shipped 204 kernel**. (The committed `out/v13_mod/`
+  artifacts are an older patcher state — not a mismatch.)
+- That whole-image proof settles a default-behavior nuance: **204's
+  cold cache defaults are stock** — reg12 = 0xFA (DPLL 15), reg13 =
+  0xC0 (jitter/dither/THD all off), reg7 = 0x40 (the one patcher
+  fix). The A2l set exists only in the expA/C1 lineage — so the
+  settings firmwares genuinely need the spec's H5 byte patches, and
+  by design change cold-boot behavior from DPLL 15/0xC0 to DPLL
+  1/0xE0.
+- **The theme tree is not needed to build firmware**:
+  `update_204.upt`'s SYSTEM.UBI extracts to the complete themed
+  rootfs (62 MB: fitted theme, SST font, 60 HD reel frames, V1.1
+  English strings, DPSMOD_FINAL .so, S92 VER 42, scrobbled) — v205
+  builds from 204's rootfs directly; the theme sources are only
+  needed to *re-design* the theme. Recipe in spec §3.1.
+
+Consequence: the settings-layer implementation loop (edit the .c →
+`zig cc` → verify → drop into the rootfs → repack) runs entirely on
+this machine with the same byte-identical toolchain as the shipped
+firmware.
+
+### 29.3 Part 1 — the kernel words, the v205p1 boot-loop incident, and the fixed pipeline
+
+Spec §1.1–1.5 applied to `mod/patch_kernel_v13.py` (the `beq`/`sll`/
+`jr` kinds, the 7-word arithmetic IIR ladder, MERGE13 replacing
+MERGE, DPLL_GET + the `W(0x8041D994, …)` get-field repoint in
+`build()`, the DPLL-Off word, the A2l default bytes, three new
+ANCHORS). Verified on the built kernel:
+
+- vmlinux diff vs shipped 204 = **exactly 62 words**: 58 in the cave
+  (the reshuffled program; FIX1+NOS prefix unchanged) and 4 outside —
+  `0x8034cd94` (DPLL check → `sltiu v0,s0,0x10`), `0x8041d994`
+  (get → `0x803d5d50`), `0x804ee494` (`0xFA→0x1A`),
+  `0x804ee49c` (`0xC0→0xE0`). Nothing else.
+- Cave disassembly checked block by block: MERGE13 @`0x803d5c74`
+  (27 words — reg-13 fold, reg-7 fold, shared tail), ladder
+  @`0x803d5ce0` (`sltiu v0,s0,13` / delay `addiu v1,s0,-9` /
+  `sll v1,v1,1` / `j :iir_do`), DPLL get stub @`0x803d5d50`; cave ends
+  `0x803d5d68`, 372 B clear of CAVE_BUF.
+
+**`update_205p1.upt`** (46,360,576 B, md5
+`fc564f55be4b3a9a163cc1021768bb0f`): 204's exact themed rootfs +
+S92 VER 42→43 + the part-1 kernel. **It did not boot** — and the
+failure taught the pipeline's hardest lesson:
+
+- **The boot loop.** First flash lands in a recovery reflash loop:
+  updater flashes OK → reboot → logo → click → straight back to the
+  updater. Any boot that fails to reach S99 (`echo clear >
+  /proc/jz/reset/reset`) leaves the reset cause armed, and the SPL
+  re-enters recovery, where the .upt on the SD reflashes the same
+  broken image — an infinite loop. (The SD-log evidence — no
+  `mod version 43` line, no 6th boot section, no player-exit lines —
+  proved no 205p1 boot ever started `hiby_player.sh`: death was in
+  early init or the kernel, before S92_03. Also corrected along the
+  way: the shipped S92 v8 does **not** arm the staged self-test on a
+  VER bump — on mismatch it writes `stage=done` and just resets
+  state; the self-test is manual-only, `echo 1 > /data/mod/stage;
+  reboot`.) Recovery at any time: reflash `update_204.upt`; `/data`
+  survives reflashes.
+- **Root cause — the `-k` trap.** `ubireader_extract_files` without
+  `-k` **drops every file's mode and ownership** (all regular files
+  → 0644, dirs → 0755, symlinks → 777). The rebuilt image therefore
+  contained a **non-executable `/etc/init.d/rcS`** (and busybox, and
+  every script/binary) — busybox init could not exec rcS, nothing
+  ran, S99 never cleared the reset flag → the loop. Mode histograms
+  (raw UBIFS inode scan): 204's image has 744×486, 775×323, 777×312,
+  664×80, 755×72 …; the broken 205p1 had **644×805**. The earlier
+  "extraction fidelity" check missed it because it compared two
+  identically-broken extractions.
+- **The fixed pipeline** (recorded in AGENTS.md + spec §3.1):
+  `fakeroot -s STATE -- ubireader_extract_files -k 204_SYSTEM.UBI
+  -o tree` (fakeroot satisfies the "as root" requirement), edits in
+  the tree, then `fakeroot -i STATE -s STATE -- MAXLEB=1024
+  build_ubifs.sh` — and verify by raw-scanning the image's inode mode
+  histogram against the source image. Bisect images built on the way
+  (`update_test2_205p1k.upt`, part-1 kernel + the shipped 204 rootfs,
+  md5 `38c6cc29…`) proved the part-1 kernel, the locally-wrapped
+  uImage and the ISO repack path were all fine — the local UBIFS
+  packing was the sole guilty artifact.
+- **`update_205p1r.upt`** (46,360,576 B, md5
+  `241e9bbf39b6545335be6b3f92c40982`): the corrected pipeline +
+  **`S89adb`** — adb re-enabled (stock V1.1 ships `S90adb`, started
+  at boot; V1.2+ ship it as `K90adb`, never started — HiBy killed it;
+  the fix is V1.1's start recipe plus a storage-mode watcher that
+  re-adds the adb gadget function). Host side: `nix shell
+  nixpkgs#android-tools` (+ a udev rule for `18d1:d002`, or run adb
+  as root).
+- **Flashed: boots, adb works, acceptance PASS.** The live acceptance
+  run (spec §3.3, via `adb shell` — the command set as recorded in
+  the testing-batch commit):
+
+  ```sh
+  adb shell cat /data/mod/stage /data/mod/results   # self-test: 1=stock, 2=load-only,
+                                                    # 3=patches, 4=hooks, 5=full
+  T=/sys/devices/platform/jz-i2c.1/i2c-1/1-0048/es9038_test
+  amixer cset name='ES9038_PRO Digital Filter' 12   # H1: IIR 70 kHz (11 = 60 kHz)
+  echo 7 > $T; dmesg | tail -n 3                    #   reg-7 truth: bits [2:1] = 3
+  amixer cset name='ES9038_PRO Set Dpll' 0          # H3: Off — now accepted
+  amixer cget name='ES9038_PRO Set Dpll'            # H4: -> values=0 (the readback get)
+  echo "13 0x20" > $T; echo 13 > $T; dmesg | tail -n 3   # H2: fold — 0x20, others cleared
+  echo "13 0xE0" > $T; echo 13 > $T; dmesg | tail -n 3   # H2: full pattern -> 0xE0
+  echo "7 0x06"  > $T; echo 7  > $T; dmesg | tail -n 3   # H2: reg-7 fold, shape preserved
+  echo 12 > $T; dmesg | tail -n 3                   # H5: cold default 0x1A
+  echo 13 > $T; dmesg | tail -n 3                   # H5: cold default 0xE0
+  ```
+
+  Results on hardware: **H1** ✅ (70k → `0xE6`, 60k → `0xE4`,
+  47k → `0xE0`; value 13 ignored — stock behavior); **H3** ✅
+  (value 0 accepted; electrically DPLL-off for PCM → silence,
+  expected — a diagnostic setting, not a listening one; 1/5 resume
+  audio); **H5** ✅ (reg12 = `0x1A`); **H2** ✅ (reg-13 verbatim
+  [7:5] fold with [4:0] preserved; reg-7 shape preserved); **H4** ✅
+  (`cget Set Dpll` → the true last-set value via the `0x8058b568`
+  global); **UI regression** ✅ (NOS via the picker and the shipped
+  IIR row work unchanged); **S92 first-boot** ✅ ("mod version 43
+  installed", player start, init reached S95 at up=5–6 s).
+
+### 29.4 Part 2 — the UI rows; `update_205.upt` flashed and validated
+
+Spec §2.1–§2.6 implemented in `libdpsmod_trace.c` (all
+clone-of-proven-pattern edits; .so VER 42→43, S92 VER 44):
+
+- **§2.1 IIR 4-state**: `iir_lbl[4]` (+60/70 kHz), state clamp 0..3,
+  cycle worker `(state+1)&3` → `amixer cset 9+v`, boot reapply
+  `v<<1`, readback window generalized.
+- **§2.2 plumbing**: a spec off-by-one corrected — **14 rows**
+  (stock 0..8 + rows 9..13), so `tr_wrap_cnt`→14, click bound
+  `sltiu v1,s0,14` = word `0x2e03000e` (the spec's "13" would have
+  left row 13 undispatchable), tables `[14]`, the row-create
+  handler install generalized to every row ≥ 9, and a unified
+  `row_enter_dispatch` behind all three ENTER paths (widget record /
+  wrapped interceptor / LV tail).
+- **§2.3 DPLL picker**: the v12 picker parameterized into
+  `picker_inst_t` instances — filter (row 1) + DPLL (row 10,
+  `{15,10,5,1,Off}` → `amixer cset '…Set Dpll'`, state file
+  `/data/mod/dpll`, absent = 1); close restores the opener row.
+- **§2.4 reg-13 rows 11–13** (Jitter Eliminator / Dither / THD
+  Compensation): cycle workers via one composed byte through
+  `es9038_test` (`reg13_apply`:
+  `(dith?0:0x80)|(thd?0:0x40)|(jit?0x20:0)`, defaults compose to
+  `0xE0`; the correct disable-bit polarity), 300 ms debounce, live
+  title updates.
+- **§2.5 reapply order**: filter → IIR → DPLL (only if the state file
+  exists) → reg-13 (only if any of the three exist).
+
+Verification: compiles clean with the byte-identical toolchain
+(26,504 B); all 14 UTF-16 row labels present; the four new row stubs
+resolve; no dangling references. **`update_205.upt`** (46,360,576 B,
+md5 `0eaf827a39443aaad64d8dacef3d746a`) = part-1 kernel + this .so
++ S92 44 + S89adb; rootfs via the `-k` pipeline with an explicit
+all-root fakeroot chown (mode histogram = the booting 204 image plus
+exactly one 0755 file (S89adb), all 1278 inodes root:root); ISO
+members byte-verified.
+
+**Flashed — the settings layer is live end-to-end.** All four new
+rows render and toggle correctly (IIR cycle, DPLL picker,
+Jitter/Dither/THD). Two behaviors confirmed as designed: (a) the
+reg-13 rows cause **no mute pause** — they apply as single i2c writes
+via `es9038_test` (only the IIR row rides the cset/cave mute
+discipline); (b) DPLL Off = silence with playback continuing (the
+serial-audio DPLL disabled for PCM — no recovered clock; restores
+instantly on 1/5/10/15). Reg-13 composed-byte table for adb checks:
+`0xE0` default / `0xC0` jit-off / `0x60` dith-on / `0xA0` thd-on /
+`0x20` all-on; reg12 upper nibble = the DPLL pick. Remaining open at
+that point: suspend/resume + rate-change coherence with settings
+applied (expected to pass — the resume burst re-writes the cache),
+then C1-S.
+
+### 29.5 Settings v1.1 — the DSD-Gain-style scale dialogs, and the two-firmware pair
+
+User request: both IIR Bandwidth and DPLL Bandwidth get "the DSD
+Gain picker style (a scale with values)", plus the two-firmware set
+(11_205 = the 1.1 clock, 13_205 = the 1.3 clock). The stock mechanism,
+decoded to the instruction/asset level:
+
+- The DSD Gain "scale" = **`lg_adjust_dialog_create` @`0x4730e0`**
+  (opened by the play-set key router `0x4a6d20`'s case table
+  @`0x695294`: case 2 → DSD gain (type 1), case 8 → Channel Balance
+  (type 0), case 4 → the Equaliser activity). The creator:
+  `lg_create_object(8, "lg_dialog_msg" @`0x680c6c`)`; build/close
+  callbacks stored at `dlg+0x7c/+0x80` via vtable `+0x70`
+  (`0x478b80`); a 0x88-byte struct at `dlg+0x48` (+0x80 = type →
+  per-type thumb image / tick-x-table / sysdata key, +0x84 = step
+  count: 21/7/6); the `+0x5c` vtable call (`0x478e20`) = full open —
+  `lg_dialog_init` child window on the activity's window (geometry
+  `(0, 0xd2, 0x140, 0xf0)` — the bottom strip), frame views (bg image
+  0x17), then the build callback runs INSIDE it; `+0x74`
+  (`0x478dc0`) = `lg_view_set_key_listen(content, fn)`; `+0x78`
+  (`0x478d60`) = the ring listener; `lg_dialog_set_timeout(dlg,
+  3000)` = idle auto-close.
+- **The build** (`0x472d20`): content bg = `adjust\bg.png` (id 0xc3);
+  ONE bar imageview at (0,0) with the type's 320×30 scale image
+  (type 1 = `dsd_scale.png` — the ticks AND the value text ("0dB…")
+  are drawn INTO the PNG; pixel-dumped to confirm); N 8×10 pointer
+  imageviews (`adjust\pointer.png`, id 0xc9) at `x = tick_x−3`
+  (type-1 tick table @`0x686c10`: `0x38+40i`, matching the PNG's
+  ticks at image x = 59+40i), y=5; a value-label TEXTVIEW (class
+  `"lg_textview"` @`0x680664`, bg image id 0x91 =
+  `playing\menu\list_play1.png`) at (5,5,44,20), text set via its
+  `+0x74` slot with UTF-16.
+- **Key handler** (`0x472a60`, receives (dialog, event)):
+  release-phase ENTER/0x1000/0x2000/RETURN → `(*(dlg+0x40))(dlg)`
+  (the default close `0x476fa0` — flags it; the list manager tears it
+  down and calls the close callback `0x472c80`, which frees the
+  struct and RESTARTS the activity to repaint); PREV/NEXT (4/8) →
+  the move `0x4725a0`; phases 3/4 (repeat) also move.
+- **Move** (`0x4725a0`, per type): read sysdata (type 1 = key 0x35),
+  clamp, `lg_system_data_set`, apply live
+  (`system_if_set_dsd_gain`), then the pointer-visibility update
+  `0x472160` — show ptr[cur−1] + ptr[cur+1], HIDE ptr[cur]: steady
+  state = **all pointers visible EXCEPT the current step** (the
+  current shows the bar's own thin tick — the "notch"), then the
+  label update `0x4723e0` ("+%ddB" via `lg_bytes_to_unicode`), then
+  timeout reset.
+- **Image-id → path**: `lg_image_load(id)` → `lg_get_res_str`
+  (`0x41e020`) = the string table @`0x729344` (stride 0x108, ids
+  0..0xca, prefix `z:\litegui\themeN\`) — but `lg_image_load`
+  (`0x45e5e0`) also has a **PATH mode**; the clone loads its own
+  files by path, zero table edits.
+
+**The `.so` clone** (`libdpsmod_trace.c` "settings v1.1" block,
+VER 44 — crashed, fixed to VER 45 in §29.6): same dialog class, same
+slots, same images/geometry, our
+data — step counts 4 (IIR) / 5 (DPLL), the new bar PNGs
+`iir_scale.png` (ticks 59/139/219/299, values 47.44/50/60/70) and
+`dpll_scale.png` (ticks 59/119/179/239/299, 15/10/5/1/Off), derived
+from `dsd_scale.png` by `mod/gen_scale_pngs.py` (left
+bracket/track block copied verbatim; canvas/tan-line/tick/text colors
+from the stock pixels); our state files + apply paths; **NO stock
+sysdata writes** (the DSD gain state is untouched); close refreshes
+the row title via the proven `TR_GET_CHILD`/`orig_tv` idiom instead
+of stock's activity restart (a restart would lose the v12 adapter
+poke). Guards: the opening ENTER's release swallowed (the v12.3
+lesson, 400 ms), `lv_passthru` returns handled while the dialog owns
+the screen, 400 ms open debounce, fallback to the old cycle/picker
+on any open failure. `row_enter_dispatch` cases 9/10 now open the
+scales. Zero binary patches — everything is direct calls. Operation
+on the 5-button UI: ENTER opens the scale, PREV/NEXT step the
+pointer (each step writes the state file and applies immediately —
+IIR via the cset/cave path with its ~200 ms mute, DPLL instantly),
+ENTER closes, 3 s idle auto-close.
+
+**The firmware pair** (v2, both 46,360,576 B; ISO member
+audit: UBOOT/VERSION/`_GITIGNO.` identical to the earlier v1 pair and the
+UIMAGE members byte-identical to the device-proven kernels — only
+SYSTEM.UBI replaced, shared by both images, md5 `383a9ec0…`, 43,171,840 B;
+rootfs verified by a full `-k` extraction round-trip — content + mode +
+path listing identical to the source tree, mode histogram = 204 + 1×0755
+(S89adb) + 3×0644 (204's own + the two scale PNGs); S92 VER 46 → first
+boot resets `/data/mod` — the A2l defaults apply: IIR 47.44, DPLL 1,
+reg-13 0xE0):
+
+- **`update_13_205.upt`** (md5
+  `ecc704212ad09c9572196bfcf2f20efe`): the device-proven part-1
+  1.3-clock kernel (UIMAGE md5 `80012db2…`) + the v2 rootfs
+  (`.so` VER 45, S92 46 — the scale-dialog fix, §29.6).
+- **`update_11_205.upt`** (md5
+  `edf036ad435c58d6e9058fae7b31848d`): the C1 1.1-clock kernel
+  (UIMAGE md5 `032fdad1…`; built via `build_c1_upt.py` +
+  `build_c1s_upt.py`, all audits green — H1 ladder rewrite in place,
+  H2 MERGE13 @`0x803d5e80` + hook repoint, H3 DPLL-Off word, H4
+  readback get, ending exactly at the `0x803d5f00` scratch byte, as
+  spec'd) + the same rootfs.
+
+Superseded: the VER-44 pair (`update_13_205` md5 `2cfb06e9…`,
+`update_11_205` md5 `18e3f9ec…`) — its scale dialogs crashed on device
+(§29.6) and the build was replaced.
+
+The 11_205 kernel differs from 13_205's **only in the clock
+machinery** (C1's FPGA image/transplants/redirects + the settings
+table's addresses); the UI is identical. adb verification per §29.3
+unchanged; the scale dialogs are additionally verifiable by watching
+reg7/reg12 via `$T` while stepping the scales. Expected on flash:
+the scale dialogs (open, step — live apply, close), the "notch"
+pointer look matching the stock DSD Gain dialog (flip the pointer
+discipline to show-only-current is a one-liner if the device look
+disagrees), and the reg checks of §29.3.
+
+### 29.6 Device round 3 (2026-12-16/17): the scale dialogs crashed on open — the missing-deref idiom, fixed and emulated
+
+The first flash of the VER-44 pair crashed: pressing ENTER on **IIR
+Bandwidth** (row 9) or **DPLL Bandwidth** (row 10) killed `hiby_player`
+instantly and the device rebooted — 100% reproducible, both rows, on
+`update_13_205` (and by shared rootfs, `update_11_205`). Everything
+else in the settings layer was unaffected.
+
+**Root cause — a missing dereference that compiles silently.** The
+scale block's framework-slot calls were written as
+`(*(tr_vmethod_t)((char *)dlg + 0x5c))(dlg, …)` — that casts the
+slot **address** to a function pointer and calls it (`*f` on a
+function pointer is a no-op in C), so the code jumps to the dialog
+object's heap bytes and executes the method-pointer words *as MIPS
+code*. The shipped VER-44 `.so` contains exactly that at the crash
+site: `addiu t9, v0, 0x5c; jalr t9` — `jalr` to a data address. The
+correct idiom (used everywhere in the device-proven v12 code, e.g.
+`tr_vmethod_t m94 = *(tr_vmethod_t *)((char *)lv + 0x94); m94(lv,
+row);`) reads the slot first. Eight call sites carried the bug (the
+`+0x5c` open, the `+0x74`/`+0x78` listener installs, the imageview
+`+0x64` set-image, the textview `+0x74/+0x7c/+0x80` slots); the first
+one executed (`+0x5c`, inside `scale_open`) is the crash — which is
+also why the "fallback to the old cycle/picker on open failure" guard
+never fired: a segfault is not a failure return. The two structurally
+correct sites in the same block (`dlg+0x40` close,
+`lbl+0x78`) use the `* (void **)` / `int (**)` forms — the author knew
+the idiom and applied it inconsistently.
+
+**The instruction-level decode that localized it** (REA/Ghidra on the
+V1.3 `hiby_player`, after the source review showed the open path
+decode-faithful): the dialog's `+0x5c` slot is `0x478e20`, a
+self-contained open — `lg_dialog_init` @`0x477380` (window, content
+VG at `dlg+0x28`, view-data = dialog, list registration), the frame
+views, then the build callback invoked via `lw t9, 0x7c(s0); jalr t9`
+@`0x478f58` — confirming the slots hold direct function pointers and
+the whole call convention. The `+0x70` method (`0x478b80`) is a pure
+two-word store, so the clone's direct `+0x7c/+0x80` pokes are
+equivalent; `lg_create_object(id, name)` selects the class **by
+name** (id 5 for imageview/textview, exactly as the clone passes);
+image loading by path with cmode 0 is stock's own recipe
+(`lg_image_load2` @`0x41f920` tail-jumps to
+`lg_image_load_cmode_byid(id, 0)`, and `lg_image_load(path, 0)` is
+the same entry the stock build uses for these very PNGs); the ring
+predicate `0x472120` reads only event codes; and nothing in the
+open/key/close path reads the stock 0x88 struct at `dlg+0x48` — so
+the clone's 56-byte state was never the problem. Everything else in
+the v1.1 block was verified faithful; the bug was purely the C
+idiom.
+
+**Fix** (VER 45, S92 46): insert the missing dereference at all 8
+sites — `(*(tr_vmethod_t *)((char *)obj + off))(...)`. The fixed
+`.so` is 30,680 B (+32 B = the eight `lw`s); disassembly shows
+`lw t9, off(reg); jalr t9` at every site.
+
+**Validation without the device** (before rebuilding/reflashing):
+
+- *Disassembly proof, both binaries:* the shipped VER-44 shows
+  `addiu t9, reg, off; jalr t9` (call-to-data) at all 8 sites; the
+  fixed build `lw t9, off(reg); jalr t9` (call-through-slot) at all
+  8 — including the exact crash site.
+- *A QEMU-mipsel harness* (built with the repo's zig toolchain as a
+  static MIPS binary, run under `qemu-mipsel`): it compiles the real
+  fixed source and runs `scale_open/scale_key/scale_close` against a
+  fake litegui framework mapped at the real player addresses
+  (`lg_create_object` @`0x45b240`, `lg_image_load` @`0x45e5e0`, the
+  `lg_view_*` setters, hand-assembled trampolines), replicating the
+  decoded object model (slots hold direct function pointers; the
+  open stub calls the build callback through `dlg+0x7c` exactly as
+  `0x478f58` does). The full sequence passes with 0 check failures:
+  open (3 image loads, dialog create, geometry
+  `(0, 0xd2, 0x140, 0xf0)`, build through the slot, bar + 4/5
+  pointers at the tick x-positions, textview slots, the notch
+  visibility at the current step), moves (correct amixer csets —
+  IIR 10/11/12, DPLL incl. `Off` — pointer + label updates), clamps
+  at both ends, phase-3 repeats, close through `dlg+0x40` → the
+  close callback → image unload, reopen + debounce swallow. A
+  *negative control* (the single `+0x5c` site reverted in a copy)
+  reproduces the device crash at the same point — proving the
+  harness detects the class. Not covered by emulation: real
+  rendering, the player's PNG decode of our generated images, and
+  any framework behavior beyond the decoded contract — those remain
+  for the flash.
+
+## 30. Verification ledger
+
+### 30.1 Carried from revision 3 (the 2026-12-13 merge)
+
+Every load-bearing claim merged from the first sota campaign and from
+`mmsota_report.md` was re-checked against the binaries before being
+written into this file. The verification classes, condensed:
+
+- **Container/digest level — all verified**: the three ISO
+  sha256/md5 values and member sizes; uImage entries; the three
+  vmlinux md5s; the V1.1-vs-V1.2 first-differing byte (32,943); the
+  rootfs file counts and hiby_player sizes.
+- **Byte level — all verified**: kallsyms table offsets and symbol
+  counts (17,538/17,544/17,541); the ES9038 init cache — reg 7 the
+  only value that differs (0x40/0x42/0x42), reg 12 = 0xFA,
+  reg 13 = 0xC0, gate flag = 1; the GW1N blobs (vaddrs, md5s, tags
+  `0x1c8e/0x1c8e/0xa66c`); the frame-aligned V1.1↔V1.3 bitstream
+  diff; the V1.1 rate tables and all seven V1.3 tables; `codec_type`
+  = 3 static; the sa2k IDCODE + silicon-ID constants; the hbc-version
+  defaults.
+- **Disassembly level — all verified**: the `andi/ori` sites and the
+  reg-37 pairing; the write helper's cache/gate/client logic; the
+  real `set_es9038_pcm_dsd_fmt` (reg 54 only);
+  `hw_version_detect`'s constant 3000; the 9-bit vs 12-bit SPI
+  writers; the V1.3 sender's stride-8 loop, count-13 delay slot and
+  in-range mode override; `resume_es9038_pro_status`; V1.1's
+  `Thbc3000_*` machinery in its own kallsyms.
+- **Tool-rerun level — all verified**: `upt_audit.py all`;
+  `litegui_map.py` (60/28/634); `hbc_run.py` (the V1.1 law) and
+  `hbc_run13.py` (the V1.3 protocol model); apicula's rPLL formulas
+  checked against its own source.
+- **Conflicts between the two source reports — resolved**: the rPLL
+  ratio (sota's `CLKOUT = 2×FCLKIN, VCO = 16×FCLKIN` is right — the
+  alternative put the VCO below the device band); the V1.2→V1.3
+  rootfs delta (17 changed + 8 removed, not "0 removed"); the active
+  V1.3 rate table (**A @`0x8041e204`**, not D — mmsota right, sota
+  adopted; e7/MCLK columns identical, so no MCLK conclusion changed);
+  the V1.2 blob (byte-identical to V1.1's — sota's first-pass
+  "9,189-byte delta" was an extraction bug); the blob-diff measures
+  (naive 10,220 B vs the frame-aligned 5,378 B / 10,282 bits — both
+  true, frame-aligned used); the rate-table physical record counts
+  (all tables A–F carry 13 records, G carries 11 + 2 string bytes).
+- **Corrections applied then to the 2026-12-09 text** (each verified
+  before applying): CSR8811 BT (not Broadcom); the GW1N generates
+  MCLK (the SoC's `set_dai_sysclk` is a logging no-op); the
+  one-GW1N-1 model replacing "HBC2500 vs HBC3000 silicon"; the
+  PEQ/pregain surface landed at V1.2 and is dormant; the EQ `blues`
+  row and the V1.1/V1.3 table vaddrs; the second reg-7 anchor is the
+  `ES9038_PRO FIR Filter` put (dead wiring in stock); the two-step
+  verdict; the kallsyms parse traps; the proof-experiment root cause;
+  the three §18 adapter/refresh/key-handler unknowns closed by §23.5.
+
+### 30.2 This revision (2026-12-16): merges and in-place rewrites
+
+Merged: sota §V20–§V21 → §24.7–24.10 (device-test rounds, the
+M-256/M-IF resolution, round-2/3 images + fingerprints); sota §V22 →
+§25 (C1, with the v1–v4 failure history); sota §V23 → §16.8–16.9,
+§22.5, §26; sota §V24 → §27 (plus the brief's traps and reserve
+list); sota §V25 + `docs/kernel_research.md` +
+`docs/kernel_research_results.md`
+→ §28 (the host results were locally verified on arrival: banners ✓,
+rate-table decode 13/13 ✓, kallsyms all-text ✓, cluster addresses ✓);
+sota §V26 + its nine addenda → §29. No new binary claims were
+introduced by the merge itself — the content is as recorded and
+verified in the source reports at the time each was written.
+
+After the merge, this revision's own device round: the VER-44
+scale dialogs crashed on open (§29.6) — root-caused to the
+missing-deref slot-call idiom by disassembling the shipped `.so`
+and decompiling the stock dialog machinery (`lg_adjust_dialog_create`,
+the `+0x5c` open at `0x478e20`, `lg_create_object`, `lg_image_load`),
+fixed (VER 45), validated by disassembly + a QEMU-mipsel harness
+with a negative control (§29.6), and the v2 firmware pair rebuilt
+with the full audit chain (fakeroot `-k` extraction round-trip,
+ISO member diff, kernels byte-identical to the shipped pair).
+
+**In-place rewrites per the new correction convention** (the old ⚠
+pointer chains are gone; these paragraphs now state the corrected
+fact directly):
+
+- §TL;DR and §13.5: the "leading suspect" ranking replaced by the
+  device-confirmed model (phase noise confirmed, IIR = details knob,
+  M-IF, C1, the two-firmware answer).
+- §20.10.5: the 128→256·fs "modulator OSR" reading replaced by the
+  chain-pacing fact + the M-IF interpretation.
+- §15.3/§15.5: the NOS stage-1/stage-2 table claims replaced by the
+  §26.2 FIR-table truth (the mod's 2-tap unity pulse over stock's
+  designed 8-phase pulse; stage-2 = the +0.9359 pair).
+- §16 extended (§16.8–16.10: full control inventory, `Set Dpll`
+  decode, driver function map); §22.5 added (the crossed labels);
+  §24 re-titled and extended with the executed rounds; §12 and the
+  contents table updated; the V1.2 banner completed (§13.1).
+- §24.10: the "keeper selection" plan superseded by the shipped
+  two-firmware settings layer, stated as the outcome.
+
+### 30.3 Repository layout and state at this revision
+
+The campaign is committed as a **single commit on top of `master`**
+(the interim branch history was deliberately collapsed — the report
+is the record, not the commit log). Layout of the tree:
+
+- `dps_l2_report.md` (repo root) — this file, the single
+  comprehensive report.
+- `docs/` — the preserved evidence records: `sota_report.md` (the
+  2026-12-12…16 campaign, `§V…` numbering intact),
+  `kernel_research.md` (the host-agent research brief) and
+  `kernel_research_results.md` (its results); plus
+  `mmsota_report.md`, the parallel-session record merged at
+  revision 3.
+- `specs/settings_v1_spec.md` — the settings-layer build spec both
+  firmwares are built from.
+- `dps-l2/firmware/custom/` — the shipped firmware set:
+  `update_1`, `update_2`, `update_204`, `update_c1`,
+  `update_11_205`, `update_13_205` (superseded intermediates and
+  the experiment images are not in the tree; every image is
+  reproducible from its spec and its fingerprints are recorded in
+  §24.5/§24.8/§24.10, §25.5, §29.3–29.5).
+- `dps-l2/mod/` — the dpsmod sources and build flow (§15, §19.7);
+  build outputs (`out/`, `scrobbler/out/`, compiled `.so`s,
+  `__pycache__/`) are untracked by design.
+- `dps-l2/analysis/` — gitignored working artifacts (§11).
+
+Nothing is committed without the owner's explicit approval.
+
+## 31. Open items / next steps
+
+Completed milestones (evidence in the sections given):
+baseline extraction + container inventory (§1); codec driver map +
+control surface (§16); companion campaign — silicon, blobs,
+protocols, tables, choreography (§20); gateware decode + clock laws
+(§20.10); SoC-side sweep — no deltas (§13.3, §21); V1.2 bisect
+(§13); sa2k lane identified and unreachable (§20.12); litegui map
+(§23); experiment images built + rounds 1–2 executed, mechanisms
+confirmed (§24); C1 transplant device-verified (§25); settings
+surface + 204 audit (§26); kernel space survey ≈6.3 KB proven (§27);
+source hunt round 1 (§28); settings layer v1/v1.1 + both firmwares
+built (§29); the scale-dialog crash root-caused, fixed and emulated
+(§29.6) with the v2 pair rebuilt and audited.
+
+Open:
+
+- [ ] **User: flash + validate the v2 `update_13_205.upt`** (md5
+      `ecc70421…`, `.so` VER 45 / S92 46 — the v1 pair's scale
+      dialogs crashed, §29.6; its kernel is device-proven and
+      unchanged): the scale dialogs (open; PREV/NEXT steps apply
+      live — IIR ~200 ms mute per step, DPLL instant; the "notch"
+      pointer look vs the stock DSD Gain dialog — flip `scale_vis()`
+      to show-only-current is a one-liner if the device look
+      disagrees); then the v2 **`update_11_205.upt`** (md5
+      `edf036ad…`) for the 1.1-clock listening comparison (adb reg
+      checks per §29.3 unchanged).
+- [ ] **Suspend/resume + rate-change coherence** with settings
+      applied (44.1 ↔ 48 ↔ DSD) — expected to pass (the resume burst
+      re-writes the cache); the zero-build NOS-suspend/resume
+      volatility test rides along.
+- [ ] **The A/B listening rounds** — 13_205 vs 11_205 vs stock V1.1
+      (transplant fidelity) on the treble-heavy reference tracks;
+      the DPLL/IIR/reg-13 rows answer the old "keeper" question
+      per-listener now (§24.10).
+- [ ] **Send the GPL request(s)** — HiBy (letter drafted, §28.2),
+      optionally Cayin as the second manufacturer.
+- [ ] **Host-agent round 2** (cheap, high value): HiBy R2 `r2.upt`
+      kallsyms diff vs the X30; the full `idriver` OEM dump + hunt
+      for `hbc2500`/`hbc3000` sources; hiby-modding's
+      `sa_sound_switch` re-implementation to identify
+      `sa2k_program`/`switch_report`; the X1000 software manual's
+      audio chapters; gitee + non-GitHub code search; a trial SDK
+      build with the official toolchain (§28.6).
+- [ ] **Board**: settle whether any SA2000/MAX V CPLD is populated
       (re-check around the DAC / under shields, or probe the
       `JTAG_*` pins with a logging firmware) — §20.12.
-- [ ] Optional confirmations (static work is done; these close the
-      last inference chains):
-      - scope the companion's SPI words (PB7–PB10) + MCLK pin on
-        V1.1 vs V1.3 (§21.2) — the crystal pair and the rPLL
-        reference pad, now confirmation-only;
-      - lane-7 (this device's actual DSD lane) pad behavior in the
-        V1.3 gateware sim;
-      - the ÷12 tap (EXP-B1's 32 kHz code) at gate level (frozen
-        banks);
-      - an apycula fix for the local-mux pip table / lost clock
-        pips / lost carry drivers — the single prerequisite for a
-        V1.3 sim as strong as V1.1's (§20.10.4).
-- [ ] If §24.3's last row fires (everything flat): the delta lives
-      outside the analyzed set (board/analog/PSU, or perception) —
-      scope before believing any static claim; do not re-run
-      uncertain analysis.
+- [ ] **Low-priority gate/scope confirmations** (static work done;
+      these close the last inference chains): lane-7 (this device's
+      actual DSD lane) pad behavior in the V1.3 gateware sim; the
+      ÷12 tap at gate level (frozen banks); an apycula fix for the
+      local-mux pip table / lost clock pips / lost carry drivers —
+      the single prerequisite for a V1.3 sim as strong as V1.1's
+      (§20.10.4); a scope capture of the SPI words + MCLK **and
+      BCLK/LRCK** pins on V1.1 vs V1.3 (now also the direct
+      M-256/M-IF discriminator and the definitive C1 before/after
+      record); the crystal pair confirmation.
+- [ ] **Future features, in rough order**: custom-FIR personalities
+      (§26.2 shrinks the probe plan to one confirmation image; the
+      vendor's designed stage-1 pulse is recoverable as a reference
+      personality); THD C2/C3 advanced rows (persistence caveat
+      §16.9); an optional readback get for the Digital Filter (the
+      reg-7 cache, same 3-instruction pattern as the DPLL get);
+      cleanup of the dead cycler patches / an optional "step mode"
+      (§26.1); the About rebrand (parked by owner decision).
+- [ ] **The commit round** (on owner approval): stage the two
+      firmwares and the source/doc changes, propose the commit split
+      (§30.3 records the current staging state).
