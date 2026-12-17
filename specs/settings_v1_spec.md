@@ -566,6 +566,11 @@ no open-failure guard can catch it. Eight sites carried it; all
 fixed in VER 45. Grep for `(\*(tr_vmethod_t)(` when writing slot
 calls.
 
+The harness (`tests/scale_harness.c`, wired as `nix flake check`)
+is the regression gate for this block — run it after any edit
+here; the report's §29.6 documents what it covers and what only
+a flash can.
+
 Assets: the two PNGs ship in the rootfs at
 `usr/resource/litegui/theme1/adjust/` (mode 0644, root-owned — the
 inode histogram gains exactly 2×0644).

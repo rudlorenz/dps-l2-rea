@@ -574,6 +574,7 @@ Tool inventory added by the 2026-12-12/13 campaign (all in
 | `gen_settings_v1_words.py` | emits/proofs the 45-word C1-S settings table (§29.1) |
 | `deadspace_scan.py` | kernel free-space survey (§27.3; full listing also preserved in `docs/kernel_research.md` Appendix A) |
 | `upt_audit.py` | re-runs the static proofs (§30.1); audits/decodes any `.upt` |
+| `tests/scale_harness.c` | the settings-dialog regression harness — the real mod source under `qemu-mipsel` against a fake framework at the real player addresses; wired as `nix flake check` (`modules/tests.nix`, §29.6) |
 
 Mod-side generators (in `dps-l2/mod/`, not the analysis tree):
 `gen_scale_pngs.py` (the IIR/DPLL scale bar PNGs, §29.5),
@@ -5452,10 +5453,16 @@ sites — `(*(tr_vmethod_t *)((char *)obj + off))(...)`. The fixed
   `addiu t9, reg, off; jalr t9` (call-to-data) at all 8 sites; the
   fixed build `lw t9, off(reg); jalr t9` (call-through-slot) at all
   8 — including the exact crash site.
-- *A QEMU-mipsel harness* (built with the repo's zig toolchain as a
-  static MIPS binary, run under `qemu-mipsel`): it compiles the real
-  fixed source and runs `scale_open/scale_key/scale_close` against a
-  fake litegui framework mapped at the real player addresses
+- *The QEMU-mipsel harness* — kept in the repo as the permanent
+  regression gate for the dialog block: **`tests/scale_harness.c`**,
+  wired into the flake (`modules/tests.nix`): `nix flake check` runs
+  it, `nix run .#scale-harness` prints the full call log, and it
+  builds with the same zig toolchain as the shipped `.so` (the
+  static MIPS binary is linked at 0x12000000 so the whole
+  0x400000..0x7a0000 player image area stays free for the fake
+  framework). It compiles the real mod source and runs
+  `scale_open/scale_key/scale_close` against a fake litegui
+  framework mapped at the real player addresses
   (`lg_create_object` @`0x45b240`, `lg_image_load` @`0x45e5e0`, the
   `lg_view_*` setters, hand-assembled trampolines), replicating the
   decoded object model (slots hold direct function pointers; the
@@ -5469,7 +5476,7 @@ sites — `(*(tr_vmethod_t *)((char *)obj + off))(...)`. The fixed
   at both ends, phase-3 repeats, close through `dlg+0x40` → the
   close callback → image unload, reopen + debounce swallow. A
   *negative control* (the single `+0x5c` site reverted in a copy)
-  reproduces the device crash at the same point — proving the
+  reproduced the device crash at the same point — proving the
   harness detects the class. Not covered by emulation: real
   rendering, the player's PNG decode of our generated images, and
   any framework behavior beyond the decoded contract — those remain

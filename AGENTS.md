@@ -25,8 +25,13 @@ images, extracted artifacts, mod sources and device log mirrors.
   rather than assuming `?? dps-l2/` is correct.
 - Nix flakes see only git-tracked files: `git add` new nix files
   before evaluating.
-- After a `flake.lock` bump, store paths change — re-run
-  `OPENCODE_CONFIG=$PWD/.opencode/opencode.json nix develop -c rea setup --client opencode --yes`
+- **After a `flake.lock` bump, store paths change — re-run
+  `OPENCODE_CONFIG=$PWD/.opencode/opencode.json nix develop -c rea setup --client opencode --yes`**
+- **`nix flake check` runs the scale-dialog regression harness**
+  (`tests/scale_harness.c` under `qemu-mipsel`, via
+  `modules/tests.nix`); run it after touching
+  `libdpsmod_trace.c`'s settings block — a slot-call bug of the
+  2026-12-16 crash class fails the check (report §19.5/§29.6).
 
 ## Shells
 

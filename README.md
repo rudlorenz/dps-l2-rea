@@ -58,6 +58,17 @@ toggles, all verified on silicon. Kernel-side changes ride code
 caves written by `patch_kernel_v13.py`, which verifies every
 patched word against stock before writing.
 
+## Tests
+
+`nix flake check` runs the settings-dialog regression harness:
+[`tests/scale_harness.c`](tests/scale_harness.c) compiles the real
+`libdpsmod_trace.c` into a static MIPS binary and drives the scale
+dialogs against a fake litegui framework mapped at the real
+`hiby_player` addresses, under `qemu-mipsel` (report §29.6 — it
+caught the class of the 2026-12-16 crash-on-open bug and gates
+every future change to the dialog block). `nix run
+.#scale-harness` prints the full framework-call log.
+
 ## The custom settings
 
 The five custom rows sit below the stock rows in the Playback Setting menu.
