@@ -1,0 +1,491 @@
+# Scrobbler settings toggle + efficiency spec ("settings v3" candidate)
+
+Status: **design spec** — nothing built. Assumes the FIR personality
+feature (`specs/fir_personality_spec.md`, "settings v2") is already
+implemented: **row 14 is occupied by Filter Character**. The scrobbler
+feature therefore adds **row 15** (the seventh custom row; index 15 of
+16 rows total: rows 0..15) and bumps the build versions from
+the FIR pair (`.so` VER 46 / S92 VER 47) to **`.so` VER 47 / S92 VER
+48**. If the FIR versions shift before this lands, shift both by the
+same +1/common rule (every functional change bumps both).
+
+Part A is a new settings row that turns the offline scrobbler on/off
+live and persistently; **the scrobbler defaults to Off** (nothing starts
+until the user enables it). Part B makes `scrobbled` event-driven and
+far less wakeup/SD-I/O hungry, deliberately simplifies the scrobble
+rule to **"a track played for 30 s is logged"** (no half-length/240 s
+heuristic, no `S` skip lines), and writes **timeless logs only**
+(`#TZ/UNKNOWN`, timestamp `0`; no clock-trust requirement), while
+keeping its log format and delivery semantics unchanged within a small
+documented timing tolerance. The scrobbler's own clock-setting
+machinery (`settime.txt`, `clock_ok`, `/data/mod/clock`, RTC writes and
+`-n` clock-only mode) is **removed**: it is scrobbler-only and the
+stock player already owns system-time/RTC setting via
+`system_if_set_system_time` + `hwclock -w --utc` (kernel `rtc hctosys`
+at boot stays untouched).
+
+## 1. Current state (sources)
+
+- Daemon: `dps-l2/mod/scrobbler/scrobbled.c` (1.3), `minisql.c`,
+  `tags.c`; built by `dps-l2/mod/scrobbler/build.sh` (zig cc, glibc
+  2.16, `-Os -s`); installed as `/usr/bin/scrobbled`.
+- Init: `dps-l2/mod/overlay/etc/init.d/S93_scrobbled` — starts
+  `nice -n 19 /usr/bin/scrobbled`; if `/data/mod/noscrobble` exists it
+  starts with `-n` (**clock-only**, not off); skipped when
+  `/data/mod/stage` is 2..5.
+- Control today: no UI row. To stop scrobbling you must `killall
+  scrobbled` (not persistent across reboot) or touch
+  `/data/mod/noscrobble` (persistent, but leaves the daemon running in
+  clock-only mode).
+- State/log locations (must not change):
+  - internal copy `/data/mod/scrobbler.log` (trim ~512 KB)
+  - pending queues `/data/mod/scrobbler.pending`,
+    `/data/mod/scrobbler-timeless.pending`
+  - status log `/data/mod/scrobbled.log` (64 KB rotation), mirrored to
+    `<SD>/dpsmod/scrobbled.log`
+  - SD output `<SD>/.scrobbler.log` / `<SD>/.scrobbler-timeless.log`
+    (1.3 chooses timed vs timeless by clock trust; Part B writes
+    timeless only, see §3.3)
+  - clock files `/data/mod/clock`, `/data/mod/clock_ok`, SD
+    `settime.txt` → `settime_done.txt` / `settime_error.txt` — a usage
+    audit (see below) confirms these are scrobbler-only; Part B removes
+    them.
+- **Clock usage audit:** `settime.txt` / `clock_ok` / `/data/mod/clock`
+  are referenced only by `scrobbled.c` (and its comments/scripts).
+  Stock `hiby_player` has its own `system_if_set_system_time` and runs
+  `hwclock -w --utc`, and the kernel's RTC driver reads the clock at
+  boot (`rtc hctosys`); no stock script reads `settime.txt`. Removing
+  the scrobbler clock code therefore does not remove the device's
+  time-setting feature or RTC support — it only drops the scrobbler's
+  duplicate SD-file convenience.
+- Current scrobble rule (1.3, replaced by Part B): a track is
+  scrobbled after `min(length/2, 240 s)` of counted playback (240 s if
+  length is unknown), tracks with known length <30 s are rejected, and
+  a track abandoned after ≥5 s gets an `S` (skipped) line that
+  uploaders ignore. Part B replaces this with the fixed 30 s rule and
+  drops `S` lines entirely.
+- Current 1 Hz loop cost:
+  - every second: `time()`, `ms_newest_row()` (stats `-journal`,
+    opens DB, `pread`s 100 B header even when the SQLite change counter
+    is unchanged), and while a track is pending reads
+    `/proc/interrupts`;
+  - every 5 s: `check_settime()` tries two `fopen()`s on the SD root
+    even when `settime.txt` is absent; `flush_pending()` stats both
+    pending files and may stats the mount; `sd_mounted()` does 2 stats +
+    `access()`;
+  - every 60 s: `mirror_status()` stats the status log and rewrites the
+    whole file to SD when changed;
+  - each scrobble: three `append_lines()` calls (internal, pending, SD),
+    each doing `fflush` + `fsync`, plus a global `sync()` after SD
+    delivery;
+  - hourly: `save_clock()` writes `/data/mod/clock`.
+
+## 2. Part A — settings row 15 "Scrobbler: On/Off"
+
+### 2.1 State model
+
+- New file **`/data/mod/scrobble`**: `1` = On, `0` = Off; **absent =
+  Off** (the image default; on upgrade an existing device with no file
+  boots with the scrobbler disabled). Written only when the user
+  toggles.
+- Legacy `/data/mod/noscrobble` is **obsolete**: with scrobbling off
+  by default and the `-n` clock-only mode removed, it has no effect.
+  `S93_scrobbled` only consults `/data/mod/scrobble`; S92 already
+  deletes `$M/noscrobble` on a version bump, and no new code keeps or
+  honors it. A UI toggle to Off stops the daemon completely; toggling
+  On starts the normal daemon. The UI label is the two-state
+  `Scrobbler: On` / `Scrobbler: Off`.
+- **Do not** add `/data/mod/scrobble` to the S92 version-reset delete
+  list — it is a user setting like `iir`/`dpll`/`jit`/`dith`/`thd`.
+- Off is fully stopped: no daemon process, zero wakeups; pending
+  queues and the internal log are preserved for the next On.
+
+### 2.2 Row UI and plumbing (16-row list)
+
+Row 15 is a stock-style cycle toggle, cloned from the rows 11..13
+pattern (`reg13_case_worker` shape: 300 ms debounce, state file, apply,
+live title via `TR_GET_CHILD`/`orig_tv`).
+
+- Labels (UTF-16LE, `static const char16_t *`):
+  - `u"Scrobbler: On"` (flag 1)
+  - `u"Scrobbler: Off"` (flag 0 / absent — default)
+- `row_label()` case 15 returns the live label from
+  `flag_state("/data/mod/scrobble", 0)`.
+- Worker `scrobble_case_worker()`:
+  1. debounce 300 ms (one tap = one toggle);
+  2. read current state (absent = 0), toggle, write
+     `/data/mod/scrobble` with `v\n`;
+  3. apply live with a spawned shell (`sh()` pattern already used by
+     the reg-13/IIR workers):
+     - Off: `killall scrobbled 2>/dev/null`
+     - On: `killall scrobbled 2>/dev/null; /etc/init.d/S93_scrobbled start`
+       (idempotent; the init script re-checks the state file and starts
+       `nice -n 19` daemonized);
+  4. refresh row 15's title with the new label.
+- Row plumbing (all relative to the FIR row-14 state; verify against
+  the actual tree when implementing):
+  - `tr_wrap_cnt()`: `n == 9 → n = 16` (FIR sets 15).
+  - `tr_count()`: `n = 16` (FIR sets 15).
+  - `row_patches[]` click bound @`0x4a667c`: `sltiu v1,s0,16` =
+    **`0x2e030010`** (current repo has `0x2e03000e` for 14; FIR sets
+    `0x2e03000f`).
+  - `my_click_table[16]` / `my_click_saved[16]` and the save/restore
+    loops: 16 entries (indices 0..15).
+  - Add **`tr_case15_stub`** (the proven asm stub/trampoline pattern
+    used by `tr_case10_stub..tr_case13_stub`: enter
+    `scrobble_case_worker`, restore app `gp`, leave via `TR_EXIT_STUB`),
+    install it in `row_init()` poking its immediates, and set
+    `my_click_table[15] = tr_case15_stub - GP_APP`.
+  - `row_enter_dispatch()`: add `case 15: scrobble_case_worker(); break;`.
+  - Widen every custom-row range check from `sel >= 9 && sel <= 14`
+    (FIR state) to **`sel >= 9 && sel <= 15`**: `row9_enter_wrap`,
+    `wrap_enter`, `lv_passthru` (act gate and log gate). Check
+    `tr_create()`'s `row < 16` guard and `tr_row_vg[16]` already fit
+    row 15 with no change.
+  - The row-create handler install (`row >= 9 && vg`) is already
+    open-ended; no change.
+  - Row order: row 14 = FIR Filter Character, row 15 = Scrobbler.
+
+### 2.3 Init script changes (`S93_scrobbled`)
+
+- `start` / `restart`: before launching, check the state file:
+  - unless `/data/mod/scrobble` is exactly `1`, log `scrobbled disabled`
+    (to `/data/mod/boot.log` or existing style) and `exit 0` **without
+    starting** — absent/0 is the default Off state;
+  - only when it is `1`, preserve the stage 2..5 skip and start
+    `nice -n 19 /usr/bin/scrobbled` with no legacy flags (drop the
+    `noscrobble` → `-n` / clock-only branch).
+- `stop` unchanged (`killall scrobbled`).
+- The script must always exit 0 (rcS trap noted in S92 header).
+- Boot flow: firmware flash resets state only on S92 VER mismatch and
+  keeps `/data/mod/scrobble`; a user-set Off survives flashes/reboots.
+
+### 2.4 Part A validation
+
+- Build: `.so` VER 47 / S92 VER 48; scrobbled unchanged or Part B
+  build; `nix flake check` passes (harness compiles the real source —
+  add coverage only if the worker introduces new framework idioms; this
+  worker uses the proven reg-13/toggle path and shell-call pattern).
+- adb checks:
+  - absent file → row title `Scrobbler: Off`, no scrobbled daemon in
+    `ps` after boot (default Off);
+  - press row 15 → title switches to On, file contains `1`, daemon
+    starts via S93;
+  - press again → title Off, file contains `0`, `killall` succeeds, no
+    daemon in `ps`;
+  - reboot → no daemon started, title stays Off;
+  - pending/internal scrobble logs survive both off/reboot/on; a new
+    track after re-enable is detected and baseline logic does not
+    scrobble the pre-existing newest row;
+  - row 14 (FIR) and rows 9..13 keep working; menu count is 16 and row
+    15 is reachable/scrollable.
+
+## 3. Part B — scrobbled efficiency rework
+
+Goal: the same observable scrobble output with **no per-second
+wakeups**, **no periodic `settime.txt` SD lookups** (the clock feature
+is removed), and **no global `sync()`**. The daemon must remain
+dependency-free C (glibc 2.16, zig cc) and keep the relevant output
+files, formats and CLI flags (`-d/-o/-a/-i/-s/-m/-f/-v`); the
+clock-only `-c`/`-n` options are removed with the clock subsystem.
+
+### 3.1 Event-driven DB watching (inotify + fallback)
+
+- Create `inotify_init1(IN_CLOEXEC)` (plain `inotify_init()` fallback if
+  the syscall/flag is unavailable on the target; host tests may use
+  it).
+- Watch `/data/usrlocal_media.db` with
+  `IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB` and watch its parent
+  `/data` with `IN_CREATE | IN_MOVED_TO | IN_MOVED_FROM | IN_DELETE`
+  filtered by basename, so DB replacement/journal activity and
+  `IN_IGNORED`/`IN_DELETE_SELF` can re-arm the watch.
+- Main loop does **not** open/pread the DB every second. It sleeps in
+  `poll()` on the inotify fd with a computed timeout; on any DB event
+  it calls `newest()` (the existing change-counter check still skips
+  no-op reads; busy/journal retry uses a short backoff, e.g. 200–500
+  ms).
+- If inotify init/watch fails (ENOSYS, ENOSPC, EACCES, read-only
+  fallback conditions), degrade to periodic DB polling: every 5 s
+  while a track is pending, every 30 s while idle. Log one status line
+  `playback/db detection mode: inotify` or `polling fallback` to
+  `scrobbled.log`.
+- Preserve baseline semantics: newest row present at daemon start is
+  ignored; only a later new rowid starts tracking a track.
+
+### 3.2 Coarse playback accounting and the 30 s rule
+
+- Replace the 1 s cadence with a monotonic-time scheduler using
+  `clock_gettime(CLOCK_MONOTONIC)` and `poll()` timeouts (no `sleep(1)`
+  drift; no new library dependency — `clock_gettime` is already used).
+- **New scrobble heuristic (deliberate simplification):** a track is
+  logged once it has accumulated **30 s of counted playback**
+  (`played >= 30`), regardless of track length. All length-based
+  decisions are removed:
+  - no `min(length/2, 240 s)`;
+  - no known-length `< 30 s` pre-rejection (shorter tracks simply never
+    reach 30 s);
+  - no unknown-length `240 s` fallback.
+- **No `S` (skipped) lines:** if the track changes, pauses forever, or
+  is abandoned before 30 s of counted playback, write nothing for it
+  (only the normal status-log diagnostics stay). Remove the `S` write
+  path (`write_entry(..., 'S')` and the "≥5 s" skip rule). A scrobbled
+  track is marked `done` so it can never be written twice; once it is
+  done, the next new history row starts the next track.
+- Artist/title requirement stays: a track without both (after tags /
+  filename fallback) cannot form a valid line and is logged as skipped
+  in `scrobbled.log` only. Track length is still read best-effort at
+  track start solely to fill the log's `length` column; if unknown use
+  the played time (or `0`) — it no longer gates anything.
+- Constants: `SAMPLE_MS = 5000` (5 s) playback sample while a track is
+  pending; idle waits are event-driven (no periodic playback poll when
+  no track is pending). Keep the existing detection priority: ALSA
+  status globs if present, else audio IRQ counters in `/proc/interrupts`
+  (candidates `jz-asoc-aic`, `pdma_desc`, `pdma`), else wall-clock
+  fallback after 60 s.
+- On each 5 s sample, read the selected IRQ counter; if the delta is
+  `> 0`, consider the elapsed interval played and add elapsed whole
+  seconds (clamped to the elapsed monotonic time; if the interval was
+  interrupted early by a DB event, add the shorter elapsed). When the
+  next 30 s deadline is less than 5 s away, shrink the timeout so the
+  scrobble fires at the threshold, not up to 5 s late.
+- Accuracy contract: `played` may differ from a 1 s counter by at most
+  ±`SAMPLE_MS` around pauses/starts, so the 30 s scrobble fires within
+  ±5 s (30–35 s of counted playback; pause/resume still accumulates
+  only real playback time). A track change is processed immediately
+  on the inotify wake: if the previous track had <30 s it produces no
+  log entry; if it already crossed 30 s its `L` line was written when
+  it crossed.
+- Track length/tag reads still happen only when the newest row
+  changes. The `SAMPLE_MS` interval is a compile-time constant (not a
+  new CLI flag unless needed for host tests).
+
+### 3.3 Timeless scrobble output (always)
+
+- **Every new scrobble is timeless:** write line timestamp `0` and use
+  the `#AUDIOSCROBBLER/1.1` + `#TZ/UNKNOWN` header. The exact clock
+  is never used to choose the destination or the timestamp; uploaders
+  that support timeless logs assign times themselves (estimated
+  backwards from the upload using track lengths). Last.fm and similar
+  services may or may not accept timeless logs — this is the intended
+  behavior regardless, with the tradeoff documented in §5.
+- Destination is always `<SD>/.scrobbler-timeless.log`, queued through
+  `/data/mod/scrobbler-timeless.pending`; the internal copy
+  `/data/mod/scrobbler.log` also stores timestamp `0` lines (fresh
+  file gets the timeless header). Drop the `clock_trusted` branch from
+  `write_entry()`'s output selection entirely; no new lines go to
+  `scrobbler.pending` or `.scrobbler.log`.
+- **Legacy compatibility:** existing `.scrobbler.log` files on SD and
+  already-queued `/data/mod/scrobbler.pending` (from 1.3) remain valid
+  and are still delivered by `flush_pending()`; nothing is rewritten or
+  migrated. New entries always use the timeless path. The old v1.0
+  `/data/.scrobbler.log` migration (`old_log` / `migrate_old_log()`) is
+  obsolete and **removed** — no other code references it.
+- **Clock subsystem removed:** delete `parse_time`, `set_clock`,
+  `save_clock`, `restore_clock`, `check_settime`, `clock_trusted` /
+  `clock_ok_flag`, `CLOCK_VALID`, `clock_save`, the hourly `save_clock`
+  call, the jump-back detection, `settime_done.txt` /
+  `settime_error.txt` handling, and the `-n` clock-only mode. The
+  daemon never calls `settimeofday` or opens `/dev/rtc*`. The status
+  log may keep `time()`-formatted diagnostic timestamps (they are
+  display-only; wrong clock just shows wrong status times).
+- The stock player's own time setting (`system_if_set_system_time` /
+  `hwclock -w --utc`) and the kernel RTC (`rtc hctosys` at boot) are
+  untouched — the device keeps its normal system-time feature; only
+  the scrobbler's `settime.txt` duplicate is gone.
+
+### 3.4 SD card, delivery, status mirror
+
+Use explicit event/deadline housekeeping instead of the fixed 5 s
+block:
+
+- **Mount state**: keep a cached `sd_present`; refresh it only in
+  housekeeping (see below). Rising edge (absent → present):
+  immediately run `flush_pending()` and mark status mirror due. Falling
+  edge: mark absent, no I/O.
+- **Pending delivery**: `flush_pending()` is called immediately on a
+  new scrobble (`write_entry`) and on card rising edge; periodic retry
+  only while pending files are known non-empty (in-memory
+  `pending_dirty` set by `write_entry`/migration and kept until a
+  successful `flush_one`), at most every 30 s. Do not stat the pending
+  files every 5 s when nothing is queued. If a prior SD write failed,
+  retry at 30 s while mounted.
+- **Mount polling**: keep a lightweight housekeeping tick at 5 s for
+  mount-edge detection (2 stats + access on `/mnt/sd_0` and its
+  parent; no SD file opens), or 10–30 s if profiling shows even that
+  matters. The rising edge must still flush pending promptly.
+- **Status mirror**: set `status_dirty` inside `slog()` instead of
+  having `mirror_status()` stat every 60 s. Mirror at most once per
+  **300 s** (and on mount rising edge) only when dirty and mounted;
+  keep the same destination and content. This removes periodic SD
+  stat/read/write churn.
+
+### 3.5 I/O durability reductions
+
+- Split `append_lines()` by durability:
+  - internal `/data/mod/scrobbler.log`: write + `fflush` + `fclose`,
+    **no fsync per entry** (trim/rotation still atomic via rename);
+  - pending queue: write + `fflush` + **fsync only when the entry
+    remains queued** (i.e. no SD delivery happened immediately); if it
+    was delivered and unlinked in the same operation, no extra fsync is
+    needed;
+  - SD `.scrobbler-timeless.log`: keep `fflush` + `fsync` + `fclose`
+    before unlinking the pending queue (legacy `.scrobbler.log`
+    delivery path unchanged when an old queued timed entry exists).
+- Remove the global `sync()` calls after SD delivery (`flush_one`),
+  after `migrate_old_log()`, and (formerly) after `check_settime()`;
+  use targeted file `fsync()` where durability matters (SD log only).
+  A global sync flushes unrelated playback/SD data and is the most
+  expensive legacy action.
+- Keep `slog()` as-is (append+fclose, no fsync) and keep `nice -n 19`.
+
+### 3.6 Budget (expected)
+
+| path | current | after |
+|---|---|---|
+| idle wakeups (no pending track) | 60/min | 0/min with inotify (poll fallback: 2/min) |
+| active-track wakeups | 60/min | ~12/min (5 s samples) + DB events |
+| DB stat/open while idle | 60/min | only on inotify events |
+| `settime.txt` SD lookups | 12/min | 0 (clock subsystem removed) |
+| status mirror SD stat | 1/min | 0 periodic (dirty + ≥5 min) |
+| fsync/sync per scrobble | 3 fsync + global sync | SD fsync + at most pending fsync, no sync |
+
+### 3.7 Part B validation
+
+- Host build (`build.sh` host target) with unit-ish checks:
+  - inotify event → DB change → track start, pause/resume accounting
+    over fake IRQ file (`-i`), 30 s threshold fires within ±5 s;
+  - a track changed before 30 s produces no scrobble and no `S` line;
+    a short (<30 s) file never scrobbles; unknown length still
+    scrobbles at 30 s; a paused track resumed resumes counting;
+  - fallback polling path (disable inotify in a test hook or run where
+    init fails);
+  - every new scrobble goes to `.scrobbler-timeless.log` with the
+    `#TZ/UNKNOWN` header and timestamp `0`; no new `.scrobbler.log` or
+    `scrobbler.pending` entries; legacy timed pending/log delivery still
+    works;
+  - no `settime.txt`, `clock_ok`, `/data/mod/clock`, `settimeofday`,
+    `/dev/rtc*`, `-n` or `-c` code paths remain in the daemon (source
+    grep + `strace` on host if available); status-log timestamps still
+    use `time()` for diagnostics only;
+  - no `migrate_old_log`/`/data/.scrobbler.log`, `S`-line writer,
+    `length/2`/`240` threshold, or `cur.start` references remain
+    (source grep);
+  - no `sync()` syscall path left (source grep + `strace` on host if
+    available).
+- Device adb checks on the flashed firmware:
+  - daemon starts under S93 only when state On; `pid` stable, `top`/
+    `/proc` CPU-time negligible;
+  - play a FLAC: `scrobbled.log` shows `now playing` immediately (DB
+    event), `audio playing (… irq)` within one sample, and the
+    scrobble `L` line at 30 s of playback (±5 s); pause mid-track
+    stops counting at the next sample and resume continues; a track
+    changed before 30 s produces no log line (no `S` line); a <30 s
+    track never scrobbles;
+  - remove/reinsert SD: pending delivered on insertion; scrobbles land
+    in `.scrobbler-timeless.log` (`#TZ/UNKNOWN`, timestamp `0`); a
+    `settime.txt` left on the card is ignored (no `settime_done/error`
+    files written, system clock/RTC unchanged by scrobbled);
+  - toggle row 15 off stops the daemon; on starts a fresh daemon and
+    logs the new baseline; enable/disable across reboot persists;
+  - stock player's own system-time setting still works (RTC untouched
+    by scrobbled).
+
+## 4. Implementation order
+
+1. Part B daemon rework in `scrobbler/scrobbled.c` (+ `minisql.c`
+   unchanged; optional small helpers): 30 s fixed scrobble rule, drop
+   `S` lines and length-based decision logic, always write timeless
+   entries (`.scrobbler-timeless.log`, timestamp 0, `#TZ/UNKNOWN`),
+   remove the entire clock subsystem (`settime.txt`/RTC/`clock_ok`/
+   `clock`/`-n`/`-c`) while retaining legacy timed-pending delivery,
+   update the header comment and status text; bump internal version
+   string `scrobbled 1.3` → `1.4` in status/header text where it
+   appears (the `#CLIENT/` line may stay format-compatible; document
+   the chosen string in the commit).
+2. Part A init script (`S93_scrobbled`) state-file gate + build-tree
+   plumbing row 15 in `libdpsmod/libdpsmod_trace.c` (VER 47, S92 VER
+   48), using the FIR row-14 base.
+3. Rebuild both firmware images with the standard `-k` fakeroot UBIFS
+   pipeline (report §29.3/§29.5), audit all hunks, flash, run the adb
+   checks above; listening/audio paths untouched (no kernel changes in
+   this feature).
+
+### 4.1 Removed/dead-code checklist (do not leave old scrobbler behind)
+
+Delete from `dps-l2/mod/scrobbler/scrobbled.c`:
+- **Clock subsystem**: `#include <linux/rtc.h>` and `<sys/time.h>`
+  (if no other use remains), `clock_save` (`/data/mod/clock` path),
+  `CLOCK_VALID`, `two()`, `parse_time()`, `set_clock()`,
+  `save_clock()`, `restore_clock()`, `check_settime()`,
+  `clock_ok_flag`, `clock_trusted`, all `settime_done`/`settime_error`
+  writes, the jump-back check, the hourly save-clock branch,
+  `last_now`, `clock_only`, and the `-c`/`-n` getopt cases/usage text.
+- **Old heuristic / S lines**: the `need = min(length/2, 240)` branch,
+  the `cur.start` field and assignment, the `rating` parameter of
+  `write_entry()` (hard-code `'L'` in the line), the
+  `write_entry(..., 'S')` call and its "≥5 s" condition and log text.
+- **v1.0 migration**: `old_log`, `migrate_old_log()`, its startup call,
+  and its `sync()`; no other code reads `/data/.scrobbler.log`.
+- **Header/docs**: rewrite the big file header comment (30 s rule,
+  timeless-only, default Off, no clock/-n); remove clock/noscrobble
+  comments from `S93_scrobbled` and the `build_v13.sh` line describing
+  "clock setting (settime.txt)".
+
+Keep deliberately (still used):
+- `minisql.c` (`ms_newest_row`) and `tags.c`/`read_tags` /
+  `len_ogg` plus all `len_*`/`track_length` code — still fills the
+  log's length column best-effort (and `read_tags` supplies
+  artist/title); never let length gate scrobbling.
+- Playback detection (`alsa_running`, `irq_count`, `playing_now`,
+  interrupt-name probing), `clean()`, `slurp()`, `trim_int_log()`,
+  `flush_one`/`flush_pending` (timed branch retained only for legacy
+  1.3 `scrobbler.pending` delivery), `HDR_TIMED` (legacy header),
+  `pend_timed` (legacy queue), `slog()` and status mirror.
+- CLI `-d/-o/-a/-i/-s/-m/-f/-v`; remove `-c/-n` from `getopt` usage.
+
+## 5. Risks / notes
+
+- inotify on UBIFS/Linux 3.10 must be confirmed on device; the polling
+  fallback keeps functionality if not available. Event coalescing is
+  fine because `newest()` always checks the real DB change counter.
+- SQLite journal writes may produce transient busy (`-journal` exists)
+  and multiple events; retry backoff + change counter prevent double
+  counting.
+- ±5 s playback accounting is intentional; the fixed 30 s rule means a
+  scrobble lands at 30–35 s of counted playback. This is a deliberate
+  simplification and deviates from Last.fm's official "half the track
+  or 4 minutes" rule; the log lines remain standard Audioscrobbler
+  format. `S` lines are dropped entirely (uploaders ignore them), so
+  early track changes produce no entry. If stricter timing is ever
+  wanted, lower `SAMPLE_MS` (cost: more wakeups) or calibrate IRQ delta
+  rate later.
+- **Timeless logs only:** Last.fm and similar services may reject or
+  mis-handle `#TZ/UNKNOWN`/timestamp-0 logs; uploaders that support
+  timeless lists (e.g. tools that assign times from track lengths at
+  upload) are expected to work. This is an accepted product decision:
+  the device clock is unreliable and the log is written timeless
+  unconditionally.
+- Detecting card mount still needs a periodic stat unless a future
+  mdev/netlink hook notifies S93; the 5 s/30 s housekeeping tick is
+  cheap compared to the removed SD file lookups.
+- Legacy `/data/mod/noscrobble` is obsolete (clock-only mode removed)
+  and ignored; only `/data/mod/scrobble` controls scrobbling (§2.1).
+  Do not delete user state on version bumps.
+- Removing the scrobbler's clock feature is safe because usage audit
+  found no other consumer of `settime.txt`/`clock_ok`/`/data/mod/clock`;
+  the stock player's `system_if_set_system_time`/`hwclock -w --utc`
+  and kernel RTC `hctosys` remain the device's time-setting path.
+- No kernel audio/DAC code is touched by either part; the settings
+  toggle only controls a userspace daemon.
+
+## 6. Inventory
+
+| file | role |
+|---|---|
+| `dps-l2/mod/scrobbler/scrobbled.c` | daemon: Part B scheduler, inotify, housekeeping, durability |
+| `dps-l2/mod/scrobbler/minisql.c` / `tags.c` | unchanged (DB/tag readers) |
+| `dps-l2/mod/overlay/etc/init.d/S93_scrobbled` | state-file gate for On/Off (default Off); legacy `noscrobble` / `-n` removed |
+| `dps-l2/mod/overlay/etc/init.d/S92_00_dpsmod` | VER bump 47→48; keep `/data/mod/scrobble` on reset |
+| `dps-l2/mod/libdpsmod/libdpsmod_trace.c` | row 15 toggle worker, 16-row plumbing, label/state, VER 47 |
+| `dps-l2/mod/scrobbler/build.sh` | unchanged build command (new includes are libc-only) |
+| `specs/scrobbler_spec.md` | this spec |
