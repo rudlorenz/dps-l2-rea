@@ -574,10 +574,12 @@ Tool inventory added by the 2026-12-12/13 campaign (all in
 | `gen_settings_v1_words.py` | emits/proofs the 45-word C1-S settings table (§29.1) |
 | `deadspace_scan.py` | kernel free-space survey (§27.3; full listing also preserved in `docs/kernel_research.md` Appendix A) |
 | `upt_audit.py` | re-runs the static proofs (§30.1); audits/decodes any `.upt` |
-| `tests/scale_harness.c` | the settings-dialog regression harness — the real mod source under `qemu-mipsel` against a fake framework at the real player addresses; wired as `nix flake check` (`modules/tests.nix`, §29.6) |
+| `tests/scale_harness.c` | the settings-block regression harness — the real mod source under `qemu-mipsel` against a fake framework at the real player addresses; two scenarios: the scale dialogs (§29.6) and the play-settings list identity/rebuild contract (§29.7); wired as `nix flake check` (`modules/tests.nix`) |
 
 Mod-side generators (in `dps-l2/mod/`, not the analysis tree):
 `gen_scale_pngs.py` (the IIR/DPLL scale bar PNGs, §29.5),
+`gen_fir_personalities.py` (the FIR personality kernels: model
+validation, Q31 tables, probe-upload emitters, §26.4),
 `gen_turntable_hd.py` (§15.2), the theme tools (`fit_theme.py`,
 `theme_tweaks.py`, `theme_font.py`, `seg7.py`).
 
@@ -2451,6 +2453,17 @@ not reach `lv+0x6c`.
     and no runtime guard can catch a segfault. When writing slot
     calls, diff against the v12 idiom — and when reviewing, grep
     for the single-star call form `(\*(tr_vmethod_t)(`.
+13. **Never guard a re-install by object identity when the framework
+    rebuilds objects.** The play-settings screen's `on_create` runs
+    on EVERY entry and backs out through activity exit — its adapter
+    is freed and re-created at the same heap address, so
+    `obj != cached_obj` is FALSE for a fresh, un-modified object and
+    an identity check silently skips re-installing our hooks (§29.7:
+    the PREV-wrap fell back to the stock 9 rows, sticky across
+    re-entry). The correct guard verifies the INSTALLED STATE —
+    "is our function still in the slot?" — and the installs must be
+    idempotent (never wrap a slot onto itself, never re-capture an
+    original from an already-hooked slot).
 
 ### 19.6 The recipes
 
@@ -4556,7 +4569,86 @@ patch (get field @`0x8041d994`, currently `dummy_get`) yields a real
 `amixer cget`; the Digital Filter can read the truth from the reg-7
 cache the same way.
 
+### 26.4 The FIR personality round (2026-12-17): the upload protocol decoded, the kernels designed
+
+The §26.2 "personality lineup" became a designed feature: eight
+kernels computed and quantized
+(`mod/gen_fir_personalities.py`), a delivery route chosen, and the
+spec written (`specs/fir_personality_spec.md`, the "settings v2"
+candidate). Nothing is built — the feature launches only after the
+v2 pair's device validation plus one **adb-only probe round** on
+it. What the round added to the record:
+
+**The vendor upload protocol, decoded verbatim from the 205p1
+kernel** (the loaders are dead in stock but present and readable;
+all addresses V1.3/205p1): `Audio_Filter_stage1` @`0x8034bfa4` —
+128 words from `0x8041d5a4`, per coefficient `reg32←idx`,
+`reg33..36←word` **LSB-first**, `reg37←0x02` (prog_we pulse), loop
+end `reg37←0x04`; `Audio_Filter_stage2` @`0x8034c0f8` — 16 words
+from `0x8041d7b8` (all zero but idx 12/13 = `0x77CA8D00`), same
+byte sequence with `reg32←0x80|idx` (coeff_stage=1), same ending;
+`Audio_FIR_Init` @`0x8034c250` = stage1 + tail-jump stage2.
+**No address auto-increment** — the address register is rewritten
+per coefficient. `FIR_EN` @`0x8034bee8` (the live `ES9038_PRO FIR
+Filter` kcontrol's engine): enable → `reg37←0x05` **and the driver
+cache's reg-7 shape bits cleared** (iir bits preserved); disable →
+`reg7←cache7|0x40` (shape 2 restored — the recorded "leaving NOS
+restores the built-in filter"), `reg37←0`. The NOS cave entry's
+mute discipline decoded @`0x803d5bc0`: save regs 16/17 from the
+driver cache (`+0x84`/`+0x8c`), volume setters ← `0xFF` (both
+channels), 200 ms, FIR_Init, FIR_EN(1), 200 ms, restore. The
+merge-cave fragment @`0x803d5c74` re-confirmed at the instruction
+level: only `a1==7` and `a1==0xd` are intercepted — **regs 32–37
+pass through raw**, so the entire loader sequence is replicable
+from userspace via `es9038_test` (and a corollary for the record:
+the raw reg-7 path takes the mute bit **from the cache** — reg 7
+cannot be muted from userspace; the reg-16/17 volume mute is the
+correct channel, and is what the kernel's own cave uses).
+
+**The design model, validated**: the §26.2 response model
+(`|H(f)| = |Σ c[d]·e^{-j2πfd/(8fs)}|`, DC gain 2.0, one-period
+pulse at position 3) reproduces all seven recorded §26.2 numbers
+for both device-proven tables to ≤0.01 dB, and the stock Q31 words
+sum to exactly 2³² ulp (the shipped NOS unity pulse lands 2 ulp
+short — `0x7FFFFFFF` cannot represent +1.0; both conventions are
+now recorded). A design-space scan (Pareto over droop budgets ×
+{unconstrained, min-phase, symmetric} families) showed: short
+pulses cannot reject images at all (a decaying tail buys <1 dB);
+the **geometric-decay ("leaky-hold") family `g[p] ∝ r^(p−1)`**
+dominates below −3 dB droop — one parameter spans narrow-pulse NOS
+(r→0) to uniform 7-phase ZOH (r=1) with monotone passband and no
+pre-ring; the symmetric family only wins deeper (and zoh7 beats
+it at its own knee). The designed lineup (spec §2): `nos_pulse`
+(the shipped unity pulse), `hiby_ref` (the exact stock words —
+HiBy's designed minimum-phase pulse, displaced on every modded
+kernel by hunk 9, restored as a selectable character), `nos_mild`
+(r=0.70: −1.65 dB @20k, images −4…−6 dB), `nos_soft` (r=0.85:
+−2.16 dB, −6…−9 dB), `zoh` (uniform hold: −2.33 dB, −7…−11 dB —
+the classic staircase; distinct from the shipped narrow-pulse
+NOS), `deep_soft` (symmetric, −3.00 dB, −6…−24 dB), plus two
+**probe-gated** designs: `zoh8` (true 8-phase ZOH — tests the
+`idx24=0` convention both known tables share) and `apod_long`
+(a 64-tap Hann-sinc, cutoff 20.9 kHz: −0.6 dB @15k, −4.6 dB @20k,
+images −38…−61 dB — a genuine linear-phase apodizing filter,
+answering §26.2's multi-position question by adb instead of a
+confirmation image). Multi-position kernels shorter than ~64 taps
+are not worth it: window transition dominates below that
+(measured, §26.2's "shrinks to one confirmation image" refined to
+"one adb session").
+
+**The route decision**: userspace push (the .so replicates the
+vendor loader byte-for-byte through `es9038_test`; 864 single-byte
+writes per apply, one helper script, mutes included) — zero kernel
+changes, identical on both shipped kernels, probe = adb only, and
+the kernel tables stay untouched so the picker's NOS entry keeps
+its device-proven route. The kernel-resident alternative (values
+13–15 + 512 B/table in the §27.3 space) is recorded in the spec as
+the future fallback. Resume volatility is the one open behavior —
+probe step 7, and it answers the standing NOS-suspend/resume
+question (§31) for free.
+
 ## 27. Kernel space survey, dead-space proofs, and the hosting traps
+
 
 Trigger: the settings layer's "proper ALSA" route (~850 B) exceeds the
 380 B of proven-safe gap left on C1, and the FIR-personality feature
@@ -5482,6 +5574,90 @@ sites — `(*(tr_vmethod_t *)((char *)obj + off))(...)`. The fixed
   any framework behavior beyond the decoded contract — those remain
   for the flash.
 
+### 29.7 Device round 4 (2026-12-17): the PREV-wrap sometimes loses the custom rows — the rebuilt-adapter identity skip, caught by the harness
+
+**The owner's report (VER-44/45 pair, on device):** the Playback
+Settings screen shows only the first 7 rows (the display constraint);
+pressing PREV on the first row *sometimes* wrapped to a "last row"
+that was **Channel Balance** — the stock last row, not our row 13 —
+and from then on the custom rows were unreachable: even backing out
+and re-entering the menu showed nothing past Channel Balance.
+
+**The decode round (REA/Ghidra + rizin over the V1.3 player, all
+addresses device-decoded).** The count consumers split in two classes
+around the LV's `+0x7c/+0x80` pair ("use the live adapter" vs "use
+the cached fixed count", born `−1`/`0` by the constructor 0x47cd20 —
+`+0x88`/`+0x84` are *setter method slots*, 0x47ca60/0x47ca80, which
+refuse negative values: once a fixed count is installed it cannot be
+turned off through the slot; no LV-context caller exists in this
+flow, so the cached path is real but dormant):
+
+- **Class A** — the refresh (0x47cfe0), the select (0x47d560), and
+  the PREV/NEXT movers (0x47e320/0x47d7c0) — read
+  `if (lv->0x7c < 0) adapter->m0x30() else lv->0x80`. The refresh's
+  read is the ONE site the mod patches (0x47d380 → `tr_count`); the
+  select and the movers call the adapter's `+0x30` slot as-is.
+- **Class B** — `set_data_list` (0x47d960, the `lv+0x94` method) and
+  the knob `set_next/prev_select_index` (0x47e1a0/0x47e260) — call
+  the slot raw, always.
+
+The movers wrap with `target = (count + sel − step) % count` against
+a 3-entry row-exclusion table at `lv->0xec/0xf0/0xf4`; the select's
+scroll math clamps the window (`first = count − visible` on the
+bottom-anchor path). The screen is built by `on_create`
+(FUN_004a7020): a fresh LV **and a fresh adapter every entry**
+(`lg_list_create(9, 0x208)` filled from `play_set.ini`), and backing
+out exits the activity — so every re-entry re-runs the same
+allocation sequence and the fresh adapter lands at the **same heap
+address** as the previous one.
+
+**Root cause.** `tr_count`'s re-poke block was guarded by
+`adapter != tr_poked_adapter` — an *object identity* check. On a
+rebuilt screen whose fresh adapter lands at the recycled address,
+the guard is false, the re-poke is **skipped**, and the fresh
+adapter keeps its stock slots: the refresh (through the patched
+site) still reports 14 and renders a full list, but the movers and
+the select read the stock count **9**. PREV on row 0 then wraps to
+row 8 and the scroll math sets `first = 9 − 7 = 2` — the window
+renders rows 2..8, **exactly the reported "last row is Channel
+Balance" geometry** — and the state is sticky because every
+subsequent rebuild repeats the same-address skip. The whole skipped
+block also loses the ENTER routing on the rebuilt LV (the `+0x8c`
+pass-through and the interceptor wrap). "Sometimes" = the heap
+address lottery: a rebuild whose adapter lands elsewhere re-pokes
+cleanly and heals.
+
+**Fix (`.so` VER 46 / S92 47): verify the SLOTS, not the pointer.**
+The guard is now `cnt != tr_wrap_cnt` — the re-poke runs whenever the
+adapter's `+0x30` slot is not ours, covering fresh adapters,
+same-address rebuilds, and any slot reset. The LV-side installs are
+idempotent (the `+0xa0` getsel wrap only when the slot is not
+already `wrap_getsel`, so it can never chain onto itself; the
+interceptor hunt accepts an already-wrapped slot; the `+0x8c`
+install is unchanged — a re-poke can never run while a picker holds
+the slots, since the picker's count read is 8, never 9).
+
+**Caught by the harness first** (`tests/scale_harness.c`, the §29.7
+scenario, now part of `nix flake check`): a fake play-settings list
+replicating the decoded contract — the two count classes (the
+refresh through the patched-site contract, the movers through the
+raw slot), `set_data_list`, the wrap/scroll math, the 7-row screen,
+and `on_create`'s rebuild at recycled addresses over a fake device
+heap. The scenario runs: fresh build (identified, 14 rows, window
+0..6) → 9×NEXT reaches row 9 → NEXT wraps 13→0 → destroy + rebuild
+at the same addresses → **PREV on row 0**: wrap must reach 13 with
+window 7..13 and the `+0x8c` tail reinstalled → a second rebuild
+(stickiness) must behave identically. Before the fix the scenario
+reproduced the device state exactly (wrap to 8, window 2..8, tail
+dead, sticky); after the fix all checks pass. The pre-fix RED run
+is preserved in §30.2's ledger.
+
+Device expectation after the fix: the wrap from row 0 lands on the
+THD row (13) with the window at rows 7..13, on every entry, and the
+ENTER routing survives re-entry. The fix rides the next firmware
+pair (v3); the VER-45 v2 pair in flight is unaffected by this
+report's findings (its scale dialogs remain the validation target).
+
 ## 30. Verification ledger
 
 ### 30.1 Carried from revision 3 (the 2026-12-13 merge)
@@ -5558,6 +5734,22 @@ with a negative control (§29.6), and the v2 firmware pair rebuilt
 with the full audit chain (fakeroot `-k` extraction round-trip,
 ISO member diff, kernels byte-identical to the shipped pair).
 
+A design round followed (2026-12-17, §26.4): the FIR personality
+feature — the vendor's coefficient-upload loaders and the cave's
+mute discipline decoded verbatim from the 205p1 kernel, the
+response model validated against both device-proven tables, eight
+kernels designed and quantized (`mod/gen_fir_personalities.py`),
+the userspace-push route chosen, and the spec written
+(`specs/fir_personality_spec.md`). Design only — nothing built;
+it launches after the v2 pair's validation plus the adb-only probe.
+
+A second device-round root-cause landed the same day (§29.7): the
+owner-reported PREV-wrap losing the custom rows was decoded to the
+two-class count contract and the rebuilt-adapter identity skip,
+caught by a new harness scenario (RED → GREEN, preserved in the
+check), and fixed by slot-verification re-poking (`.so` VER 46 /
+S92 47, riding the next firmware pair).
+
 **In-place rewrites per the new correction convention** (the old ⚠
 pointer chains are gone; these paragraphs now state the corrected
 fact directly):
@@ -5632,7 +5824,12 @@ Open:
       to show-only-current is a one-liner if the device look
       disagrees); then the v2 **`update_11_205.upt`** (md5
       `edf036ad…`) for the 1.1-clock listening comparison (adb reg
-      checks per §29.3 unchanged).
+      checks per §29.3 unchanged). The §29.7 wrap fix (`.so` VER 46
+      / S92 47) is NOT in the v2 pair — it rides the v3 build; note
+      any PREV-wrap misbehavior seen on v2 against §29.7's symptoms,
+      and re-test the wrap (row 0 → THD row, window 7..13, every
+      re-entry) plus ENTER-on-custom-rows after re-entry once v3
+      flashes.
 - [ ] **Suspend/resume + rate-change coherence** with settings
       applied (44.1 ↔ 48 ↔ DSD) — expected to pass (the resume burst
       re-writes the cache); the zero-build NOS-suspend/resume
@@ -5664,9 +5861,12 @@ Open:
       M-256/M-IF discriminator and the definitive C1 before/after
       record); the crystal pair confirmation.
 - [ ] **Future features, in rough order**: custom-FIR personalities
-      (§26.2 shrinks the probe plan to one confirmation image; the
-      vendor's designed stage-1 pulse is recoverable as a reference
-      personality); THD C2/C3 advanced rows (persistence caveat
+      — **designed** (§26.4): eight kernels in
+      `mod/gen_fir_personalities.py`, the userspace-push route
+      chosen, spec `specs/fir_personality_spec.md`; blocked only on
+      the v2 pair's validation + one adb-only probe round on it
+      (which also answers the NOS-suspend/resume question); THD
+      C2/C3 advanced rows (persistence caveat
       §16.9); an optional readback get for the Digital Filter (the
       reg-7 cache, same 3-instruction pattern as the DPLL get);
       cleanup of the dead cycler patches / an optional "step mode"

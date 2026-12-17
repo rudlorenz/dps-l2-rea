@@ -60,14 +60,16 @@ patched word against stock before writing.
 
 ## Tests
 
-`nix flake check` runs the settings-dialog regression harness:
+`nix flake check` runs the settings-block regression harness:
 [`tests/scale_harness.c`](tests/scale_harness.c) compiles the real
-`libdpsmod_trace.c` into a static MIPS binary and drives the scale
-dialogs against a fake litegui framework mapped at the real
-`hiby_player` addresses, under `qemu-mipsel` (report §29.6 — it
-caught the class of the 2026-12-16 crash-on-open bug and gates
-every future change to the dialog block). `nix run
-.#scale-harness` prints the full framework-call log.
+`libdpsmod_trace.c` into a static MIPS binary and drives two fake
+frameworks mapped at the real `hiby_player` addresses under
+`qemu-mipsel`: the scale dialogs (report §29.6 — it caught the class
+of the 2026-12-16 crash-on-open bug) and the play-settings list
+identity contract (report §29.7 — it reproduced the 2026-12-17
+PREV-wrap losing the custom rows, as a rebuild-at-recycled-addresses
+scenario). Both gate every future change to the settings block.
+`nix run .#scale-harness` prints the full framework-call log.
 
 ## The custom settings
 

@@ -504,6 +504,11 @@ scale-dialog fix ships as **`.so` VER 45 / S92 VER 46** (the
 crashed VER-44/S92-45 pair is superseded; every functional .so
 change bumps both, .so VER + 1 = S92 VER).
 
+State after the 2026-12-17 wrap round (report §29.7): the
+rebuilt-adapter identity fix ships as **`.so` VER 46 / S92 VER 47**
+(the source + the overlay's S92 already carry these; the v3
+firmware pair will ship them).
+
 ### 2.7 Settings v1.1: the DSD-Gain-style scale dialogs (rows 9/10)
 
 The IIR and DPLL rows move from cycle/sub-list to the stock

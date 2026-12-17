@@ -11,7 +11,7 @@
 # touch /data/mod/nosysctl
 # NOTE: rcS stops running init scripts at the first one that exits non-zero, and the
 # last one (S99__99__end) clears the reset watchdog - this script must always exit 0.
-VER=42
+VER=47
 case "$1" in
   start)
 	M=/data/mod

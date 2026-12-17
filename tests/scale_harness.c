@@ -1,5 +1,7 @@
 /* scale_harness — QEMU-mipsel dynamic validation of the settings-v1.1
- * scale-dialog code (the crash-on-open fix; report §29.6).
+ * scale-dialog code (the crash-on-open fix; report §29.6) and of the
+ * play-settings list identity contract (the wrap-loses-rows fix,
+ * report §29.7).
  *
  * Compiles the REAL mod source (libdpsmod_trace.c, DPSMOD_FINAL) into the
  * binary and runs scale_open / scale_key / scale_close against a FAKE
@@ -45,6 +47,8 @@ static int fails;
     if (!(cond)) { fails++; printf("FAIL: " __VA_ARGS__); printf("  (%s:%d)\n", __FILE__, __LINE__); } \
 } while (0)
 #define LOG(...) do { printf("  > " __VA_ARGS__); printf("\n"); fflush(stdout); } while (0)
+
+static void list_scenario(void);      /* the play-settings list (§29.7) */
 
 /* shim: the vfork-based spawn is device-proven but cannot run under
  * qemu-user (clone(CLONE_VM|CLONE_VFORK)); log the command instead.
@@ -306,6 +310,218 @@ int main(void)
     CHECK(scale_open(9) == 1, "first open goes through");
     CHECK(scale_open(10) == 1, "second open while active must be swallowed, not fail");
 
+    list_scenario();
+
     printf(fails ? "== %d CHECK(S) FAILED ==\n" : "== ALL CHECKS PASSED ==\n", fails);
     return fails ? 1 : 0;
+}
+
+/* ---------------- fake play-settings list framework (report §29.7) ----------------
+ *
+ * The decoded stock contract this scenario replicates:
+ *  - the play-settings screen is built by on_create (FUN_004a7020): a fresh
+ *    LV + a fresh adapter (lg_list_create(9, 0x208), entries from
+ *    play_set.ini).  Backing out EXITS the activity, so every re-entry
+ *    re-runs on_create; the fresh adapter lands at the same heap address
+ *    (the same allocation sequence over a freshly churned heap).
+ *  - set_data_list (lv+0x94, 0x47d960): lv->0x68 = adapter, a RAW-slot
+ *    count read, then refresh(lv, 0) with sel = 0.
+ *  - the count consumers split in two classes (§29.7):
+ *      A: refresh (0x47cfe0) / select (0x47d560) / movers (0x47e320,
+ *         0x47d7c0) read  if (lv->0x7c < 0) adapter->m0x30() else lv->0x80.
+ *         The REFRESH's read is the ONE site the mod patches
+ *         (0x47d380 -> tr_count); the others call the slot as-is.
+ *      B: set_data_list and the knob set_next/prev_select_index call the
+ *         adapter slot raw, always.
+ *  - the movers: target = (count + sel - step) % count for PREV, the
+ *    3-entry exclusion table at lv->0xec/0xf0/0xf4 consulted per step,
+ *    then select(lv, target, 1, dir).
+ *  - the select's scroll math: with count 9 and PREV@0 wrapping to 8,
+ *    first = 9 - 7 = 2 -> the window renders rows 2..8: the reported
+ *    "last row is Channel Balance" geometry.
+ *  - the refresh renders rows [first..count) until 7 fill the screen,
+ *    calling the row-create hook per row (tr_create refills tr_row_vg).
+ */
+static char devheap[0x8000];
+static size_t devheap_top;
+static void *dev_alloc(size_t sz)
+{
+    size_t rounded = (sz + 15) & ~15UL;
+    void *p = devheap + devheap_top;
+    devheap_top += rounded;
+    memset(p, 0, rounded);
+    return p;
+}
+
+static const char16_t up_entry[]      = u"Up...";
+static const char16_t balance_entry[] = u"Channel Balance";
+static const char16_t filler_entry[]  = u"stock row";
+static int stock_cnt(void *self, int arg) { (void)self; (void)arg; return 9; }
+static int stock_lbl(void *self, int row)
+{
+    (void)self;
+    if (row == 0) return (int)(intptr_t)up_entry;
+    if (row == 8) return (int)(intptr_t)balance_entry;
+    return (int)(intptr_t)filler_entry;
+}
+static int stock_getsel(void *self, int arg)
+{ (void)arg; return *(int *)((char *)self + 0x74); }
+
+static int fw_first, fw_last, fw_total;      /* the rendered window */
+static void fw_refresh(void *lv, int first) /* 0x47cfe0 */
+{
+    int count = *(int *)((char *)lv + 0x7c) < 0
+        ? tr_count(lv)                        /* the patched site's contract */
+        : *(int *)((char *)lv + 0x80);
+    fw_total = count;
+    if (count <= 0 || first >= count) return;
+    *(int *)((char *)lv + 0xc4) = first;
+    *(int *)((char *)lv + 0xc8) = 0;
+    fw_first = first;
+    fw_last = first;
+    for (int row = first; row < count; row++) {
+        fw_last = row;
+        (*(int *)((char *)lv + 0xc8))++;
+        tr_create(row, lv);                   /* the row-create hook */
+        if (*(int *)((char *)lv + 0xc8) >= 7) break;   /* the 7-row screen */
+    }
+}
+
+static void fw_select(void *lv, int row, int a3, int a4)   /* 0x47d560 */
+{
+    (void)a3;
+    if (!lv || *(int *)((char *)lv + 0x74) == row) return;
+    void *adapter = *(void **)((char *)lv + 0x68);
+    int count = *(int *)((char *)lv + 0x7c) < 0
+        ? (int)(intptr_t)((*(tr_vmethod_t *)((char *)adapter + 0x30))(adapter, 0))
+        : *(int *)((char *)lv + 0x80);
+    int first = *(int *)((char *)lv + 0xcc);
+    int visible = *(int *)((char *)lv + 0xc8);
+    int step = *(int *)((char *)lv + 0xe4);
+    int nf = first;
+    if (row < first || first + visible < row) {
+        if (count < visible) nf = 0;
+        else {
+            nf = count - visible;             /* the anchor path keeps this */
+            if (count >= row + visible) {     /* not clamped to the bottom */
+                if (a4 == 1 && step > 1) { nf = row - visible + 1; if (nf < 0) nf = 0; }
+                else nf = row;
+            }
+        }
+    }
+    *(int *)((char *)lv + 0x70) = *(int *)((char *)lv + 0x74);
+    *(int *)((char *)lv + 0x74) = row;
+    *(int *)((char *)lv + 0xcc) = nf;
+    fw_refresh(lv, nf);
+}
+
+static void fw_prev_key(void *lv)            /* 0x47e320 */
+{
+    if (!lv) return;
+    void *adapter = *(void **)((char *)lv + 0x68);
+    if (!adapter) return;
+    int count = *(int *)((char *)lv + 0x7c) < 0
+        ? (int)(intptr_t)((*(tr_vmethod_t *)((char *)adapter + 0x30))(adapter, 0))
+        : *(int *)((char *)lv + 0x80);
+    int sel = *(int *)((char *)lv + 0x74);
+    if (count <= 0 || sel == -1) return;
+    int step = *(int *)((char *)lv + 0xe4);
+    int target = ((count + sel - step) % count);
+    for (int i = 0; i < 3; i++) {            /* the exclusion table */
+        int skip = *(int *)((char *)lv + 0xec + 4 * i);
+        if (skip != -1 && skip == target) target = ((target + count - step) % count);
+    }
+    fw_select(lv, target, 1, 0);
+}
+
+static void fw_next_key(void *lv)            /* 0x47d7c0 */
+{
+    if (!lv) return;
+    void *adapter = *(void **)((char *)lv + 0x68);
+    if (!adapter) return;
+    int count = *(int *)((char *)lv + 0x7c) < 0
+        ? (int)(intptr_t)((*(tr_vmethod_t *)((char *)adapter + 0x30))(adapter, 0))
+        : *(int *)((char *)lv + 0x80);
+    int sel = *(int *)((char *)lv + 0x74);
+    if (count <= 0 || sel == -1) return;
+    int step = *(int *)((char *)lv + 0xe4);
+    int target = (sel + step) % count;
+    for (int i = 0; i < 3; i++) {
+        int skip = *(int *)((char *)lv + 0xec + 4 * i);
+        if (skip != -1 && skip == target) target = (target + step) % count;
+    }
+    fw_select(lv, target, 1, 1);
+}
+
+static void fw_set_data_list(void *lv, void *adapter)   /* 0x47d960 (lv+0x94) */
+{
+    if (!lv || !adapter) return;
+    *(void **)((char *)lv + 0x68) = adapter;
+    int count = (int)(intptr_t)((*(tr_vmethod_t *)((char *)adapter + 0x30))(adapter, 0));
+    if (count > 0) {
+        *(int *)((char *)lv + 0x74) = 0;
+        fw_refresh(lv, 0);
+    }
+}
+
+static void *fw_build_screen(void)           /* on_create (FUN_004a7020) */
+{
+    char *lv = dev_alloc(0x108);             /* the class size */
+    char *adapter = dev_alloc(0x40);          /* lg_list_create(9, 0x208) */
+    *(tr_vmethod_t *)(adapter + 0x2c) = (tr_vmethod_t)(void *)stock_lbl;
+    *(tr_vmethod_t *)(adapter + 0x30) = (tr_vmethod_t)(void *)stock_cnt;
+    *(int *)(lv + 0x74) = -1;                /* the constructor's s1 = -1 */
+    *(int *)(lv + 0x7c) = -1;
+    *(int *)(lv + 0x80) = 0;
+    *(int *)(lv + 0xc4) = -1;
+    *(int *)(lv + 0xc8) = 0;
+    *(int *)(lv + 0xe4) = 1;
+    *(int *)(lv + 0xec) = -1; *(int *)(lv + 0xf0) = -1; *(int *)(lv + 0xf4) = -1;
+    *(tr_vmethod_t *)(lv + 0xa0) = (tr_vmethod_t)(void *)stock_getsel;
+    fw_set_data_list(lv, adapter);
+    return lv;
+}
+
+static void list_scenario(void)
+{
+    printf("== the play-settings list: first build (fresh screen) ==\n");
+    char *lv1 = fw_build_screen();
+    char *adapter1 = *(char **)(lv1 + 0x68);
+    CHECK(tr_poked_adapter == (void *)adapter1, "the adapter was identified");
+    CHECK(*(tr_vmethod_t *)(adapter1 + 0x30) == (tr_vmethod_t)tr_wrap_cnt,
+          "adapter +0x30 poked to tr_wrap_cnt");
+    CHECK(fw_total == 14 && fw_first == 0 && fw_last == 6, "14 rows, window 0..6");
+    CHECK(tr_row_vg[6] != 0 && tr_row_vg[13] == 0, "only the visible rows were created");
+
+    printf("== navigation reaches the custom rows ==\n");
+    for (int i = 0; i < 9; i++) fw_next_key(lv1);
+    CHECK(*(int *)(lv1 + 0x74) == 9, "9x NEXT reaches row 9 (the first custom row)");
+    CHECK(*(int *)(lv1 + 0xcc) == 7, "window scrolled (rows 7..13, the bottom-anchor path)");
+    CHECK(tr_row_vg[9] != 0, "row 9's view was created");
+    fw_next_key(lv1); fw_next_key(lv1); fw_next_key(lv1); fw_next_key(lv1);
+    CHECK(*(int *)(lv1 + 0x74) == 13, "row 13 reachable");
+    fw_next_key(lv1);
+    CHECK(*(int *)(lv1 + 0x74) == 0, "NEXT wraps 13 -> 0");
+
+    printf("== activity destroy + rebuild: on_create re-runs at the same addresses ==\n");
+    devheap_top = 0;                       /* the activity exit frees the screen */
+    char *lv2 = fw_build_screen();
+    CHECK(*(char **)(lv2 + 0x68) == adapter1,
+          "the rebuilt adapter lands at the same heap address (the reported trigger)");
+    CHECK(*(int *)(lv2 + 0x74) == 0, "fresh build selects row 0");
+
+    printf("== PREV on row 0 (the reported trigger) ==\n");
+    fw_prev_key(lv2);
+    CHECK(*(int *)(lv2 + 0x74) == 13, "the wrap must reach row 13, not row 8");
+    CHECK(*(int *)(lv2 + 0xcc) == 7, "the window must scroll to rows 7..13");
+    CHECK(fw_last == 13, "row 13 rendered (window 7..13)");
+    CHECK(*(tr_vmethod_t *)(lv2 + 0x8c) == (tr_vmethod_t)lv_passthru,
+          "the ENTER pass-through reinstalled on the rebuilt LV");
+
+    printf("== the NEXT rebuild still reaches the custom rows (stickiness) ==\n");
+    devheap_top = 0;
+    char *lv3 = fw_build_screen();
+    fw_prev_key(lv3);
+    CHECK(*(int *)(lv3 + 0x74) == 13, "the next rebuild wraps to 13 too");
+    CHECK(*(int *)(lv3 + 0xcc) == 7 && fw_last == 13, "window 7..13 after rebuild 3");
 }

@@ -95,8 +95,11 @@
 #include <sys/syscall.h>
 #include <time.h>
 
-#define VER 45   /* settings v1.1 fixed: the scale block's vtable calls dereferenced
-                  * the slot ADDRESS as code (v1.1 crash-on-open on device); S92 -> 46 */
+#define VER 46   /* §29.7 fix: tr_count re-pokes by SLOT VERIFICATION, not object
+                  * identity - a rebuilt play-settings screen's fresh adapter can
+                  * land at the same heap address and the identity check skipped
+                  * the re-poke (PREV-wrap fell back to the stock 9 rows, sticky);
+                  * S92 -> 47 */
 #define GP 0x772060u
 
 static FILE *dlog;
@@ -1667,7 +1670,24 @@ static void *tr_lbl(void *lv, int unused)
  * POKES the adapter object once: +0x30 -> tr_wrap_cnt (orig+1), +0x2c ->
  * tr_wrap_lbl (row 9 = the IIR title).  One poke covers every consumer:
  * the create loop builds 10 rows, the scroll/selection math sees 10, and
- * the dispatcher's own m0x2c(9) label fetch is safe. */
+ * the dispatcher's own m0x2c(9) label fetch is safe.
+ *
+ * v13 (2026-12-17, report §29.7): the re-poke guard now verifies the
+ * SLOTS, not the object pointer.  on_create (FUN_004a7020) rebuilds the
+ * play-settings adapter on EVERY entry to the screen (lg_list_create(9,
+ * 0x208) filled from play_set.ini) and backing out EXITS the activity -
+ * the fresh adapter routinely lands at the same heap address as the
+ * previous one, and the old identity check (adapter != tr_poked_adapter)
+ * then SKIPPED the re-poke: the fresh object kept its STOCK slots, so
+ * the movers/select (which call the +0x30 slot raw: 0x47e320 / 0x47d7c0
+ * / 0x47d560) wrapped and scrolled at 9 rows while the refresh (through
+ * THIS hook) still reported 14.  PREV on row 0 wrapped to row 8 with the
+ * window at rows 2..8 - "the last row is Channel Balance" - and the
+ * custom rows became unreachable, sticky across re-entry because every
+ * rebuild repeated the same-address skip.  The slot check re-pokes
+ * whenever the slots are not ours (fresh adapter, same-address rebuild,
+ * or any slot reset), and the LV-side installs are idempotent (the
+ * getsel wrap can never chain onto itself). */
 static int tr_count(void *lv)
 {
     void *adapter = *(void **)((char *)lv + 0x68);
@@ -1677,21 +1697,27 @@ static int tr_count(void *lv)
     if (n == 9) {
         const uint16_t *s = (const uint16_t *)(void *)lbl(adapter, 0);
         if (s && s[0] == u'U' && s[1] == u'p') {
-            if (adapter != tr_poked_adapter) {
+            if (cnt != (tr_vmethod_t)tr_wrap_cnt) {
                 tr_poked_adapter = adapter;
                 tr_orig_cnt = cnt;
                 tr_orig_lbl = lbl;
                 *(tr_vmethod_t *)((char *)adapter + 0x30) = (tr_vmethod_t)tr_wrap_cnt;
                 *(tr_vmethod_t *)((char *)adapter + 0x2c) = (tr_vmethod_t)tr_wrap_lbl;
-                L("v11: adapter slots poked (count -> +1, row 9 label ours)");
+                L("v13: adapter slots poked (count -> 14, rows 9..13 ours)");
                 tr_lv = lv;
-                /* v11.5: wrap the listview's get-selection slot (+0xa0,
-                 * 0x47ca00) to log selection changes - the navigation story. */
-                tr_orig_getsel = *(tr_vmethod_t *)((char *)lv + 0xa0);
-                *(tr_vmethod_t *)((char *)lv + 0xa0) = (tr_vmethod_t)wrap_getsel;
-                /* v11.15: install the pass-through into the LV's NULL +0x8c
-                 * decline slot - every key the LV declines (ENTER!) now
-                 * reaches us with the selection one field away. */
+                /* v11.5 (idempotent in v13): wrap the listview's
+                 * get-selection slot (+0xa0, 0x47ca00) to log selection
+                 * changes - only when it is not already ours. */
+                if (*(tr_vmethod_t *)((char *)lv + 0xa0) != (tr_vmethod_t)wrap_getsel) {
+                    tr_orig_getsel = *(tr_vmethod_t *)((char *)lv + 0xa0);
+                    *(tr_vmethod_t *)((char *)lv + 0xa0) = (tr_vmethod_t)wrap_getsel;
+                }
+                /* v11.15 (idempotent in v13): install the pass-through into
+                 * the LV's +0x8c decline slot - every key the LV declines
+                 * (ENTER!) now reaches us with the selection one field away.
+                 * The picker swaps this slot while it is open (picker_tail),
+                 * but a re-poke can never run then: the picker slots make
+                 * the count read 8, not 9. */
                 *(tr_vmethod_t *)((char *)lv + 0x8c) = (tr_vmethod_t)lv_passthru;
                 L("v11.15: LV +0x8c pass-through installed");
                 /* v11.3: hunt the key-listener slot holding the stock
@@ -1702,7 +1728,9 @@ static int tr_count(void *lv)
                  * touchscreen: ENTER is the only activation, so wherever
                  * the widget machinery installed 0x4a6600, wrap_enter
                  * handles sel==9 directly and passes everything else to
-                 * the stock handler under its own self->0x120 contract. */
+                 * the stock handler under its own self->0x120 contract.
+                 * v13: a slot already holding wrap_enter counts as wrapped
+                 * (the rebuilt-screen re-poke must not log a false miss). */
                 void *pa = *(void **)((char *)lv + 0x44);
                 void *cand[6][2] = {
                     { lv, (void *)0x8c }, { lv, (void *)0x90 }, { lv, (void *)0x5c },
@@ -1725,6 +1753,8 @@ static int tr_count(void *lv)
                         wrapped = 1;
                         L("v11.3: interceptor wrapped (obj=%p off=%#x)",
                           cand[i][0], (int)(intptr_t)cand[i][1]);
+                    } else if (*slot == (void *)(intptr_t)(tr_vmethod_t)wrap_enter) {
+                        wrapped = 1;   /* already ours from an earlier poke */
                     }
                 }
                 if (!wrapped) L("v11.3: interceptor slot not found - see the hunt line");
