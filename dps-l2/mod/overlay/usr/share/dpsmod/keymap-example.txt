@@ -1,9 +1,9 @@
 # DPS-L2 button remapping
 #
-# To use: copy this file to  keymap.txt  in the same folder (SD card: dpsmod/),
+# To use: copy this file to  keymap.txt  in the same folder (SD card: .dpsmod/),
 # keep the lines you want and remove the "#" in front of them.
 # Changes apply within ~2 s of the next button press - no reboot needed.
-# To go back to the stock layout: delete dpsmod/keymap.txt.
+# To go back to the stock layout: delete .dpsmod/keymap.txt.
 #
 # Format:   button = action
 #

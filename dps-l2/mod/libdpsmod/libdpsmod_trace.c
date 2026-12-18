@@ -95,12 +95,24 @@
 #include <sys/syscall.h>
 #include <time.h>
 
-#define VER 46   /* §29.7 fix: tr_count re-pokes by SLOT VERIFICATION, not object
-                  * identity - a rebuilt play-settings screen's fresh adapter can
-                  * land at the same heap address and the identity check skipped
-                  * the re-poke (PREV-wrap fell back to the stock 9 rows, sticky);
-                  * S92 -> 47 */
+#define VER 47   /* build 206 (report §29.8): the FIR personality row 14 (picker
+                  * instance #3, userspace push through es9038_test with the
+                  * vendor's verbatim upload protocol + the IIR-cave volume
+                  * restore), the Scrobbler row 15 toggle (scrobbled 1.4,
+                  * default Off), and the /data/mod -> /data/.dpsmod rename.
+                  * S92 -> 48 */
 #define GP 0x772060u
+
+/* build 206: the state directory moved /data/mod -> /data/.dpsmod (hidden from
+ * mass-storage browsing of any /data export, one naming story with the SD
+ * mirror <SD>/.dpsmod).  S92's version-mismatch block migrates the surviving
+ * user files (keymap, iir/dpll/jit/dith/thd, fps, scrobble, the scrobbler
+ * history) on the first 206 boot.  The macro exists so the QEMU harness can
+ * point the mod at a scratch directory (tests/scale_harness.c). */
+#ifndef MODDIR
+#define MODDIR  "/data/.dpsmod"
+#endif
+#define SDMODDIR "/mnt/sd_0/.dpsmod"
 
 static FILE *dlog;
 static pthread_mutex_t lmx = PTHREAD_MUTEX_INITIALIZER;
@@ -282,7 +294,7 @@ static int flag_state(const char *path, int dflt)
 static int dpll_state(void)
 {
     int v = 1;
-    FILE *f = fopen("/data/mod/dpll", "r");
+    FILE *f = fopen(MODDIR "/dpll", "r");
     if (f) { if (fscanf(f, "%d", &v) != 1) v = 1; fclose(f); }
     if (v < 0 || v > 15) v = 1;
     return v;
@@ -292,9 +304,9 @@ static int dpll_state(void)
  * MERGE13 cave folds [7:5] verbatim into the reg cache and preserves [4:0].
  * reg-13 polarity (datasheet, report §V26): bit7 set = dither OFF,
  * bit6 set = THD compensation OFF, bit5 set = jitter eliminator ON. */
-#define MOD13_JIT  "/data/mod/jit"
-#define MOD13_DITH "/data/mod/dith"
-#define MOD13_THD  "/data/mod/thd"
+#define MOD13_JIT  MODDIR "/jit"
+#define MOD13_DITH MODDIR "/dith"
+#define MOD13_THD  MODDIR "/thd"
 static void reg13_apply(void)
 {
     int jit  = flag_state(MOD13_JIT, 1);
@@ -309,6 +321,8 @@ static int  dpll_cur(void);                    /* defined with the picker instan
 static void dpll_picker_case_worker(void);    /* idem */
 static int  iir_state(void);
 static void iir_apply(int v);
+static int  firchar_state(void);               /* build 206: defined with the FIR block */
+static void fir_apply(int v);
 static void *reapply(void *arg)
 {
     (void)arg;
@@ -341,7 +355,7 @@ static void *reapply(void *arg)
     /* settings v1 §2.5: DPLL + reg-13 boot reapply (only when the user has
      * picked - absent files mean the image defaults are already live) */
     {
-        FILE *df = fopen("/data/mod/dpll", "r");
+        FILE *df = fopen(MODDIR "/dpll", "r");
         if (df) {
             int dv = 1;
             if (fscanf(df, "%d", &dv) != 1) dv = 1;
@@ -362,6 +376,19 @@ static void *reapply(void *arg)
             L("reapply: reg13 pattern applied via es9038_test");
         }
     }
+    /* build 206: the FIR personality boot reapply (fir_personality_spec §5) -
+     * only when the user has picked one (absent file = Standard = the chip's
+     * power-on state, nothing to do).  Runs the same script path as a pick,
+     * mutes included - harmless at boot (no audio yet).  Suspend/resume
+     * volatility is unprobed: after a resume the chip falls back to the
+     * built-in shape until the next cold boot or re-pick. */
+    {
+        int fv = firchar_state();
+        if (fv > 0) {
+            L("reapply: firchar %d - uploading (cold boot)", fv);
+            fir_apply(fv);
+        }
+    }
 #if !DPSMOD_FINAL
     /* dps-l2-rea v13 proof (HBC2500-forced kernel): harvest the first-stream
      * companion-chip choreography from dmesg.  The program_ram attempts fire
@@ -375,7 +402,7 @@ static void *reapply(void *arg)
         sleep(50);
         L("v13 proof: HBC dmesg harvest round %d:", round);
         sh("dmesg | grep -aiE 'hbc|id code|user code|samplerate' >> /data/mod/dpsmod.log");
-        sh("cp /data/mod/*.log /mnt/sd_0/dpsmod/ 2>/dev/null; sync");
+        sh("cp " MODDIR "/*.log " SDMODDIR "/ 2>/dev/null; sync");
         L("v13 proof: HBC dmesg harvest round %d end", round);
     }
 #endif
@@ -564,7 +591,7 @@ __asm__(
 static int iir_state(void)
 {
     int v = 0;
-    FILE *f = fopen("/data/mod/iir", "r");
+    FILE *f = fopen(MODDIR "/iir", "r");
     if (f) { if (fscanf(f, "%d", &v) != 1) v = 0; fclose(f); if ((unsigned)v > 3) v = 0; }
     return v;   /* settings v1 §2.1: 0..3; old 0/1 state files stay valid */
 }
@@ -594,7 +621,7 @@ static void iir_case_worker(void)
     if (now - last_toggle < 300) return;
     last_toggle = now;
     int v = (iir_state() + 1) & 3;              /* settings v1 §2.1: cycle 0->1->2->3->0 */
-    FILE *f = fopen("/data/mod/iir", "w");
+    FILE *f = fopen(MODDIR "/iir", "w");
     if (f) { fprintf(f, "%d\n", v); fclose(f); }
     char cmd[128];
     snprintf(cmd, sizeof cmd, "amixer -q cset " MIXER " %d", 9 + v);
@@ -658,6 +685,70 @@ static const char16_t *const jit_lbl[2]  = { u"Jitter Eliminator: Off", u"Jitter
 static const char16_t *const dith_lbl[2] = { u"Dither: Off",              u"Dither: On" };
 static const char16_t *const thd_lbl[2]  = { u"THD Compensation: Off",    u"THD Compensation: On" };
 
+/* ---------------- build 206: row 14 Filter Character (report §26.3/§29.8) ----
+ * The ES9038PRO's programmable oversampling FIR (the same machinery the
+ * shipped NOS entry rides) with OUR designed kernels, pushed from userspace:
+ * the vendor loader sequence (Audio_Filter_stage1/stage2, Audio_FIR_Init,
+ * decoded verbatim from the 205p1 kernel) replicated byte-for-byte through the
+ * es9038_test raw-write channel - no kernel patches, no cave code.  The
+ * .so writes the per-pick helper script (state dir, ~30 KB of echo lines)
+ * and runs it with sh(); the mute discipline is the kernel cave's own:
+ * raw regs 16/17 <- 0xFF (both channel volumes), upload + engage, then the
+ * device-proven IIR apply cave (amixer cset Digital Filter 9+iir) restores
+ * regs 16/17 from the driver cache - the raw writes never touch the cache,
+ * so the cave's save/restore is the deterministic volume path (the dmesg
+ * readback alternative stays unprobed and unused).
+ *
+ * Menu (safe six, per the owner's 206 pick; the probe-gated zoh8/apod_long
+ * stay out until a probe round passes - spec §2 of fir_personality_spec.md):
+ *   0 Standard   - reg37 0x00 (raw disengage) + the IIR cave (reg7 from cache)
+ *   1 NOS Pulse  - the shipped unity pulse {0,0,1,1,0,0,0,0} (== picker NOS)
+ *   2 NOS Mild   - leaky-hold r=0.70
+ *   3 NOS Soft   - leaky-hold r=0.85
+ *   4 ZOH        - uniform 7-phase hold (r=1)
+ *   5 Deep Soft  - symmetric {0,.68,.28,.04,.04,.28,.68,0}
+ *   6 HiBy Ref   - the stock V1.3 designed pulse (displaced by hunk 9)
+ * Coefficient tables: gen_fir_personalities.py --c <name> (the design source;
+ * response model validated to <=0.01 dB against both device-proven tables).
+ *
+ * Regs (datasheet v3.6): 32 = FIR RAM address ([7] coeff_stage, [6:0] addr),
+ * 33..36 = the 32-bit Q31 coefficient LSB-first, 37 = [1] prog_we pulse /
+ * [2] stage2_even / [0] prog_en.  The merge-cave hook intercepts ONLY reg 7
+ * and reg 0xD - regs 32..37 pass raw.  The stage-2 image is the vendor's own
+ * (all zero but idx 12/13 = 0x77CA8D00) and is uploaded unchanged with every
+ * personality.  The FIR is PCM-only (DSD bypasses it) - same as shipped NOS.
+ * Suspend/resume: reg 37 is RAM-volatile (probe step 7 never ran) - after a
+ * resume the chip falls back to the built-in shape until the next re-pick;
+ * the boot reapply covers cold boots. */
+#define FIRCHARN 7
+static const char16_t *const firchar_row_lbl[FIRCHARN] = {
+    u"Filter Character: Standard", u"Filter Character: NOS Pulse",
+    u"Filter Character: NOS Mild", u"Filter Character: NOS Soft",
+    u"Filter Character: ZOH",      u"Filter Character: Deep Soft",
+    u"Filter Character: HiBy Ref",
+};
+
+/* /data/.dpsmod/firchar: menu index 0..6, absent = 0 (Standard) */
+static int firchar_state(void)
+{
+    int v = 0;
+    FILE *f = fopen(MODDIR "/firchar", "r");
+    if (f) { if (fscanf(f, "%d", &v) != 1) v = 0; fclose(f); if ((unsigned)v >= FIRCHARN) v = 0; }
+    return v;
+}
+
+static void firchar_write(int v)
+{
+    FILE *f = fopen(MODDIR "/firchar", "w");
+    if (f) { fprintf(f, "%d\n", v); fclose(f); }
+}
+
+/* ---------------- build 206: row 15 Scrobbler (scrobbler_spec.md §2) -------
+ * Two-state cycle row, the reg-13 recipe: 0/1 state file
+ * /data/.dpsmod/scrobble (absent = Off, the image default), applied live by
+ * spawning S93 (idempotent, re-checks the state file) / killall. */
+static const char16_t *const scrobble_lbl[2] = { u"Scrobbler: Off", u"Scrobbler: On" };
+
 /* live, state-carrying titles for tr_wrap_lbl and the workers' updates */
 static const char16_t *row_label(int row)
 {
@@ -667,6 +758,8 @@ static const char16_t *row_label(int row)
     case 11: return jit_lbl[flag_state(MOD13_JIT, 1)];
     case 12: return dith_lbl[flag_state(MOD13_DITH, 0)];
     case 13: return thd_lbl[flag_state(MOD13_THD, 0)];
+    case 14: return firchar_row_lbl[firchar_state()];
+    case 15: return scrobble_lbl[flag_state(MODDIR "/scrobble", 0)];
     default: return NULL;
     }
 }
@@ -712,7 +805,7 @@ static tr_vmethod_t tr_orig_cnt, tr_orig_lbl;
 static int tr_wrap_cnt(void *self)
 {
     int n = tr_orig_cnt(self, 0);
-    if (self == tr_poked_adapter && n == 9) n = 14;   /* settings v1 §2.2: rows 0..13 */
+    if (self == tr_poked_adapter && n == 9) n = 16;   /* build 206: rows 0..15 (14 FIR char + 15 scrobbler) */
     return n;
 }
 
@@ -781,12 +874,12 @@ typedef struct picker_inst {
 static const picker_inst_t *pk;               /* the open instance (NULL: settings) */
 static int picker_restore_row;                /* close selection */
 
-static uint32_t my_click_table[14];       /* the relocated case table (row_init
+static uint32_t my_click_table[16];       /* the relocated case table (row_init
                                              pokes the row-1 dispatch to read it;
                                              entries are target - GP_APP) - defined
                                              here because the picker neutralizes it
                                              while the sub-list owns the screen */
-static uint32_t my_click_saved[14];
+static uint32_t my_click_saved[16];
 static int picker_close_pending;          /* still neutralized after a close: the
                                              closing tap's parallel row-1 dispatch
                                              may be in flight; the passthru restores
@@ -800,7 +893,7 @@ static int picker_enter_swallowed;
 
 static void picker_click_table_off(void)
 {
-    for (int i = 0; i < 14; i++) {
+    for (int i = 0; i < 16; i++) {
         my_click_saved[i] = my_click_table[i];
         my_click_table[i] = TR_EXIT_STUB - GP_APP;   /* the stock inert case (rows
                                                         2/4 use exactly this entry) */
@@ -810,7 +903,7 @@ static void picker_click_table_off(void)
 
 static void picker_click_table_on(void)
 {
-    for (int i = 0; i < 14; i++) my_click_table[i] = my_click_saved[i];
+    for (int i = 0; i < 16; i++) my_click_table[i] = my_click_saved[i];
     L("v12.1: click table restored");
 }
 
@@ -984,6 +1077,17 @@ static void filt_apply(int i)
     int st = sh(cmd);
     L("v12: applied filter %d ('%s'): data33 + mixer %d (status %d, %u ms)",
       i, filt8_name[i], mixer_of[i], st, now_ms() - t0);
+    /* build 206: cross-row coherence (fir_personality_spec §5) - every
+     * Digital Filter pick re-routes oversampling through the kernel's own
+     * path (shapes 0-7 disengage any custom FIR via the stock restore
+     * branch; the NOS entry engages the kernel's own FIR), so the custom
+     * personality is no longer what's playing: the firchar row goes back
+     * to Standard (the picker close rebuild re-pulls its title).  No chip
+     * writes here - the kernel did the work. */
+    if (firchar_state() != 0) {
+        firchar_write(0);
+        L("206: firchar -> Standard (Digital Filter pick re-routed oversampling)");
+    }
     /* v12.12: silicon proof, the IIR row's instrument: the driver's
      * es9038_test single-arg read printks the live reg 7 (§16.6) - the
      * filter_shape bits [7:5] should now read the mixer value (NOS rides
@@ -1028,7 +1132,7 @@ static int dpll_cur(void)
 static void dpll_apply(int i)
 {
     if (i < 0 || i >= 5) return;
-    FILE *f = fopen("/data/mod/dpll", "w");  /* written only when the user picks */
+    FILE *f = fopen(MODDIR "/dpll", "w");  /* written only when the user picks */
     if (f) { fprintf(f, "%d\n", dpll_val[i]); fclose(f); }
     char cmd[128];
     snprintf(cmd, sizeof cmd, "amixer -q cset " MIXER_DPLL " %d", dpll_val[i]);
@@ -1044,6 +1148,245 @@ static void dpll_apply(int i)
 
 static const picker_inst_t filt_inst = { NFILT, filt_entry_lbl, filt_cur, filt_apply, 1 };
 static const picker_inst_t dpll_inst = { 5,     dpll_entry_label, dpll_cur, dpll_apply, 10 };
+
+/* ---------------- build 206: the FIR personality picker instance -----------
+ * Tables emitted by gen_fir_personalities.py --c <name> (the design source);
+ * stage-1 RAM image = 128 Q31 words, stage-2 = the vendor's 16-word image,
+ * uploaded unchanged with every personality (report §26.3). */
+static void picker_open(const picker_inst_t *inst);   /* defined below (the v12 machinery) */
+/* stage-1 RAM image: nos_pulse (gen_fir_personalities.py) */
+static const unsigned int fir_nos_pulse[128] = {
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x7FFFFFFF, 0x7FFFFFFF, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+};
+/* stage-1 RAM image: nos_mild (gen_fir_personalities.py) */
+static const unsigned int fir_nos_mild[128] = {
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x53B14334, 0x3A95AF0A, 0x290260ED, 0x1CB4DD73, 0x1418349D, 0x0E10F1A1, 0x09D8A924,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+};
+/* stage-1 RAM image: nos_soft (gen_fir_personalities.py) */
+static const unsigned int fir_nos_soft[128] = {
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x3884BFE8, 0x300A6FEB, 0x28D5ABEE, 0x22B59EF1, 0x1D80C71A, 0x1913DC6F, 0x1550E1C5,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+};
+/* stage-1 RAM image: zoh (gen_fir_personalities.py) */
+static const unsigned int fir_zoh[128] = {
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x24924922, 0x24924925, 0x24924925, 0x24924925, 0x24924925, 0x24924925, 0x24924925,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+};
+/* stage-1 RAM image: deep_soft (gen_fir_personalities.py) */
+static const unsigned int fir_deep_soft[128] = {
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x570A3D71, 0x23D70A3D, 0x051EB852, 0x051EB852, 0x23D70A3D, 0x570A3D71, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+};
+/* stage-1 RAM image: hiby_ref (gen_fir_personalities.py) */
+static const unsigned int fir_hiby_ref[128] = {
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x1B1C4DA5, 0x5378435D, 0x5B174C51, 0x2AF75D0C, 0x0A646235, 0x01905F97, 0xFF6803D5,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+};
+
+/* the vendor's stage-2 image (all zero but idx 12/13 = 0x77CA8D00 x0.9359):
+ * uploaded unchanged with EVERY personality - we follow the loader, not the
+ * datasheet (report §26.3). */
+static const unsigned int fir_stage2[16] = {
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x77CA8D00, 0x77CA8D00, 0x00000000, 0x00000000,
+};
+
+static const char *const firchar_name[FIRCHARN] = {
+    "Standard", "NOS Pulse", "NOS Mild", "NOS Soft", "ZOH", "Deep Soft", "HiBy Ref",
+};
+
+/* the helper script, regenerated per pick: the vendor loader sequence with
+ * the kernel cave's mute discipline.  Volume restore = the device-proven IIR
+ * apply cave (amixer cset Digital Filter 9+iir): the cave's save reads the
+ * DRIVER CACHE (raw writes never touched it), so its restore rewrites the
+ * true channel volumes to the chip - deterministic without the (unprobed)
+ * dmesg reg-16/17 readback path.  The cave also re-asserts reg 7's iir bits;
+ * shape is irrelevant while the custom FIR is engaged. */
+static void fir_emit_word(FILE *f, int idx, uint32_t w)
+{
+    fprintf(f, "echo \"32 0x%02X\" > $T\n", idx);
+    for (int j = 0; j < 4; j++)
+        fprintf(f, "echo \"3%d 0x%02X\" > $T\n", j + 1, (unsigned)((w >> (8 * j)) & 0xFF));
+    fprintf(f, "echo \"37 0x02\" > $T\n");
+}
+
+static int fir_write_script(int which)
+{
+    static const unsigned int *const tab[FIRCHARN] = {
+        NULL, fir_nos_pulse, fir_nos_mild, fir_nos_soft, fir_zoh, fir_deep_soft, fir_hiby_ref,
+    };
+    FILE *f = fopen(MODDIR "/fir.sh", "w");
+    if (!f) { L("firchar: cannot write " MODDIR "/fir.sh - apply aborted"); return -1; }
+    fprintf(f, "#!/bin/sh\n# libdpsmod build 206: FIR personality upload (regenerated per pick)\n");
+    fprintf(f, "T=%s\n", TESTNODE);
+    /* mute discipline: the kernel cave's own (regs 16/17 = channel volumes,
+     * 0xFF = muted; the driver cache is untouched by these raw writes) */
+    fprintf(f, "echo \"16 0xFF\" > $T\necho \"17 0xFF\" > $T\n");
+    fprintf(f, "usleep 200000 2>/dev/null || sleep 1\n");
+    for (int i = 0; i < 128; i++) fir_emit_word(f, i, tab[which][i]);
+    fprintf(f, "echo \"37 0x04\" > $T\n");              /* stage-1 loop end (drop prog_we) */
+    for (int i = 0; i < 16; i++) fir_emit_word(f, 0x80 | i, fir_stage2[i]);
+    fprintf(f, "echo \"37 0x04\" > $T\n");              /* stage-2 loop end (same ending) */
+    fprintf(f, "echo \"37 0x05\" > $T\n");              /* engage: prog_en | stage2_even */
+    fprintf(f, "usleep 200000 2>/dev/null || sleep 1\n");
+    fprintf(f, "amixer -q cset " MIXER " %d\n", 9 + iir_state());   /* volume restore via the IIR cave */
+    fclose(f);
+    return 0;
+}
+
+static void fir_apply(int i)
+{
+    if (i < 0 || i >= FIRCHARN) return;
+    firchar_write(i);                          /* the state file: the row title + boot reapply read it */
+    if (i == 0) {
+        /* Standard: raw disengage (FIR_EN(0)'s chip action without the
+         * kernel's cache7|0x40 shape write - the raw route never cleared the
+         * cache, so the cave below re-asserts the user's own shape from it),
+         * then the IIR cave for reg 7 coherence (its own mute covers the
+         * transition). */
+        FILE *f = fopen(TESTNODE, "w");
+        if (f) { fprintf(f, "37 0x00"); fclose(f); }
+        else L("firchar: es9038_test open FAILED - reg37 disengage not applied");
+        char cmd[128];
+        snprintf(cmd, sizeof cmd, "amixer -q cset " MIXER " %d", 9 + iir_state());
+        int st = sh(cmd);
+        L("firchar: -> Standard (reg37 0x00 + IIR cave, status %d)", st);
+    } else {
+        if (fir_write_script(i) == 0) {
+            uint32_t t0 = now_ms();
+            int st = sh("sh " MODDIR "/fir.sh");
+            L("firchar: -> %s (script status %d, %u ms)", firchar_name[i], st, now_ms() - t0);
+        }
+    }
+}
+
+static const char16_t *firchar_entry_lbl(int i)
+{
+    static const char16_t *const e[FIRCHARN] = {
+        u"Standard", u"NOS Pulse", u"NOS Mild", u"NOS Soft", u"ZOH", u"Deep Soft", u"HiBy Ref",
+    };
+    if (i < 0 || i >= FIRCHARN) return u"?";
+    return e[i];
+}
+
+static const picker_inst_t fir_inst = { FIRCHARN, firchar_entry_lbl, firchar_state, fir_apply, 14 };
+
+static void firchar_picker_case_worker(void)
+{
+    L("206: FIR char case dispatch -> the picker");
+    if (picker_active) { L("206: already open - repeat dispatch ignored"); return; }
+    if (!tr_lv || !tr_poked_adapter) { L("206: no lv/adapter yet - nothing to open"); return; }
+    picker_open(&fir_inst);
+}
+
+/* build 206: row 15 Scrobbler worker (scrobbler_spec.md §2.2) - the reg-13
+ * cycle shape: debounce, toggle the state file, apply live, refresh the
+ * title.  Off = killall (fully stopped, zero wakeups); On = re-run S93
+ * (idempotent: it re-checks the state file and starts nice -n 19). */
+static void scrobble_case_worker(void)
+{
+    static uint32_t last_t;
+    uint32_t now = now_ms();
+    if (now - last_t < 300) return;
+    last_t = now;
+    int v = flag_state(MODDIR "/scrobble", 0) ^ 1;
+    FILE *f = fopen(MODDIR "/scrobble", "w");
+    if (f) { fprintf(f, "%d\n", v); fclose(f); }
+    L("scrobble: row 15 -> %s", v ? "On" : "Off");
+    int st = sh(v ? "killall scrobbled 2>/dev/null; /etc/init.d/S93_scrobbled start"
+                  : "killall scrobbled 2>/dev/null");
+    L("scrobble: apply status %d", st);
+    if (orig_tv && tr_row_vg[15]) {
+        void *tv = ((tr_getchild_t)TR_GET_CHILD)(tr_row_vg[15], 0);
+        if (tv) orig_tv(tv, 3, scrobble_lbl[v], 1);
+    }
+}
 
 static void picker_open(const picker_inst_t *inst);   /* forward */
 
@@ -1285,14 +1628,14 @@ static void scale_apply(void)
 {
     char cmd[128];
     if (sc.row == 9) {
-        FILE *f = fopen("/data/mod/iir", "w");
+        FILE *f = fopen(MODDIR "/iir", "w");
         if (f) { fprintf(f, "%d\n", sc.cur); fclose(f); }
         snprintf(cmd, sizeof cmd, "amixer -q cset " MIXER " %d", 9 + sc.cur);
         int st = sh(cmd);
         L("scale: IIR -> %s kHz (cset status %d)", iir_khz[sc.cur], st);
     } else {
         int v = dpll_val[sc.cur];
-        FILE *f = fopen("/data/mod/dpll", "w");
+        FILE *f = fopen(MODDIR "/dpll", "w");
         if (f) { fprintf(f, "%d\n", v); fclose(f); }
         snprintf(cmd, sizeof cmd, "amixer -q cset " MIXER_DPLL " %d", v);
         int st = sh(cmd);
@@ -1482,6 +1825,8 @@ static void row_enter_dispatch(int sel)
     case 11: jit_case_worker(); break;
     case 12: dith_case_worker(); break;
     case 13: thd_case_worker(); break;
+    case 14: firchar_picker_case_worker(); break;   /* build 206: the FIR character picker */
+    case 15: scrobble_case_worker(); break;         /* build 206: the scrobbler toggle */
     default: break;
     }
 }
@@ -1490,7 +1835,7 @@ static int row9_enter_wrap(void *a, void *b)
 {
     int sel = tr_lv ? *(int *)((char *)tr_lv + 0x74) : -1;
     L("v11.12: widget dispatch, sel=%d", sel);
-    if (sel >= 9 && sel <= 13) { row_enter_dispatch(sel); return 0; }
+    if (sel >= 9 && sel <= 15) { row_enter_dispatch(sel); return 0; }
     return ((int (*)(void *, void *))0x4a6600)(a, b);
 }
 
@@ -1511,7 +1856,7 @@ static int wrap_enter(void *self, void *event)
     void *lvx = *(void **)((char *)self + 0x120);
     int sel = lvx ? *(int *)((char *)lvx + 0x74) : -1;
     L("v11.3: ENTER fired, sel=%d", sel);
-    if (sel >= 9 && sel <= 13) { row_enter_dispatch(sel); return 0; }
+    if (sel >= 9 && sel <= 15) { row_enter_dispatch(sel); return 0; }
     return tr_orig_enter(self, (int)(intptr_t)event);
 }
 
@@ -1568,7 +1913,7 @@ static int lv_passthru(void *lv, int event)
         picker_click_table_on();
         picker_close_pending = 0;
     }
-    if (code == 16 || (sel >= 9 && sel <= 13))
+    if (code == 16 || (sel >= 9 && sel <= 15))
         L("v11.17: LV pass-through, code=%d sel=%d phase=%d enter=%d",
           code, sel, phase, tr_enter_down);
     if (code == 16 && phase != (tr_enter_down ? 1 : 2))
@@ -1590,8 +1935,10 @@ static int lv_passthru(void *lv, int event)
      * the shared dispatch (row 10's worker is open-guarded, so the parallel
      * widget/click paths re-firing it after the open are harmless).  The
      * release falls through; an opened picker swaps the tail (picker_tail),
-     * whose v12.3 opening-release swallow covers the rest. */
-    if (code == 16 && sel >= 9 && sel <= 13 && phase == 1) { row_enter_dispatch(sel); return 0; }
+     * whose v12.3 opening-release swallow covers the rest.
+     * build 206: rows 9..15 (the FIR char picker at 14 and the scrobbler
+     * toggle at 15 join the club; both workers are debounced/open-guarded). */
+    if (code == 16 && sel >= 9 && sel <= 15 && phase == 1) { row_enter_dispatch(sel); return 0; }
     return 0;
 }
 
@@ -1759,8 +2106,8 @@ static int tr_count(void *lv)
                 }
                 if (!wrapped) L("v11.3: interceptor slot not found - see the hunt line");
             }
-            n = 14;
-            L("TRACE count: play-settings list -> 14 rows");
+            n = 16;
+            L("TRACE count: play-settings list -> 16 rows (build 206)");
         }
     }
     return n;
@@ -1863,6 +2210,9 @@ extern void tr_case10_stub(void); TR_CASE_STUB_ASM("tr_case10_stub");
 extern void tr_case11_stub(void); TR_CASE_STUB_ASM("tr_case11_stub");
 extern void tr_case12_stub(void); TR_CASE_STUB_ASM("tr_case12_stub");
 extern void tr_case13_stub(void); TR_CASE_STUB_ASM("tr_case13_stub");
+/* build 206: rows 14 (FIR char picker) and 15 (scrobbler toggle) - same shape */
+extern void tr_case14_stub(void); TR_CASE_STUB_ASM("tr_case14_stub");
+extern void tr_case15_stub(void); TR_CASE_STUB_ASM("tr_case15_stub");
 
 static void tr_case9_log(void)
 {
@@ -1955,8 +2305,8 @@ static struct patch row_patches[] = {
     { 0x47d384, 0x8c990030, 0 },                    /* ori  t9,%lo(tr_count) */
     { 0x47d388, 0x0320f809, 0x0320f809 },            /* jalr t9 (anchor) */
     { 0x47d38c, 0x00000000, 0x00000000 },            /* nop delay (anchor) */
-    /* click bound: rows 0..13 (settings v1 §2.2: sltiu v1,s0,14 = 0x2e03000e) */
-    { 0x4a667c, 0x2e030008, 0x2e03000e },           /* sltiu v1,s0,8 -> 10 */
+    /* click bound: rows 0..15 (build 206: sltiu v1,s0,16 = 0x2e030010) */
+    { 0x4a667c, 0x2e030008, 0x2e030010 },           /* sltiu v1,s0,8 -> 16 */
     /* v11.9: back to the v11.7 dispatch (in-app, correct gp) - the v11.8
      * dispatch-head stub crashed (the continuation needs the app's gp
      * for the gp-relative table entries; the stub had the .so's).  The
@@ -2031,13 +2381,15 @@ static void row_init(void)
     }
     /* settings v1 §2.2: rows 10..13 through the same proven stub pattern */
     {
-        static void (*const nr_stub[4])(void) = {
+        static void (*const nr_stub[6])(void) = {
             tr_case10_stub, tr_case11_stub, tr_case12_stub, tr_case13_stub,
+            tr_case14_stub, tr_case15_stub,
         };
-        static void (*const nr_work[4])(void) = {
+        static void (*const nr_work[6])(void) = {
             dpll_picker_case_worker, jit_case_worker, dith_case_worker, thd_case_worker,
+            firchar_picker_case_worker, scrobble_case_worker,
         };
-        for (int k = 0; k < 4; k++) {
+        for (int k = 0; k < 6; k++) {
             uint32_t fs = (uint32_t)(uintptr_t)nr_work[k];
             if (poke((uint32_t)(uintptr_t)nr_stub[k],
                      0x3c190000 | (fs >> 16)) ||
@@ -2068,13 +2420,13 @@ static void row_init(void)
     if (apply(row_patches, N(row_patches))) return;
     L("v11: IIR row applied (adapter poke + count/label/click hooks, case @%#x)",
       (uint32_t)(uintptr_t)iir_case_entry);
-    L("v13: settings v1 rows applied (14-row list: IIR cycle, DPLL picker, 3x reg-13 cycle)");
+    L("v13: settings v1 rows applied (build 206: 16-row list - IIR cycle, DPLL picker, 3x reg-13 cycle, FIR char picker, scrobbler toggle)");
 }
 
 static void anim_init(void)
 {
     uint32_t f = (uint32_t)(uintptr_t)hd_step;
-    FILE *ff = fopen("/data/mod/fps", "r");
+    FILE *ff = fopen(MODDIR "/fps", "r");
     if (ff) {
         int v;
         if (fscanf(ff, "%d", &v) == 1 && v >= 10 && v <= HD_N && HD_N % v == 0) hd_fps = v;
@@ -2098,19 +2450,19 @@ __attribute__((constructor)) static void dpsmod_init(void)
     char exe[256] = {0};
     if (readlink("/proc/self/exe", exe, sizeof exe - 1) <= 0 || !strstr(exe, "hiby_player")) return;
 #if !DPSMOD_FINAL
-    if (access("/data/mod/nodebug", F_OK) != 0) {
+    if (access(MODDIR "/nodebug", F_OK) != 0) {
         /* v11.4: append-mode, never truncate - a later boot's shutdown mirror
          * to the card must not eat the previous session's diagnostics (that
          * is how the v11.3 test session was lost).  The S92 version reset
          * cleans the file at each flash, so it stays bounded. */
-        dlog = fopen("/data/mod/dpsmod.log", "a");
+        dlog = fopen(MODDIR "/dpsmod.log", "a");
         if (dlog) { fprintf(dlog, "=== boot ===\n"); fflush(dlog); }
     }
 #endif
     /* /data/mod/mode: bit0 = code patches (+ boot re-apply), bit1 = label hooks,
      * bit2 = HD reel animation (default 7) */
     int mode = 7;
-    FILE *mf = fopen("/data/mod/mode", "r");
+    FILE *mf = fopen(MODDIR "/mode", "r");
     if (mf) { if (fscanf(mf, "%d", &mode) != 1) mode = 7; fclose(mf); }
     L("dpsmod v%d (V1.3 player): init in %s, mode %d", VER, exe, mode);
     km_init();                          /* button remapping: independent of the mode bits */

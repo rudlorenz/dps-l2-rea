@@ -1,29 +1,71 @@
 #!/bin/sh
-# DPS-L2 mod: on the first boot of a newly flashed mod version, reset /data/mod state.
-# Runs after S91_early_mount, before S92_03 (player) and S93 (scrobbler).
-# v4 passed the full on-device self-test (all 5 stages) on V1.1; v6 (V1.3 port, same
-# hook technique) starts directly in mode 3; v7 adds bit 2 (60-frame reels) -> mode 7;
-# v8: reel frame rate configurable (/data/mod/fps, default 60). The early-exit safety net in hiby_player.sh stays
-# active. To re-run the staged self-test manually: echo 1 > /data/mod/stage; reboot
+# DPS-L2 mod: on the first boot of a newly flashed mod version, reset state in
+# /data/.dpsmod.  Runs after S91_early_mount, before S92_03 (player) and S93
+# (scrobbler).
+# Build 206: the state directory moved /data/mod -> /data/.dpsmod (one naming
+# story with the SD mirror <SD>/.dpsmod); this script migrates the surviving
+# user files on the first 206 boot, then removes the old directory.
+# Build 206: adb is OFF by default (idle adbd is not the battery cost it was
+# feared to be, but the intent is explicit) - /sbin/adbserver.sh gates on
+# /data/.dpsmod/adb, and every armer (S89adb, K90adb, hiby_player,
+# early_mount) funnels into that one script.  Re-enable: put an empty file
+# "adbon" in the SD card root and boot (this script consumes it and starts
+# adbd immediately); disable again: "adboff" the same way.  USB mass storage
+# is unaffected - the gadget keeps its mass_storage function, only the adb
+# daemon is gated.
+# v7 adds bit 2 (60-frame reels) -> mode 7; v8: reel frame rate configurable
+# (/data/.dpsmod/fps, default 60). The early-exit safety net in hiby_player.sh
+# stays active. To re-run the staged self-test manually:
+# echo 1 > /data/.dpsmod/stage; reboot
 #
-# Every boot: memory reserve for atomic allocations (audio DMA, SD/USB, BT) on this
-# 32 MB box; stock /etc/sysctl.conf leaves the generic 630 KB.  Revert:
-# touch /data/mod/nosysctl
-# NOTE: rcS stops running init scripts at the first one that exits non-zero, and the
-# last one (S99__99__end) clears the reset watchdog - this script must always exit 0.
-VER=47
+# Every boot: memory reserve for atomic allocations (audio DMA, SD/USB, BT) on
+# this 32 MB box; stock /etc/sysctl.conf leaves the generic 630 KB.  Revert:
+# touch /data/.dpsmod/nosysctl
+# NOTE: rcS stops running init scripts at the first one that exits non-zero, and
+# the last one (S99__99__end) clears the reset watchdog - this script must
+# always exit 0.
+VER=48
 case "$1" in
   start)
-	M=/data/mod
+	M=/data/.dpsmod
+	OLD=/data/mod
 	mkdir -p $M
+	# one-time migration (the first 206 boot): the files that survive resets
+	if [ -d $OLD ] && [ "$M" != "$OLD" ]; then
+	    for f in keymap.txt iir dpll jit dith thd fps scrobble \
+	             nosysctl nodiag nodebug debug \
+	             scrobbler.log scrobbler.pending scrobbler-timeless.pending; do
+		[ -f "$OLD/$f" ] && cp -p "$OLD/$f" "$M/$f" 2>/dev/null
+	    done
+	    rm -rf $OLD
+	    echo "$(date) migrated /data/mod -> $M (build 206 rename)" >> $M/boot.log
+	fi
+	# the SD-card adb boot flags (the card is mounted by S91, before us)
+	if [ -f /mnt/sd_0/adbon ]; then
+	    echo 1 > $M/adb
+	    rm -f /mnt/sd_0/adbon
+	    echo "$(date) adbon found on the SD card - adb enabled" >> $M/boot.log
+	    /sbin/adbserver.sh &
+	fi
+	if [ -f /mnt/sd_0/adboff ]; then
+	    killall adbserver.sh 2>/dev/null
+	    killall adbd 2>/dev/null
+	    rm -f $M/adb /mnt/sd_0/adboff
+	    echo "$(date) adboff found on the SD card - adb disabled" >> $M/boot.log
+	fi
+	# the SD mirror dir moves with the state dir: migrate a user keymap
+	if [ -f /mnt/sd_0/dpsmod/keymap.txt ] && [ ! -f /mnt/sd_0/.dpsmod/keymap.txt ]; then
+	    mkdir -p /mnt/sd_0/.dpsmod 2>/dev/null
+	    cp -p /mnt/sd_0/dpsmod/keymap.txt /mnt/sd_0/.dpsmod/ 2>/dev/null
+	fi
 	if [ "$(cat $M/ver 2>/dev/null)" != "$VER" ]; then
-		# old diagnostics only - scrobbler.log / scrobbler.pending (scrobble history) are kept
-		rm -f $M/disable $M/noscrobble $M/crashcount $M/results $M/diag.txt $M/stage
+		# old diagnostics only - scrobbler.log / *.pending (scrobble history) are kept
+		rm -f $M/disable $M/crashcount $M/results $M/diag.txt $M/stage
 		for f in $M/*.log; do [ "$f" = $M/scrobbler.log ] || rm -f "$f"; done
 		echo 7 > $M/mode
 		echo done > $M/stage
 		echo $VER > $M/ver
-		echo "$(date) mod version $VER installed (dpsmod 2.0.4 final)" >> $M/boot.log
+		echo "$(date) mod version $VER installed (dpsmod 2.0.5 final; adb default-off)" >> $M/boot.log
 		sync
 	fi
 	if [ ! -f $M/nosysctl ]; then

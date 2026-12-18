@@ -1,13 +1,18 @@
 # Scrobbler settings toggle + efficiency spec ("settings v3" candidate)
 
-Status: **design spec** — nothing built. Assumes the FIR personality
-feature (`specs/fir_personality_spec.md`, "settings v2") is already
-implemented: **row 14 is occupied by Filter Character**. The scrobbler
-feature therefore adds **row 15** (the seventh custom row; index 15 of
-16 rows total: rows 0..15) and bumps the build versions from
-the FIR pair (`.so` VER 46 / S92 VER 47) to **`.so` VER 47 / S92 VER
-48**. If the FIR versions shift before this lands, shift both by the
-same +1/common rule (every functional change bumps both).
+Status: **shipped in build 206** (report §29.8 — `.so` VER 47 / S92
+VER 48 together with the FIR feature, `update_13_206`/`update_11_206`;
+`scrobbled` 1.3 → **1.4**). Part A and Part B both landed in the same
+delta; the host semantic battery is `dps-l2/mod/scrobbler/host_test.sh`
+(wired as `nix flake check`'s `checks.scrobbler-host`). Row 14 is
+occupied by Filter Character as this spec assumed.
+
+**The 206 rename applies to this spec's paths**: the state dir moved
+`/data/.dpsmod` → **`/data/.dpsmod`** and the SD mirror `<SD>/.dpsmod` →
+**`<SD>/.dpsmod`** (the original §1 "state/log locations must not
+change" clause predates the rename decision; the locations below are
+written with the 206 names, and S92's first-206-boot block migrates
+the surviving files — report §29.8).
 
 Part A is a new settings row that turns the offline scrobbler on/off
 live and persistently; **the scrobbler defaults to Off** (nothing starts
@@ -18,7 +23,7 @@ heuristic, no `S` skip lines), and writes **timeless logs only**
 (`#TZ/UNKNOWN`, timestamp `0`; no clock-trust requirement), while
 keeping its log format and delivery semantics unchanged within a small
 documented timing tolerance. The scrobbler's own clock-setting
-machinery (`settime.txt`, `clock_ok`, `/data/mod/clock`, RTC writes and
+machinery (`settime.txt`, `clock_ok`, `/data/.dpsmod/clock`, RTC writes and
 `-n` clock-only mode) is **removed**: it is scrobbler-only and the
 stock player already owns system-time/RTC setting via
 `system_if_set_system_time` + `hwclock -w --utc` (kernel `rtc hctosys`
@@ -30,27 +35,28 @@ at boot stays untouched).
   `tags.c`; built by `dps-l2/mod/scrobbler/build.sh` (zig cc, glibc
   2.16, `-Os -s`); installed as `/usr/bin/scrobbled`.
 - Init: `dps-l2/mod/overlay/etc/init.d/S93_scrobbled` — starts
-  `nice -n 19 /usr/bin/scrobbled`; if `/data/mod/noscrobble` exists it
+  `nice -n 19 /usr/bin/scrobbled`; if `/data/.dpsmod/noscrobble` exists it
   starts with `-n` (**clock-only**, not off); skipped when
-  `/data/mod/stage` is 2..5.
+  `/data/.dpsmod/stage` is 2..5.
 - Control today: no UI row. To stop scrobbling you must `killall
   scrobbled` (not persistent across reboot) or touch
-  `/data/mod/noscrobble` (persistent, but leaves the daemon running in
+  `/data/.dpsmod/noscrobble` (persistent, but leaves the daemon running in
   clock-only mode).
-- State/log locations (must not change):
-  - internal copy `/data/mod/scrobbler.log` (trim ~512 KB)
-  - pending queues `/data/mod/scrobbler.pending`,
-    `/data/mod/scrobbler-timeless.pending`
-  - status log `/data/mod/scrobbled.log` (64 KB rotation), mirrored to
-    `<SD>/dpsmod/scrobbled.log`
+- State/log locations (206 names; S92 migrates the survivors on the
+  first 206 boot):
+  - internal copy `/data/.dpsmod/scrobbler.log` (trim ~512 KB)
+  - pending queues `/data/.dpsmod/scrobbler.pending`,
+    `/data/.dpsmod/scrobbler-timeless.pending`
+  - status log `/data/.dpsmod/scrobbled.log` (64 KB rotation), mirrored to
+    `<SD>/.dpsmod/scrobbled.log`
   - SD output `<SD>/.scrobbler.log` / `<SD>/.scrobbler-timeless.log`
-    (1.3 chooses timed vs timeless by clock trust; Part B writes
-    timeless only, see §3.3)
-  - clock files `/data/mod/clock`, `/data/mod/clock_ok`, SD
+    (legacy 1.3 timed queues still deliver to `.scrobbler.log`; Part B
+    writes timeless only, see §3.3)
+  - clock files `/data/.dpsmod/clock`, `/data/.dpsmod/clock_ok`, SD
     `settime.txt` → `settime_done.txt` / `settime_error.txt` — a usage
-    audit (see below) confirms these are scrobbler-only; Part B removes
+    audit (see below) confirms these were scrobbler-only; Part B removes
     them.
-- **Clock usage audit:** `settime.txt` / `clock_ok` / `/data/mod/clock`
+- **Clock usage audit:** `settime.txt` / `clock_ok` / `/data/.dpsmod/clock`
   are referenced only by `scrobbled.c` (and its comments/scripts).
   Stock `hiby_player` has its own `system_if_set_system_time` and runs
   `hwclock -w --utc`, and the kernel's RTC driver reads the clock at
@@ -78,24 +84,24 @@ at boot stays untouched).
   - each scrobble: three `append_lines()` calls (internal, pending, SD),
     each doing `fflush` + `fsync`, plus a global `sync()` after SD
     delivery;
-  - hourly: `save_clock()` writes `/data/mod/clock`.
+  - hourly: `save_clock()` writes `/data/.dpsmod/clock`.
 
 ## 2. Part A — settings row 15 "Scrobbler: On/Off"
 
 ### 2.1 State model
 
-- New file **`/data/mod/scrobble`**: `1` = On, `0` = Off; **absent =
+- New file **`/data/.dpsmod/scrobble`**: `1` = On, `0` = Off; **absent =
   Off** (the image default; on upgrade an existing device with no file
   boots with the scrobbler disabled). Written only when the user
   toggles.
-- Legacy `/data/mod/noscrobble` is **obsolete**: with scrobbling off
+- Legacy `/data/.dpsmod/noscrobble` is **obsolete**: with scrobbling off
   by default and the `-n` clock-only mode removed, it has no effect.
-  `S93_scrobbled` only consults `/data/mod/scrobble`; S92 already
+  `S93_scrobbled` only consults `/data/.dpsmod/scrobble`; S92 already
   deletes `$M/noscrobble` on a version bump, and no new code keeps or
   honors it. A UI toggle to Off stops the daemon completely; toggling
   On starts the normal daemon. The UI label is the two-state
   `Scrobbler: On` / `Scrobbler: Off`.
-- **Do not** add `/data/mod/scrobble` to the S92 version-reset delete
+- **Do not** add `/data/.dpsmod/scrobble` to the S92 version-reset delete
   list — it is a user setting like `iir`/`dpll`/`jit`/`dith`/`thd`.
 - Off is fully stopped: no daemon process, zero wakeups; pending
   queues and the internal log are preserved for the next On.
@@ -110,11 +116,11 @@ live title via `TR_GET_CHILD`/`orig_tv`).
   - `u"Scrobbler: On"` (flag 1)
   - `u"Scrobbler: Off"` (flag 0 / absent — default)
 - `row_label()` case 15 returns the live label from
-  `flag_state("/data/mod/scrobble", 0)`.
+  `flag_state("/data/.dpsmod/scrobble", 0)`.
 - Worker `scrobble_case_worker()`:
   1. debounce 300 ms (one tap = one toggle);
   2. read current state (absent = 0), toggle, write
-     `/data/mod/scrobble` with `v\n`;
+     `/data/.dpsmod/scrobble` with `v\n`;
   3. apply live with a spawned shell (`sh()` pattern already used by
      the reg-13/IIR workers):
      - Off: `killall scrobbled 2>/dev/null`
@@ -149,8 +155,8 @@ live title via `TR_GET_CHILD`/`orig_tv`).
 ### 2.3 Init script changes (`S93_scrobbled`)
 
 - `start` / `restart`: before launching, check the state file:
-  - unless `/data/mod/scrobble` is exactly `1`, log `scrobbled disabled`
-    (to `/data/mod/boot.log` or existing style) and `exit 0` **without
+  - unless `/data/.dpsmod/scrobble` is exactly `1`, log `scrobbled disabled`
+    (to `/data/.dpsmod/boot.log` or existing style) and `exit 0` **without
     starting** — absent/0 is the default Off state;
   - only when it is `1`, preserve the stage 2..5 skip and start
     `nice -n 19 /usr/bin/scrobbled` with no legacy flags (drop the
@@ -158,7 +164,7 @@ live title via `TR_GET_CHILD`/`orig_tv`).
 - `stop` unchanged (`killall scrobbled`).
 - The script must always exit 0 (rcS trap noted in S92 header).
 - Boot flow: firmware flash resets state only on S92 VER mismatch and
-  keeps `/data/mod/scrobble`; a user-set Off survives flashes/reboots.
+  keeps `/data/.dpsmod/scrobble`; a user-set Off survives flashes/reboots.
 
 ### 2.4 Part A validation
 
@@ -269,13 +275,13 @@ clock-only `-c`/`-n` options are removed with the clock subsystem.
   services may or may not accept timeless logs — this is the intended
   behavior regardless, with the tradeoff documented in §5.
 - Destination is always `<SD>/.scrobbler-timeless.log`, queued through
-  `/data/mod/scrobbler-timeless.pending`; the internal copy
-  `/data/mod/scrobbler.log` also stores timestamp `0` lines (fresh
+  `/data/.dpsmod/scrobbler-timeless.pending`; the internal copy
+  `/data/.dpsmod/scrobbler.log` also stores timestamp `0` lines (fresh
   file gets the timeless header). Drop the `clock_trusted` branch from
   `write_entry()`'s output selection entirely; no new lines go to
   `scrobbler.pending` or `.scrobbler.log`.
 - **Legacy compatibility:** existing `.scrobbler.log` files on SD and
-  already-queued `/data/mod/scrobbler.pending` (from 1.3) remain valid
+  already-queued `/data/.dpsmod/scrobbler.pending` (from 1.3) remain valid
   and are still delivered by `flush_pending()`; nothing is rewritten or
   migrated. New entries always use the timeless path. The old v1.0
   `/data/.scrobbler.log` migration (`old_log` / `migrate_old_log()`) is
@@ -322,7 +328,7 @@ block:
 ### 3.5 I/O durability reductions
 
 - Split `append_lines()` by durability:
-  - internal `/data/mod/scrobbler.log`: write + `fflush` + `fclose`,
+  - internal `/data/.dpsmod/scrobbler.log`: write + `fflush` + `fclose`,
     **no fsync per entry** (trim/rotation still atomic via rename);
   - pending queue: write + `fflush` + **fsync only when the entry
     remains queued** (i.e. no SD delivery happened immediately); if it
@@ -363,7 +369,7 @@ block:
     `#TZ/UNKNOWN` header and timestamp `0`; no new `.scrobbler.log` or
     `scrobbler.pending` entries; legacy timed pending/log delivery still
     works;
-  - no `settime.txt`, `clock_ok`, `/data/mod/clock`, `settimeofday`,
+  - no `settime.txt`, `clock_ok`, `/data/.dpsmod/clock`, `settimeofday`,
     `/dev/rtc*`, `-n` or `-c` code paths remain in the daemon (source
     grep + `strace` on host if available); status-log timestamps still
     use `time()` for diagnostics only;
@@ -414,7 +420,7 @@ block:
 
 Delete from `dps-l2/mod/scrobbler/scrobbled.c`:
 - **Clock subsystem**: `#include <linux/rtc.h>` and `<sys/time.h>`
-  (if no other use remains), `clock_save` (`/data/mod/clock` path),
+  (if no other use remains), `clock_save` (`/data/.dpsmod/clock` path),
   `CLOCK_VALID`, `two()`, `parse_time()`, `set_clock()`,
   `save_clock()`, `restore_clock()`, `check_settime()`,
   `clock_ok_flag`, `clock_trusted`, all `settime_done`/`settime_error`
@@ -445,6 +451,27 @@ Keep deliberately (still used):
 
 ## 5. Risks / notes
 
+**206 implementation deviations from this spec** (all caught or
+verified by `host_test.sh`, report §29.8):
+
+- **Housekeeping tick**: §3.4's flat "5 s" became 5 s while active
+  (track pending or entries queued) / **30 s while idle** —
+  `status_dirty` with no card can never be cleared, so letting it
+  drive the tick rate would have meant 12 wakeups/min forever (the
+  budget table's "0/min idle" is the intent; the mirror keeps its
+  own 300 s deadline). The polling fallback's idle DB poll (30 s)
+  needed its own deadline for the same reason.
+- **The inotify fd is non-blocking** (§3.1's "drain events"): a
+  blocking second `read()` in the drain loop hung the daemon until
+  the next DB write — the host test caught it.
+- **`minisql.c` was changed** despite §6's "unchanged": a genuinely
+  empty HISTORY_TABLE returned −1 (busy), so the caller's baseline
+  loop swallowed the first-ever row — an empty-history device would
+  never scrobble its first track. An empty leaf root now returns
+  the valid "nothing new" (rc 0).
+- The `-o` test override still delivers through `log_path +
+  ".timeless"` (1.3 legacy naming); the device path is unaffected.
+
 - inotify on UBIFS/Linux 3.10 must be confirmed on device; the polling
   fallback keeps functionality if not available. Event coalescing is
   fine because `newest()` always checks the real DB change counter.
@@ -468,11 +495,11 @@ Keep deliberately (still used):
 - Detecting card mount still needs a periodic stat unless a future
   mdev/netlink hook notifies S93; the 5 s/30 s housekeeping tick is
   cheap compared to the removed SD file lookups.
-- Legacy `/data/mod/noscrobble` is obsolete (clock-only mode removed)
-  and ignored; only `/data/mod/scrobble` controls scrobbling (§2.1).
+- Legacy `/data/.dpsmod/noscrobble` is obsolete (clock-only mode removed)
+  and ignored; only `/data/.dpsmod/scrobble` controls scrobbling (§2.1).
   Do not delete user state on version bumps.
 - Removing the scrobbler's clock feature is safe because usage audit
-  found no other consumer of `settime.txt`/`clock_ok`/`/data/mod/clock`;
+  found no other consumer of `settime.txt`/`clock_ok`/`/data/.dpsmod/clock`;
   the stock player's `system_if_set_system_time`/`hwclock -w --utc`
   and kernel RTC `hctosys` remain the device's time-setting path.
 - No kernel audio/DAC code is touched by either part; the settings
@@ -482,10 +509,11 @@ Keep deliberately (still used):
 
 | file | role |
 |---|---|
-| `dps-l2/mod/scrobbler/scrobbled.c` | daemon: Part B scheduler, inotify, housekeeping, durability |
-| `dps-l2/mod/scrobbler/minisql.c` / `tags.c` | unchanged (DB/tag readers) |
-| `dps-l2/mod/overlay/etc/init.d/S93_scrobbled` | state-file gate for On/Off (default Off); legacy `noscrobble` / `-n` removed |
-| `dps-l2/mod/overlay/etc/init.d/S92_00_dpsmod` | VER bump 47→48; keep `/data/mod/scrobble` on reset |
+| `dps-l2/mod/scrobbler/scrobbled.c` | daemon: Part B scheduler, inotify, housekeeping, durability (1.4, shipped in 206) |
+| `dps-l2/mod/scrobbler/minisql.c` / `tags.c` | the DB/tag readers (minisql gained the empty-table fix, §5) |
+| `dps-l2/mod/scrobbler/host_test.sh` | the host semantic battery (inotify, 30 s rule, abandonment, pause, fallback, removal greps) — `nix flake check`'s `checks.scrobbler-host` |
+| `dps-l2/mod/overlay/etc/init.d/S93_scrobbled` | state-file gate for On/Off (default Off); legacy `noscrobble` / `-n` removed (shipped) |
+| `dps-l2/mod/overlay/etc/init.d/S92_00_dpsmod` | VER 48; the `/data/.dpsmod` migration + SD `adbon`/`adboff` flags; keeps `/data/.dpsmod/scrobble` on reset |
 | `dps-l2/mod/libdpsmod/libdpsmod_trace.c` | row 15 toggle worker, 16-row plumbing, label/state, VER 47 |
 | `dps-l2/mod/scrobbler/build.sh` | unchanged build command (new includes are libc-only) |
 | `specs/scrobbler_spec.md` | this spec |

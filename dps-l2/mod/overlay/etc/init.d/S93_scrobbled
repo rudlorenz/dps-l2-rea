@@ -1,31 +1,33 @@
 #!/bin/sh
-# DPS-L2 mod: offline scrobbler -> /data/mod/scrobbler.log (internal memory),
-# delivered to the SD card whenever one is in: .scrobbler-timeless.log (timestamps 0,
-# clock untrusted) or .scrobbler.log (clock set via settime.txt this boot, or
-# /data/mod/clock_ok); status: dpsmod/scrobbled.log on the card; plus clock setting
-# from /mnt/sd_0/settime.txt (see scrobbled.c).
-# Disable scrobbling (clock setting stays): touch /data/mod/noscrobble
+# DPS-L2 mod: offline scrobbler (scrobbled 1.4: event-driven, timeless logs
+# only, no clock machinery).  Default OFF (build 206): starts only when
+# /data/.dpsmod/scrobble is 1.  The Playback Settings row 15 toggles it live
+# (the .so runs "S93 start" / killall); the state file survives reboots and
+# version resets (S92 never deletes it).
 # Runs at nice 19: never competes with the player (single-core CPU).
 
+M=/data/.dpsmod
 case "$1" in
   start)
-	mkdir -p /data/mod
-	case "$(cat /data/mod/stage 2>/dev/null)" in
-	  2|3|4|5) echo "$(date) scrobbled skipped (self-test stage)" >> /data/mod/boot.log; exit 0;;
+	mkdir -p $M
+	case "$(cat $M/stage 2>/dev/null)" in
+	  2|3|4|5) echo "$(date) scrobbled skipped (self-test stage)" >> $M/boot.log; exit 0;;
 	esac
-	OPT=
-	[ -f /data/mod/noscrobble ] && OPT=-n
-	[ -x /usr/bin/scrobbled ] && nice -n 19 /usr/bin/scrobbled $OPT
-	echo "$(date) scrobbled $OPT started rc=$?" >> /data/mod/boot.log
+	if [ "$(cat $M/scrobble 2>/dev/null)" != "1" ]; then
+	    echo "$(date) scrobbled disabled (scrobble state Off)" >> $M/boot.log
+	    exit 0
+	fi
+	[ -x /usr/bin/scrobbled ] && nice -n 19 /usr/bin/scrobbled
+	echo "$(date) scrobbled started rc=$?" >> $M/boot.log
 	;;
   stop)
 	killall scrobbled &>/dev/null
 	;;
   restart|reload)
 	killall scrobbled &>/dev/null
-	OPT=
-	[ -f /data/mod/noscrobble ] && OPT=-n
-	[ -x /usr/bin/scrobbled ] && nice -n 19 /usr/bin/scrobbled $OPT
+	if [ "$(cat $M/scrobble 2>/dev/null)" = "1" ] && [ -x /usr/bin/scrobbled ]; then
+	    nice -n 19 /usr/bin/scrobbled
+	fi
 	;;
   *)
 	echo "Usage: $0 {start|stop|restart}"

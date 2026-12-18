@@ -38,6 +38,7 @@
 #include <stdint.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <spawn.h>
 
@@ -49,6 +50,12 @@ static int fails;
 #define LOG(...) do { printf("  > " __VA_ARGS__); printf("\n"); fflush(stdout); } while (0)
 
 static void list_scenario(void);      /* the play-settings list (§29.7) */
+static void rows_206_scenario(void);  /* build 206: the FIR char + scrobbler rows (§29.8) */
+
+/* build 206: point the mod's state dir at a scratch directory so the
+ * firchar/scrobble workers can be exercised (the device path /data/.dpsmod
+ * does not exist on the host; libdpsmod_trace.c honors a pre-defined MODDIR) */
+#define MODDIR "/tmp/dps-harness-mod"
 
 /* shim: the vfork-based spawn is device-proven but cannot run under
  * qemu-user (clone(CLONE_VM|CLONE_VFORK)); log the command instead.
@@ -212,6 +219,8 @@ static void stub_tv_78(void *v, int a, int b)       { LOG("textview.+0x78(%p, %d
 static void stub_tv_80(void *v, int id)            { LOG("textview.+0x80(%p, id=%#x)", v, id); }
 static void stub_tv_7c(void *v, int on)            { LOG("textview.+0x7c(%p, %d)", v, on); }
 
+static int stub_data_set(int key, int val)         { LOG("lg_system_data_set(%d, %d)", key, val); return 0; }
+
 /* ---------------- event helper ---------------- */
 struct ev { int pad; int phase; int code; };
 static void press(int phase, int code)
@@ -230,6 +239,15 @@ int main(void)
                    MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     CHECK(m == (void *)(uintptr_t)REGION_BASE, "mmap failed");
 
+    /* build 206: the scratch state dir for the row workers */
+    mkdir(MODDIR, 0755);
+    unlink(MODDIR "/firchar");
+    unlink(MODDIR "/scrobble");
+    unlink(MODDIR "/fir.sh");
+    unlink(MODDIR "/iir");          /* the IIR scale walk above leaves its state:
+                                       keep the fir.sh check below deterministic */
+    unlink(MODDIR "/dpll");
+
     /* 2. the class-name strings at their real addresses */
     strcpy((char *)(uintptr_t)0x680664, "lg_textview");
     strcpy((char *)(uintptr_t)0x680680, "lg_imageview");
@@ -245,6 +263,7 @@ int main(void)
 
     /* 4. the lg_* trampolines at the mod's constant addresses */
     put_trampoline(0x45b240, stub_lg_create_object);
+    put_trampoline(0x4209c0, stub_data_set);      /* lg_system_data_set (filt_apply) */
     put_trampoline(0x45e5e0, stub_lg_image_load);
     put_trampoline(0x45e660, stub_lg_image_unload);
     put_trampoline(0x476320, stub_set_bg);
@@ -311,6 +330,7 @@ int main(void)
     CHECK(scale_open(10) == 1, "second open while active must be swallowed, not fail");
 
     list_scenario();
+    rows_206_scenario();
 
     printf(fails ? "== %d CHECK(S) FAILED ==\n" : "== ALL CHECKS PASSED ==\n", fails);
     return fails ? 1 : 0;
@@ -399,7 +419,11 @@ static void fw_select(void *lv, int row, int a3, int a4)   /* 0x47d560 */
     int visible = *(int *)((char *)lv + 0xc8);
     int step = *(int *)((char *)lv + 0xe4);
     int nf = first;
-    if (row < first || first + visible < row) {
+    /* the outside test includes row == first+visible (exactly one past the
+     * bottom): the stock select rescrolls there too (0x47d560's
+     * `param_2 == iVar3 -> LAB_4d5c0` branch) - invisible with 14 rows,
+     * it decides whether selecting the LAST row of a 16-row list scrolls */
+    if (row < first || first + visible <= row) {
         if (count < visible) nf = 0;
         else {
             nf = count - visible;             /* the anchor path keeps this */
@@ -490,18 +514,23 @@ static void list_scenario(void)
     CHECK(tr_poked_adapter == (void *)adapter1, "the adapter was identified");
     CHECK(*(tr_vmethod_t *)(adapter1 + 0x30) == (tr_vmethod_t)tr_wrap_cnt,
           "adapter +0x30 poked to tr_wrap_cnt");
-    CHECK(fw_total == 14 && fw_first == 0 && fw_last == 6, "14 rows, window 0..6");
-    CHECK(tr_row_vg[6] != 0 && tr_row_vg[13] == 0, "only the visible rows were created");
+    CHECK(fw_total == 16 && fw_first == 0 && fw_last == 6, "16 rows (build 206), window 0..6");
+    CHECK(tr_row_vg[6] != 0 && tr_row_vg[15] == 0, "only the visible rows were created");
 
     printf("== navigation reaches the custom rows ==\n");
     for (int i = 0; i < 9; i++) fw_next_key(lv1);
     CHECK(*(int *)(lv1 + 0x74) == 9, "9x NEXT reaches row 9 (the first custom row)");
-    CHECK(*(int *)(lv1 + 0xcc) == 7, "window scrolled (rows 7..13, the bottom-anchor path)");
+    CHECK(*(int *)(lv1 + 0xcc) == 7, "window scrolled (rows 7..13: row 7 rescrolled, 8/9 inside)");
     CHECK(tr_row_vg[9] != 0, "row 9's view was created");
     fw_next_key(lv1); fw_next_key(lv1); fw_next_key(lv1); fw_next_key(lv1);
     CHECK(*(int *)(lv1 + 0x74) == 13, "row 13 reachable");
+    CHECK(*(int *)(lv1 + 0xcc) == 7, "rows 9..13 stay inside the 7..13 window");
+    fw_next_key(lv1); fw_next_key(lv1);
+    CHECK(*(int *)(lv1 + 0x74) == 15, "rows 14/15 reachable (FIR char + scrobbler)");
+    CHECK(*(int *)(lv1 + 0xcc) == 9, "selecting row 14 scrolls to rows 9..15");
+    CHECK(tr_row_vg[15] != 0, "row 15's view was created");
     fw_next_key(lv1);
-    CHECK(*(int *)(lv1 + 0x74) == 0, "NEXT wraps 13 -> 0");
+    CHECK(*(int *)(lv1 + 0x74) == 0, "NEXT wraps 15 -> 0");
 
     printf("== activity destroy + rebuild: on_create re-runs at the same addresses ==\n");
     devheap_top = 0;                       /* the activity exit frees the screen */
@@ -512,9 +541,9 @@ static void list_scenario(void)
 
     printf("== PREV on row 0 (the reported trigger) ==\n");
     fw_prev_key(lv2);
-    CHECK(*(int *)(lv2 + 0x74) == 13, "the wrap must reach row 13, not row 8");
-    CHECK(*(int *)(lv2 + 0xcc) == 7, "the window must scroll to rows 7..13");
-    CHECK(fw_last == 13, "row 13 rendered (window 7..13)");
+    CHECK(*(int *)(lv2 + 0x74) == 15, "the wrap must reach row 15, not row 8");
+    CHECK(*(int *)(lv2 + 0xcc) == 9, "the window must scroll to rows 9..15");
+    CHECK(fw_last == 15, "row 15 rendered (window 9..15)");
     CHECK(*(tr_vmethod_t *)(lv2 + 0x8c) == (tr_vmethod_t)lv_passthru,
           "the ENTER pass-through reinstalled on the rebuilt LV");
 
@@ -522,6 +551,109 @@ static void list_scenario(void)
     devheap_top = 0;
     char *lv3 = fw_build_screen();
     fw_prev_key(lv3);
-    CHECK(*(int *)(lv3 + 0x74) == 13, "the next rebuild wraps to 13 too");
-    CHECK(*(int *)(lv3 + 0xcc) == 7 && fw_last == 13, "window 7..13 after rebuild 3");
+    CHECK(*(int *)(lv3 + 0x74) == 15, "the next rebuild wraps to 15 too");
+    CHECK(*(int *)(lv3 + 0xcc) == 9 && fw_last == 15, "window 9..15 after rebuild 3");
+}
+
+/* ---------------- build 206 (report §29.8): rows 14/15 ----------------
+ * The FIR character picker (picker instance #3) and the scrobbler toggle,
+ * end to end against the same fake framework: the picker swap (count/label
+ * through the adapter slots), the opening-release swallow, a real pick via
+ * the tail (fir_apply: state file + the upload helper script + the mute
+ * discipline content), the close (slots restored), the Digital-Filter
+ * cross-row coherence (a shape pick resets firchar to Standard), and the
+ * scrobbler toggle's file/label round-trip. */
+static int file_contains(const char *path, const char *needle)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    static char buf[65536];
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    return !!strstr(buf, needle);
+}
+static int count_str(const char *path, const char *needle)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    static char buf[65536];
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    int c = 0;
+    const char *p = buf;
+    while ((p = strstr(p, needle))) { c++; p += strlen(needle); }
+    return c;
+}
+
+static void rows_206_scenario(void)
+{
+    printf("== build 206: the row labels read live state ==\n");
+    CHECK(row_label(14) == firchar_row_lbl[0], "row 14: Filter Character: Standard (absent file)");
+    CHECK(row_label(15) == scrobble_lbl[0], "row 15: Scrobbler: Off (absent file)");
+
+    printf("== the FIR character picker (row 14) ==\n");
+    firchar_picker_case_worker();
+    CHECK(picker_active == 1, "the picker opened");
+    CHECK(pk == &fir_inst, "the FIR instance owns the screen");
+    CHECK(picker_count(NULL, 0) == 7, "7 entries (safe six + Standard)");
+    CHECK(picker_label(NULL, 0) == firchar_entry_lbl(0), "entry 0 = Standard");
+    CHECK(!memcmp(picker_label(NULL, 1), u"NOS Pulse", sizeof u"NOS Pulse"), "entry 1 = NOS Pulse");
+    CHECK(*(tr_vmethod_t *)((char *)tr_poked_adapter + 0x30) == (tr_vmethod_t)picker_count,
+          "adapter +0x30 swapped to picker_count");
+
+    /* navigate to entry 2 (NOS Mild) through the fake framework's movers.
+     * The fake LV has no +0x9c select method, so picker_open's highlight
+     * call is a no-op - set the selection to entry 0 first, as the real
+     * picker_open does via m9c. */
+    *(int *)((char *)tr_lv + 0x74) = 0;
+    fw_next_key(tr_lv); fw_next_key(tr_lv);
+    CHECK(*(int *)((char *)tr_lv + 0x74) == 2, "NEXT x2 selects entry 2");
+
+    /* the opening ENTER-release is swallowed; the next one picks */
+    struct ev e = { 0, 2, 16 };
+    CHECK(picker_tail(tr_lv, (int)(intptr_t)&e) == 1 && picker_active == 1,
+          "the opening ENTER-release swallowed");
+    CHECK(picker_tail(tr_lv, (int)(intptr_t)&e) == 1, "the real pick handled");
+    CHECK(picker_active == 0, "the picker closed after the pick");
+    CHECK(*(tr_vmethod_t *)((char *)tr_poked_adapter + 0x30) == (tr_vmethod_t)tr_wrap_cnt,
+          "adapter slots restored to the settings list");
+    CHECK(firchar_state() == 2, "the firchar state file holds 2 (NOS Mild)");
+    CHECK(row_label(14) == firchar_row_lbl[2], "row 14's title now NOS Mild");
+
+    printf("== the upload helper script (the vendor sequence + the mute discipline) ==\n");
+    CHECK(count_str(MODDIR "/fir.sh", "echo \"37 0x02\" > $T") == 144,
+          "144 prog_we pulses (128 stage-1 + 16 stage-2 words)");
+    CHECK(count_str(MODDIR "/fir.sh", "echo \"37 0x04\" > $T") == 2,
+          "both stage loops end with the 0x04 ending");
+    CHECK(count_str(MODDIR "/fir.sh", "echo \"37 0x05\" > $T") == 1, "one engage (0x05)");
+    CHECK(file_contains(MODDIR "/fir.sh", "echo \"16 0xFF\" > $T") &&
+          file_contains(MODDIR "/fir.sh", "echo \"17 0xFF\" > $T"), "both channel volumes muted raw");
+    {
+        char exp[128];
+        snprintf(exp, sizeof exp, "amixer -q cset " MIXER " %d", 9 + iir_state());
+        CHECK(file_contains(MODDIR "/fir.sh", exp),
+              "the IIR-cave volume restore baked in (iir = %d)", iir_state());
+    }
+    CHECK(file_contains(MODDIR "/fir.sh", "echo \"32 0x7F\" > $T"), "stage-1 idx 0x7F (word 127) present");
+    CHECK(file_contains(MODDIR "/fir.sh", "echo \"32 0x8C\" > $T"), "stage-2 idx 0x8C (0x80|12, the 0x77CA8D00 slot) present");
+
+    printf("== cross-row coherence: a Digital Filter pick resets firchar ==\n");
+    filt_apply(0);                          /* pick Fast Min-Phase in the filter picker */
+    CHECK(firchar_state() == 0, "firchar back to Standard after a shape pick");
+    CHECK(row_label(14) == firchar_row_lbl[0], "row 14's title back to Standard");
+    firchar_write(3);
+    filt_apply(8);                         /* even the picker's own NOS route resets it */
+    CHECK(firchar_state() == 0, "firchar reset by the stock-NOS pick too");
+    firchar_write(0);                      /* leave the state clean for the next run */
+
+    printf("== the scrobbler toggle (row 15) ==\n");
+    scrobble_case_worker();
+    CHECK(flag_state(MODDIR "/scrobble", 0) == 1, "one tap: the state file = 1");
+    CHECK(row_label(15) == scrobble_lbl[1], "row 15's title: Scrobbler: On");
+    usleep(400 * 1000);                    /* past the 300 ms debounce */
+    scrobble_case_worker();
+    CHECK(flag_state(MODDIR "/scrobble", 0) == 0, "second tap: the state file = 0");
+    CHECK(row_label(15) == scrobble_lbl[0], "row 15's title: Scrobbler: Off");
 }

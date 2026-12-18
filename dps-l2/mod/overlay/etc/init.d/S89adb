@@ -1,0 +1,39 @@
+#!/bin/sh
+# dps-l2-rea: re-enable adb (HiBy disabled it in V1.2 by renaming S90adb ->
+# K90adb, so nothing ever starts adbd).  Same recipe as V1.1's S90adb start
+# case: gadget = mass_storage+adb, adbd respawned via /sbin/adbserver.sh.
+# Build 206: adb is OFF by default - when /data/.dpsmod/adb is absent this
+# script does NOTHING (the stock player keeps managing the USB gadget on its
+# own, so mass storage works exactly as stock V1.3 did without adb).  With
+# the flag present (see S92: the SD-card "adbon" boot flag) the full arm
+# recipe runs and the watchdog keeps the adb function alive.
+
+case "$1" in
+  start)
+    [ -f /data/.dpsmod/adb ] || exit 0
+    [ -d /sys/class/android_usb/android0 ] || exit 0
+    cd /sys/class/android_usb/android0 2>/dev/null || exit 0
+    echo 0 > enable
+    echo 18d1 > idVendor
+    echo d002 > idProduct
+    echo mass_storage,adb > functions
+    echo 1 > enable
+    cd - > /dev/null 2>&1
+    /sbin/adbserver.sh &
+    # keep adb alive: if the player's USB manager rewrites functions to plain
+    # mass_storage (storage mode picked in the USB dialog), re-add the adb
+    # function. DAC mode is left alone (its functions lack mass_storage).
+    ( while sleep 5; do
+        f=$(cat /sys/class/android_usb/android0/functions 2>/dev/null) || continue
+        case "$f" in
+          *adb*) ;;
+          *mass_storage*)
+            echo 0 > /sys/class/android_usb/android0/enable
+            echo mass_storage,adb > /sys/class/android_usb/android0/functions
+            echo 1 > /sys/class/android_usb/android0/enable
+            ;;
+        esac
+      done ) &
+    ;;
+esac
+exit 0

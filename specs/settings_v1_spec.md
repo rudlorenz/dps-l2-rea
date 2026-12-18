@@ -509,6 +509,14 @@ rebuilt-adapter identity fix ships as **`.so` VER 46 / S92 VER 47**
 (the source + the overlay's S92 already carry these; the v3
 firmware pair will ship them).
 
+State after the 2026-12-17/18 build-206 round (report §29.8): one
+delta from the shipped v2 pair — **`.so` VER 47 / S92 VER 48**,
+bundling the FIR personality row 14, the scrobbler row 15 + the 1.4
+daemon rework, the §29.7 wrap fix (VER 46's first flash), the
+`/data/mod` → `/data/.dpsmod` rename (with S92 migration), and the
+adb default-off gate. `update_13_206.upt` md5 `de9fe7a1…`,
+`update_11_206.upt` md5 `f7c63eac…`.
+
 ### 2.7 Settings v1.1: the DSD-Gain-style scale dialogs (rows 9/10)
 
 The IIR and DPLL rows move from cycle/sub-list to the stock

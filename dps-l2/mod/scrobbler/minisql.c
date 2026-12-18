@@ -206,6 +206,19 @@ int ms_newest_row(const char *dbfile, const char *table, uint32_t *cc, struct ms
     }
     if (!root) goto out;
 
+    /* 1.4: an EMPTY table is valid data ("nothing new"), not an error - the
+     * 1.3 caller then mistook the first-ever row for the boot baseline and
+     * silently ignored it (empty-history DBs, and every host test).  A leaf
+     * root with zero cells = empty; anything else is last_row's problem. */
+    {
+        uint8_t *rp = page(&d, root);
+        if (rp && rp[0] == 0x0D && be16(rp + 3) == 0) {
+            if (cc) *cc = change;
+            rc = 0;
+            goto out;
+        }
+    }
+
     int64_t rowid, plen;
     rec = last_row(&d, root, &rowid, &plen);
     if (!rec) goto out;

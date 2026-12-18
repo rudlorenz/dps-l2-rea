@@ -194,6 +194,8 @@ def main():
             for j in range(4):
                 print(f'echo "3{j+1} 0x{(w >> (8*j)) & 0xFF:02X}" > $T')
             print('echo "37 0x02" > $T')
+        print("# stage-1 loop end: drop prog_we (the vendor loader's ending)")
+        print('echo "37 0x04" > $T')
         print('# stage-2 image (16 words, stage bit 0x80)')
         for i in range(16):
             w = STAGE2_WORDS.get(i, 0)
@@ -201,7 +203,8 @@ def main():
             for j in range(4):
                 print(f'echo "3{j+1} 0x{(w >> (8*j)) & 0xFF:02X}" > $T')
             print('echo "37 0x02" > $T')
-        print('echo "37 0x04" > $T   # drop prog_we')
+        print("# stage-2 loop end: the same ending (report 26.3: 'same ending')")
+        print('echo "37 0x04" > $T')
         print('echo "37 0x05" > $T   # engage: prog_en | stage2_even')
 
 

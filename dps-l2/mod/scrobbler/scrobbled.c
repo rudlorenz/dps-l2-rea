@@ -1,39 +1,56 @@
 /*
- * scrobbled - offline scrobbler for the Oriolus DPS-L2 (HiBy x30 platform)
+ * scrobbled 1.4 - offline scrobbler for the Oriolus DPS-L2 (HiBy x30 platform)
  *
  * No player patching: hiby_player writes every track it opens into
  * HISTORY_TABLE of /data/usrlocal_media.db synchronously at track start
  * (lg_music_player_update_history_record -> lg_update_music_db_history_table
- * -> DELETE old row + INSERT, so a (re)started track always gets a new max rowid).
+ * -> DELETE old row + INSERT, so a (re)started track always gets a new max
+ * rowid).
  *
- * Loop (1 s):
- *   - newest HISTORY_TABLE row changed  -> new track started now
- *   - audio being played this second    -> count one second of real playback
- *     (ALSA status if present, else the audio DMA interrupt rate in
- *     /proc/interrupts; pauses / stops are not counted) - see playing_now()
- *   - played >= min(length/2, 240 s) and length >= 30 s -> append one line to
- *     the Audioscrobbler portable log (.scrobbler.log, Rockbox format), which
- *     last.fm / Libre.fm uploaders (e.g. "Open Scrobbler", "rockbox scrobbler
- *     log uploader", web tools) accept.  The line is kept in the player's
- *     internal memory (/data/mod) and delivered to the SD card's
- *     .scrobbler.log whenever a card is in - see "the log" below.
+ * 1.4 rework ("Part B", scrobbler_spec.md §3 - the 1.3 loop woke every
+ * second and hit the SD every 5 s even with nothing happening):
+ *   - EVENT-DRIVEN: inotify watches the media DB and its parent dir; the
+ *     main loop sleeps in poll() until a DB event, a deadline, or (fallback
+ *     when inotify is unavailable) a 5 s/30 s poll tick.  No per-second
+ *     wakeups, no per-second DB stats.
+ *   - the scrobble rule is the fixed "a track played for 30 s is logged"
+ *     (SCROBBLE_S): no min(length/2, 240 s) heuristic, no <30 s length
+ *     pre-rejection (short tracks simply never get there), no `S` skip
+ *     lines - a track abandoned early produces no entry at all.
+ *   - playback accounting is coarse: one 5 s sample (SAMPLE_MS) while a
+ *     track is pending - the audio IRQ counter delta over the interval
+ *     decides whether the whole interval counted.  The scrobble fires
+ *     within +SAMPLE_MS of the threshold; pause/resume still accumulates
+ *     only real playback time.
+ *   - TIMELESS ONLY: every line is written with timestamp 0 and the
+ *     #TZ/UNKNOWN header to <SD>/.scrobbler-timeless.log (queued through
+ *     the pending file first).  The 1.3 clock subsystem (settime.txt, the
+ *     RTC writes, /data/.dpsmod/clock, clock_ok, -n clock-only mode) is
+ *     removed - the stock player owns system time (system_if_set_system_time
+ *     + hwclock -w --utc, kernel rtc hctosys at boot) and this daemon no
+ *     longer touches the clock at all.  Legacy 1.3 scrobbler.pending /
+ *     .scrobbler.log queues are still delivered, unchanged.
+ *   - durability: the internal log is write+flush (no fsync per entry);
+ *     the SD log keeps fsync; the pending queue is fsynced only when an
+ *     entry stays queued; the global sync() calls are gone.
+ *   - housekeeping: a 5 s tick while anything is active (track pending or
+ *     queued entries), 30 s while idle, checks the SD mount edge only
+ *     (2 stats + access); the status log mirrors to the card at most
+ *     every 300 s and only when it changed.
  *
- * Track length: not stored by the player; read from the file header
- * (FLAC, WAV, DSF, DFF, MP3 Xing/VBRI/CBR, M4A/ALAC mvhd) or, for CUE tracks,
- * from end_time - begin_time.
+ * The scrobbler is OFF by default (build 206): S93_scrobbled starts this
+ * daemon only when /data/.dpsmod/scrobble is 1; the Playback Settings row
+ * 15 toggles it live.
  *
- * Clock (the log uses UTC unix timestamps, so the clock must be right):
- *   create settime.txt in the SD card root (e.g. over USB), one line
- *       2026-12-01 18:30            (UTC)
- *       2026-12-01 18:30:00 +03:00  (local time with its UTC offset; also +0300, UTC+3)
- *   Within ~5 s of the card being mounted the system clock and the RTC are set
- *   and the file is replaced by settime_done.txt (or settime_error.txt).
- *   The current time is also saved to /data/mod/clock every hour; if the clock
- *   is ever found behind that (RTC lost power) it is moved forward to it.
+ * Track length: not stored by the player; read best-effort from the file
+ * header (FLAC, WAV, DSF, DFF, MP3 Xing/VBRI/CBR, M4A/ALAC mvhd) or, for
+ * CUE tracks, from end_time - begin_time.  It only fills the log's length
+ * column - it never gates the scrobble.
  *
  * usage: scrobbled [-d db] [-o sd-logfile] [-a alsa-status-glob] [-s sddir]
- *                  [-c clockfile] [-m statedir (/data/mod)] [-n] [-f] [-v]
- *   -n  clock only (no scrobbling)
+ *                  [-m statedir (/data/.dpsmod)] [-f] [-v]
+ *   (host tests: the environment variable SCROBBLED_POLL forces the
+ *    polling fallback, as if inotify init had failed)
  */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -49,10 +66,10 @@
 #include <time.h>
 #include <glob.h>
 #include <signal.h>
+#include <limits.h>
+#include <poll.h>
+#include <sys/inotify.h>
 #include <sys/stat.h>
-#include <sys/time.h>
-#include <sys/ioctl.h>
-#include <linux/rtc.h>
 #include "minisql.h"
 #include "tags.h"
 
@@ -61,6 +78,20 @@ static const char *log_path = NULL;              /* default: SD card, fallback /
 static int verbose = 0;
 static const char *alsa_glob = "/proc/asound/card*/pcm*p/sub*/status";
 
+/* ------------------------------------------------------------- constants */
+/* overridable on the host build (-DSCROBBLE_MS=... on the test command line);
+ * the shipped values are fixed by the spec */
+#ifndef SCROBBLE_MS
+#define SCROBBLE_MS  30000ULL     /* the fixed scrobble rule: 30 s of playback */
+#endif
+#ifndef SAMPLE_MS
+#define SAMPLE_MS    5000         /* playback accounting sample while pending */
+#endif
+#define HOUSE_MS     5000         /* housekeeping tick while active            */
+#define HOUSE_IDLE_MS 30000       /* housekeeping tick while idle              */
+#define BUSY_RETRY_MS 300         /* DB busy (journal) retry backoff            */
+#define RETRY_MS     30000       /* pending-delivery retry while queued        */
+#define MIRROR_MS    300000      /* status log mirror rate limit               */
 
 /* ------------------------------------------------------------------ length */
 
@@ -213,15 +244,20 @@ static int track_length(const char *path, int begin, int end)
  *    the PDMA descriptor interrupt, which ticks ~10x/s only while samples are
  *    streamed and stops on pause/stop.  Whichever irq_names line starts
  *    counting first is used (see playing_now).
- * 3. neither found: count wall-clock time (pauses then count too).            */
+ * 3. neither found: count wall-clock time (pauses then count too).
+ *
+ * 1.4: called once per SAMPLE_MS interval (not per second); the probe window
+ * is time-based (the caller passes probe_expired when the 60 s window ran
+ * out - see the main loop). */
 
 static void slog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static const char *irq_names[] = { "jz-asoc-aic", "pdma_desc", "pdma", NULL };
 static const char *irq_file = "/proc/interrupts";
-static int det_mode = -1;                  /* -1 probing, 0 alsa, 1 irq, 2 wall clock (keeps probing) */
+static int det_mode = -1;                  /* -1 probing, 0 alsa, 1 irq, 2 wall clock */
 static char irq_name[32];
 static unsigned long long irq_last;
 static int irq_rate;                       /* last delta, for the status log */
+static int probe_expired;                  /* set by the caller before playing_now() */
 
 static int alsa_running(void)
 {
@@ -260,15 +296,15 @@ static int irq_count(const char *want, unsigned long long *cnt)
     return ok;
 }
 
-/* 1 = audio is being played this second, 0 = not.
- * Probing: every irq_names line is sampled; the first one that starts counting
- * (highest priority if several do in the same second) becomes the detector.
- * If none exists, or none moves within 60 s of playback start, wall-clock time
- * is counted instead. */
+/* 1 = audio was played during the interval that just ended, 0 = not.
+ * Probing: every irq_names line is sampled per call; the first one that
+ * starts counting becomes the detector.  If none exists, or none moved
+ * within 60 s of playback start (probe_expired), wall-clock time is
+ * counted instead. */
 static int playing_now(void)
 {
     static unsigned long long base[8];
-    static int have[8], probe_s, probed;
+    static int have[8], probed;
     if (det_mode == 0) return alsa_running() > 0;
     if (det_mode == 1) {
         unsigned long long v;
@@ -294,7 +330,7 @@ static int playing_now(void)
     }
     if (det_mode == 2) return 1;
     if (!probed) { probed = 1; slog("playback detection: waiting for an audio interrupt to start counting (%s)", any ? "candidates found" : "none listed"); }
-    if (!any || ++probe_s >= 60) {
+    if (!any || probe_expired) {
         det_mode = 2;
         slog("playback detection: no audio interrupt moved - counting wall-clock time (pauses count too)");
         return 1;
@@ -314,43 +350,37 @@ static void clean(char *s)          /* tabs/newlines would break the log format 
  * storage exports only the SD card(s); /data is a small UBIFS partition on the
  * system NAND, reachable only over adb.  So:
  *   1. every scrobble is first appended to the player's internal memory:
- *        /data/mod/scrobbler.log      permanent copy (trimmed to ~512 KB)
- *        /data/mod/scrobbler.pending  not yet delivered to the SD card
+ *        /data/.dpsmod/scrobbler.log           permanent copy (trimmed to ~512 KB)
+ *        /data/.dpsmod/scrobbler-timeless.pending  not yet delivered to the SD
  *   2. the pending lines are appended to the SD card log as soon as a card is
- *      mounted (right away, or within ~5 s of inserting one later), then the
- *      pending file is removed.  Nothing is lost when playing without a card,
- *      and deleting the SD log after uploading never brings old entries back.
+ *      mounted (right away, or at the next housekeeping tick after inserting
+ *      one), then the pending file is removed.  Nothing is lost when playing
+ *      without a card, and deleting the SD log after uploading never brings
+ *      old entries back.
  *
- * Timestamps (Rockbox convention): the player's clock is not reliable (the RTC
- * loses the time / falls back across reboots), and Last.fm rejects scrobbles
- * dated in the future or more than 2 weeks back.  So:
- *   - clock trusted -> <SD>/.scrobbler.log, #TZ/UTC, real UTC start time
- *   - otherwise     -> <SD>/.scrobbler-timeless.log, #TZ/UNKNOWN, timestamp 0;
- *     uploaders that support timeless logs assign the times themselves (counting
- *     back from the upload, using the track lengths)
- * The clock is trusted only after settime.txt was applied during this boot (and
- * as long as it is not seen jumping backwards), or always with
- * /data/mod/clock_ok (touch it if the clock is known to be right).
+ * Timestamps: 1.4 writes TIMELESS lines only - timestamp 0, #TZ/UNKNOWN; the
+ * uploader assigns the times (counting back from the upload, using the track
+ * lengths).  Legacy 1.3 scrobbler.pending queues (.scrobbler.log, #TZ/UTC)
+ * are still delivered by flush_pending() exactly as before - nothing is
+ * rewritten or migrated.
  *
- * Status log: <state_dir>/scrobbled.log (start, database, now playing, every
- * scrobble or skip with the reason, SD delivery, clock), mirrored to the SD card
- * dpsmod/ folder with the other mod logs.
+ * Status log: /data/.dpsmod/scrobbled.log (start, database, now playing,
+ * every scrobble, SD delivery), mirrored to the SD card .dpsmod/ folder at
+ * most every 300 s and only when it changed.
  */
-#define HDR_TIMED    "#AUDIOSCROBBLER/1.1\n#TZ/UTC\n#CLIENT/DPS-L2 scrobbled 1.3\n"
-#define HDR_TIMELESS "#AUDIOSCROBBLER/1.1\n#TZ/UNKNOWN\n#CLIENT/DPS-L2 scrobbled 1.3\n"
-static const char *state_dir = "/data/mod";                /* -m */
+#define HDR_TIMED    "#AUDIOSCROBBLER/1.1\n#TZ/UTC\n#CLIENT/DPS-L2 scrobbled 1.4\n"      /* legacy queues only */
+#define HDR_TIMELESS "#AUDIOSCROBBLER/1.1\n#TZ/UNKNOWN\n#CLIENT/DPS-L2 scrobbled 1.4\n"
+static const char *state_dir = "/data/.dpsmod";              /* -m */
 static char int_log[256];                                   /* state_dir/scrobbler.log */
 static char pend_timed[256], pend_tless[256];               /* state_dir/scrobbler{,-timeless}.pending */
-static char old_log[256];                                   /* state_dir/../.scrobbler.log (v1.0 fallback) */
 static char stat_log[256];                                  /* state_dir/scrobbled.log */
 #define INT_LOG_MAX  (512 * 1024)
 #define STAT_LOG_MAX (64 * 1024)
 static const char *sd_dir   = "/mnt/sd_0";
-static int clock_trusted;       /* settime.txt applied this boot, or /data/mod/clock_ok */
-static char clock_ok_flag[256]; /* state_dir/clock_ok */
 
 /* status log: always written (not only with -v), one line per event */
 __attribute__((format(printf, 1, 2))) static void slog(const char *fmt, ...);
+static int status_dirty;                    /* set by every slog(): the mirror is due */
 static void slog(const char *fmt, ...)
 {
     struct stat st;
@@ -367,10 +397,11 @@ static void slog(const char *fmt, ...)
     strftime(ts, sizeof ts, "%Y-%m-%d %H:%M:%S", gmtime(&now));
     va_list ap;
     if (f) {
-        fprintf(f, "%s UTC up=%lds%s ", ts, (long)up.tv_sec, clock_trusted ? "" : " (clock untrusted)");
+        fprintf(f, "%s UTC up=%lds ", ts, (long)up.tv_sec);
         va_start(ap, fmt); vfprintf(f, fmt, ap); va_end(ap);
         fputc('\n', f);
         fclose(f);
+        status_dirty = 1;
     }
     if (verbose) { va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap); fputc('\n', stderr); }
 }
@@ -385,8 +416,11 @@ static int sd_mounted(void)
            sd.st_dev != mnt.st_dev && access(sd_dir, W_OK) == 0;
 }
 
-/* header: NULL = none, else written when the file is new/empty */
-static int append_lines(const char *path, const char *buf, size_t n, const char *header)
+/* header: NULL = none, else written when the file is new/empty.
+ * fsync_it: 0 = write+flush+close (internal log), 1 = +fsync (SD log, or
+ * anything that must survive a power cut on its own).  1.4: no global sync()
+ * anywhere - that flushed unrelated playback/SD data. */
+static int append_lines(const char *path, const char *buf, size_t n, const char *header, int fsync_it)
 {
     struct stat st;
     int fresh = stat(path, &st) != 0 || st.st_size == 0;
@@ -394,9 +428,18 @@ static int append_lines(const char *path, const char *buf, size_t n, const char 
     if (!f) { slog("cannot open %s: %s", path, strerror(errno)); return -1; }
     if (header && fresh) fputs(header, f);
     int ok = fwrite(buf, 1, n, f) == n;
-    ok &= fflush(f) == 0 && fsync(fileno(f)) == 0;
+    ok &= fflush(f) == 0;
+    if (ok && fsync_it) ok &= fsync(fileno(f)) == 0;
     ok &= fclose(f) == 0;
     return ok ? 0 : -1;
+}
+
+/* fsync an already-closed file by path (the pending queue that stays
+ * queued after a failed SD delivery) */
+static void fsync_file(const char *path)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) { fsync(fd); close(fd); }
 }
 
 static char *slurp(const char *path, size_t *n)
@@ -425,7 +468,7 @@ static void trim_int_log(void)
     char tmp[sizeof int_log + 8];
     snprintf(tmp, sizeof tmp, "%s.tmp", int_log);
     unlink(tmp);
-    if (p && append_lines(tmp, p + 1, n - (p + 1 - b), HDR_TIMED) == 0) rename(tmp, int_log);
+    if (p && append_lines(tmp, p + 1, n - (p + 1 - b), HDR_TIMELESS, 0) == 0) rename(tmp, int_log);
     free(b);
 }
 
@@ -440,23 +483,27 @@ static int flush_one(const char *pend, const char *name, const char *header)
     else return 0;
     size_t n; char *b = slurp(pend, &n);
     if (!b) return -1;
-    int rc = append_lines(sdlog, b, n, header);
+    int rc = append_lines(sdlog, b, n, header, 1);          /* the SD entry is durable */
     free(b);
     if (rc) return -1;
     unlink(pend);
-    sync();
     slog("delivered %zu bytes -> %s", n, sdlog);
     return 1;
 }
 
-/* status log -> <SD>/dpsmod/scrobbled.log when it changed (called every 60 s) */
+static int flush_pending(void)
+{
+    int a = flush_one(pend_timed, ".scrobbler.log", HDR_TIMED);        /* legacy 1.3 queues */
+    int b = flush_one(pend_tless, ".scrobbler-timeless.log", HDR_TIMELESS);
+    return a < 0 || b < 0 ? -1 : a > 0 || b > 0;
+}
+
+/* status log -> <SD>/.dpsmod/scrobbled.log; called only when dirty, mounted
+ * and MIRROR_MS has passed (or on the card's rising edge) */
 static void mirror_status(void)
 {
-    static off_t last_size = -1;
-    struct stat st;
-    if (log_path || stat(stat_log, &st) || st.st_size == last_size || !sd_mounted()) return;
     char dir[256], dst[300];
-    snprintf(dir, sizeof dir, "%s/dpsmod", sd_dir);
+    snprintf(dir, sizeof dir, "%s/.dpsmod", sd_dir);
     mkdir(dir, 0755);
     snprintf(dst, sizeof dst, "%s/scrobbled.log", dir);
     size_t n; char *b = slurp(stat_log, &n);
@@ -464,195 +511,74 @@ static void mirror_status(void)
     FILE *f = fopen(dst, "w");
     if (f) {
         fwrite(b, 1, n, f);
-        if (fclose(f) == 0) last_size = st.st_size;
+        fclose(f);
+        status_dirty = 0;
     }
     free(b);
 }
 
-static int flush_pending(void)
-{
-    int a = flush_one(pend_timed, ".scrobbler.log", HDR_TIMED);
-    int b = flush_one(pend_tless, ".scrobbler-timeless.log", HDR_TIMELESS);
-    return a < 0 || b < 0 ? -1 : a > 0 || b > 0;
-}
-
-/* v1.0 wrote to /data/.scrobbler.log when no card was in: queue those lines */
-static void migrate_old_log(void)
-{
-    size_t n; char *b = slurp(old_log, &n);
-    if (!b) return;
-    char *out = malloc(n + 1); size_t m = 0;
-    for (char *l = b; out && *l; ) {
-        char *e = strchr(l, '\n'); size_t ln = e ? (size_t)(e - l + 1) : strlen(l);
-        if (*l != '#') { memcpy(out + m, l, ln); m += ln; }
-        l += ln;
-    }
-    if (out && (m == 0 || (append_lines(int_log, out, m, HDR_TIMED) == 0 && append_lines(pend_timed, out, m, NULL) == 0))) {
-        unlink(old_log);
-        slog("migrated %zu bytes from %s", m, old_log);
-    }
-    free(out); free(b);
-    sync();
-}
-
-static void write_entry(const char *artist, const char *album, const char *title, int trk, int len, time_t start, char rating)
+/* every new scrobble is timeless (scrobbler_spec.md §3.3): timestamp 0,
+ * #TZ/UNKNOWN, queued for <SD>/.scrobbler-timeless.log.  No rating/S lines. */
+static int pending_dirty;                   /* an entry is queued, not yet delivered */
+static void write_entry(const char *artist, const char *album, const char *title, int trk, int len)
 {
     char line[2048], tn[12] = "";
-    long ts = clock_trusted ? (long)start : 0;
     if (trk > 0) snprintf(tn, sizeof tn, "%d", trk);
     /* artist album title tracknum length rating timestamp mbid */
-    int n = snprintf(line, sizeof line, "%s\t%s\t%s\t%s\t%d\t%c\t%ld\t\n", artist, album, title, tn, len, rating, ts);
+    int n = snprintf(line, sizeof line, "%s\t%s\t%s\t%s\t%d\tL\t0\t\n", artist, album, title, tn, len);
     if (n < 0 || n >= (int)sizeof line) { slog("entry too long - skipped: %s - %s", artist, title); return; }
     mkdir(state_dir, 0755);
-    append_lines(int_log, line, n, HDR_TIMED);
-    const char *pend = ts ? pend_timed : pend_tless;
-    if (append_lines(pend, line, n, NULL)) slog("cannot queue scrobble in %s", pend);
+    append_lines(int_log, line, n, HDR_TIMELESS, 0);
+    if (append_lines(pend_tless, line, n, NULL, 0)) slog("cannot queue scrobble in %s", pend_tless);
     trim_int_log();
     int d = flush_pending();
-    slog("%s %s - %s [%s] len=%ds ts=%ld -> %s%s", rating == 'L' ? "SCROBBLED" : "logged as skipped (S, not scrobbled):",
-         artist, title, album, len, ts,
-         ts ? ".scrobbler.log" : ".scrobbler-timeless.log",
+    if (d == 1) pending_dirty = 0;
+    else {
+        pending_dirty = 1;                    /* stays queued: make it durable now */
+        fsync_file(pend_tless);
+    }
+    slog("SCROBBLED %s - %s [%s] len=%ds (timeless, ts=0) -> %s%s",
+         artist, title, album, len,
+         ".scrobbler-timeless.log",
          d == 1 ? " (on SD card)" : d < 0 ? " (SD write failed, kept in queue)" : " (queued, no SD card)");
 }
 
-/* ------------------------------------------------------------------ clock */
+/* ------------------------------------------------------------- the DB watch */
 
-static const char *clock_save = "/data/mod/clock";
-#define CLOCK_VALID 1609459200L      /* 2021-01-01 00:00 UTC: earlier = never set */
+static int ifd = -1, wd_db = -1, wd_dir = -1;   /* inotify; ifd < 0 = polling fallback */
+static char db_dir[256], db_base[64];            /* parent dir + basename of db_path */
 
-static int two(const char **s)
+static void inotify_arm(void)
 {
-    if (!isdigit((unsigned char)(*s)[0])) return -1;
-    int v = *(*s)++ - '0';
-    if (isdigit((unsigned char)**s)) v = v * 10 + *(*s)++ - '0';
-    return v;
+    wd_db = inotify_add_watch(ifd, db_path, IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB);
+    wd_dir = inotify_add_watch(ifd, db_dir, IN_CREATE | IN_MOVED_TO | IN_MOVED_FROM | IN_DELETE);
+    if (wd_db < 0)                              /* DB not there (yet): the parent watch sees it appear */
+        slog("db watch: cannot watch %s (%s) - watching the directory only", db_path, strerror(errno));
 }
 
-/* "YYYY-MM-DD HH:MM[:SS] [UTC|GMT|Z][+-HH[[:]MM]]" -> UTC epoch; NULL or error text */
-static const char *parse_time(const char *s, time_t *out)
+/* drain pending inotify events; returns 1 when a DB-related event arrived */
+static int inotify_drain(void)
 {
-    int Y, M, D, h, m, sec = 0, n = 0;
-    while (*s && isspace((unsigned char)*s)) s++;
-    if (sscanf(s, "%4d-%2d-%2d%*[ T]%2d:%2d%n", &Y, &M, &D, &h, &m, &n) < 5 || !n)
-        return "expected YYYY-MM-DD HH:MM[:SS] [+HH:MM]";
-    s += n;
-    if (*s == ':') { s++; if ((sec = two(&s)) < 0) return "bad seconds"; }
-    while (*s == ' ' || *s == '\t') s++;
-    if (!strncasecmp(s, "UTC", 3) || !strncasecmp(s, "GMT", 3)) s += 3;
-    else if (*s == 'Z' || *s == 'z') s++;
-    long off = 0;
-    if (*s == '+' || *s == '-') {
-        int sign = *s++ == '-' ? -1 : 1, oh, om = 0;
-        if ((oh = two(&s)) < 0) return "bad UTC offset";
-        if (*s == ':') s++;
-        if (isdigit((unsigned char)*s) && (om = two(&s)) < 0) return "bad UTC offset";
-        if (oh > 14 || om > 59) return "UTC offset out of range";
-        off = sign * (oh * 3600L + om * 60L);
-    }
-    while (*s && isspace((unsigned char)*s)) s++;
-    if (*s) return "unexpected text after the time";
-    if (Y < 2021 || Y > 2099 || M < 1 || M > 12 || D < 1 || D > 31 || h > 23 || m > 59 || sec > 59)
-        return "date/time out of range";
-    struct tm tm = { .tm_sec = sec, .tm_min = m, .tm_hour = h, .tm_mday = D,
-                     .tm_mon = M - 1, .tm_year = Y - 1900 };
-    time_t t = timegm(&tm);
-    if (t == (time_t)-1) return "invalid date";
-    *out = t - off;
-    return NULL;
-}
-
-/* system clock + RTC (UTC, read back by the kernel at boot: rtc hctosys) */
-static int set_clock(time_t t, char *msg, size_t msz)
-{
-    struct timeval tv = { .tv_sec = t };
-    if (settimeofday(&tv, NULL)) { snprintf(msg, msz, "settimeofday: %s", strerror(errno)); return -1; }
-    const char *rtc = "no RTC device";
-    int fd = open("/dev/rtc0", O_RDONLY);
-    if (fd < 0) fd = open("/dev/rtc", O_RDONLY);
-    if (fd >= 0) {
-        struct tm g;
-        gmtime_r(&t, &g);
-        struct rtc_time rt = { .tm_sec = g.tm_sec, .tm_min = g.tm_min, .tm_hour = g.tm_hour,
-                               .tm_mday = g.tm_mday, .tm_mon = g.tm_mon, .tm_year = g.tm_year,
-                               .tm_wday = g.tm_wday, .tm_yday = g.tm_yday };
-        rtc = ioctl(fd, RTC_SET_TIME, &rt) ? strerror(errno) : "ok";
-        close(fd);
-    }
-    snprintf(msg, msz, "RTC: %s", rtc);
-    return 0;
-}
-
-static void save_clock(void)
-{
-    time_t now = time(NULL);
-    if (now < CLOCK_VALID) return;
-    FILE *f = fopen(clock_save, "w");
-    if (f) { fprintf(f, "%ld\n", (long)now); fclose(f); }
-}
-
-static void restore_clock(void)       /* RTC reset (battery fully drained)? don't go back in time */
-{
-    long saved = 0;
-    FILE *f = fopen(clock_save, "r");
-    if (!f) return;
-    if (fscanf(f, "%ld", &saved) != 1) saved = 0;
-    fclose(f);
-    char msg[128];
-    if (saved >= CLOCK_VALID && time(NULL) < saved && set_clock(saved, msg, sizeof msg) == 0)
-        slog("clock was behind the last saved time (RTC lost time?), moved forward to %ld (%s)", saved, msg);
-}
-
-/* settime.txt in the SD root (vfat lookups are case-insensitive) */
-static void check_settime(void)
-{
-    static const char *names[] = { "settime.txt", "settime.txt.txt" };
-    char path[256], out[256], buf[256], txt[128], msg[160];
-    FILE *f = NULL;
-    for (unsigned i = 0; i < sizeof names / sizeof *names && !f; i++) {
-        snprintf(path, sizeof path, "%s/%s", sd_dir, names[i]);
-        f = fopen(path, "rb");
-    }
-    if (!f) return;
-    size_t n = fread(buf, 1, sizeof buf - 1, f);
-    fclose(f);
-    /* UTF-8 (with/without BOM) or UTF-16LE/BE with BOM (old Notepad "Unicode") */
-    size_t j = 0, i = 0;
-    int step = 1, lo = 0;
-    if (n >= 2 && (uint8_t)buf[0] == 0xFF && (uint8_t)buf[1] == 0xFE) { step = 2; i = 2; lo = 0; }
-    else if (n >= 2 && (uint8_t)buf[0] == 0xFE && (uint8_t)buf[1] == 0xFF) { step = 2; i = 2; lo = 1; }
-    else if (n >= 3 && !memcmp(buf, "\xEF\xBB\xBF", 3)) i = 3;
-    for (; i + (step - 1) < n && j < sizeof txt - 1; i += step) {
-        char c = buf[i + lo];
-        if (c == '\n' || c == '\r') { if (j) break; else continue; }   /* first non-empty line */
-        txt[j++] = c;
-    }
-    txt[j] = 0;
-
-    time_t t;
-    const char *err = parse_time(txt, &t);
-    int ok = !err && set_clock(t, msg, sizeof msg) == 0;
-    if (!ok && !err) err = msg;
-    snprintf(out, sizeof out, "%s/%s", sd_dir, ok ? "settime_done.txt" : "settime_error.txt");
-    FILE *o = fopen(out, "w");
-    if (o) {
-        if (ok) {
-            char ts[64];
-            strftime(ts, sizeof ts, "%Y-%m-%d %H:%M:%S UTC", gmtime(&t));
-            fprintf(o, "clock set to %s from \"%s\" (%s)\r\n", ts, txt, msg);
-        } else {
-            fprintf(o, "\"%s\": %s\r\n", txt, err);
-            if (err != msg)                    /* parse error, not a clock/RTC failure */
-                fputs("format: YYYY-MM-DD HH:MM[:SS] [+HH:MM]   e.g. 2026-12-01 18:30 +03:00\r\n"
-                      "(without an offset the time is taken as UTC)\r\n", o);
+    char buf[4096] __attribute__((aligned(8)));
+    int db_evt = 0, rearm = 0;
+    while (1) {
+        ssize_t n = read(ifd, buf, sizeof buf);
+        if (n <= 0) break;
+        for (char *p = buf; p < buf + n; ) {
+            struct inotify_event *e = (void *)p;
+            if (e->wd == wd_db) db_evt = 1;
+            else if (e->wd == wd_dir && e->len && !strncmp(e->name, db_base, strlen(db_base)))
+                db_evt = 1;                     /* the DB itself, or its -journal */
+            if (e->mask & IN_IGNORED) {         /* the watched file was deleted/moved */
+                if (e->wd == wd_db) wd_db = -1;
+                if (e->wd == wd_dir) wd_dir = -1;
+                rearm = 1;
+            }
+            p += sizeof *e + e->len;
         }
-        fclose(o);
     }
-    unlink(path);
-    sync();
-    if (ok) { save_clock(); clock_trusted = 1; }
-    slog("settime \"%s\": %s%s", txt, ok ? msg : err,
-         ok && !strpbrk(txt + 10, "+-Zz") && !strcasestr(txt, "UTC") && !strcasestr(txt, "GMT")
-            ? " - no UTC offset given, taken as UTC (local time needs e.g. +03:00)" : "");
+    if (rearm) { inotify_arm(); db_evt = 1; }   /* the watch died: look again */
+    return db_evt;
 }
 
 /* ------------------------------------------------------------------- main */
@@ -662,8 +588,10 @@ struct track {
     char path[1024], title[512], album[512], artist[512];
     char dbpath[1024];          /* as stored by the player: "a:\dir\file.flac" */
     const char *source;         /* where artist/title came from */
-    int length, played, done, trk;
-    time_t start;
+    int length, trk;
+    uint64_t played_ms;         /* counted playback time (samples) */
+    uint64_t last_sample_ms;    /* when the last playback sample ran */
+    int done;
 };
 
 /* HISTORY_TABLE columns: 0 id, 1 path, 2 name, 3 album, 4 artist, 5 genre, 6 year,
@@ -704,105 +632,215 @@ static int newest(struct track *t)
 static volatile sig_atomic_t stop;
 static void on_sig(int s) { (void)s; stop = 1; }
 
+static uint64_t mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
 int main(int argc, char **argv)
 {
-    int fg = 0, clock_only = 0, c;
-    while ((c = getopt(argc, argv, "d:o:a:i:s:c:m:nfv")) != -1) switch (c) {
+    int fg = 0, c;
+    while ((c = getopt(argc, argv, "d:o:a:i:s:m:fv")) != -1) switch (c) {
         case 'd': db_path = optarg; break;
         case 'o': log_path = optarg; break;
         case 'a': alsa_glob = optarg; break;
         case 'i': irq_file = optarg; break;
         case 's': sd_dir = optarg; break;
-        case 'c': clock_save = optarg; break;
         case 'm': state_dir = optarg; break;
-        case 'n': clock_only = 1; break;
         case 'f': fg = 1; break;
         case 'v': verbose = 1; fg = 1; break;
-        default: fprintf(stderr, "usage: %s [-d db] [-o log] [-s sddir] [-c clockfile] [-m statedir] [-n] [-f] [-v]\n", argv[0]); return 2;
+        default: fprintf(stderr, "usage: %s [-d db] [-o log] [-a alsa-glob] [-i irqfile] [-s sddir] [-m statedir] [-f] [-v]\n", argv[0]); return 2;
     }
     snprintf(int_log, sizeof int_log, "%s/scrobbler.log", state_dir);
     snprintf(pend_timed, sizeof pend_timed, "%s/scrobbler.pending", state_dir);
     snprintf(pend_tless, sizeof pend_tless, "%s/scrobbler-timeless.pending", state_dir);
-    snprintf(old_log, sizeof old_log, "%s/../.scrobbler.log", state_dir);
     snprintf(stat_log, sizeof stat_log, "%s/scrobbled.log", state_dir);
-    snprintf(clock_ok_flag, sizeof clock_ok_flag, "%s/clock_ok", state_dir);
+    /* the DB's parent dir + basename (for the inotify filters) */
+    {
+        const char *sl = strrchr(db_path, '/');
+        snprintf(db_base, sizeof db_base, "%s", sl ? sl + 1 : db_path);
+        size_t dl = sl ? (size_t)(sl - db_path) : 1;
+        if (dl >= sizeof db_dir) dl = sizeof db_dir - 1;
+        memcpy(db_dir, db_path, dl); db_dir[dl] = 0;
+        if (!db_dir[0]) snprintf(db_dir, sizeof db_dir, "%s", "/");
+    }
     if (!fg && daemon(0, 0)) return 1;
     signal(SIGTERM, on_sig); signal(SIGINT, on_sig);
     mkdir(state_dir, 0755);
 
-    struct track cur = {0}, nt;
-    int have = 0, baseline = 0, last_rc = 99, last_alsa = -1;
-    unsigned tick = 0;
-    time_t last_now = 0;
+    /* the DB watch: inotify, or the polling fallback (host tests can force it
+     * with SCROBBLED_POLL in the environment) */
+    if (!getenv("SCROBBLED_POLL")) {
+        ifd = inotify_init1(IN_CLOEXEC);
+        if (ifd < 0 && (errno == ENOSYS || errno == EINVAL))
+            ifd = inotify_init();                       /* very old libc/kernel fallback */
+        if (ifd >= 0) {
+            /* non-blocking: the drain loop must return to the scheduler once
+             * the current event batch is consumed (a blocking second read
+             * would hang the daemon until the next DB write) */
+            fcntl(ifd, F_SETFL, O_NONBLOCK);
+            inotify_arm();
+        }
+    }
+    int sd_present = sd_mounted();
+    slog("scrobbled 1.4 start: db %s, SD %s (%s), db watch: %s, timestamps: timeless (0)",
+         db_path, sd_dir, sd_present ? "mounted" : "no card yet",
+         ifd >= 0 ? "inotify" : "polling fallback (5 s active / 30 s idle)");
+    if (sd_present) flush_pending();                     /* deliver legacy queues at boot */
 
-    clock_trusted = access(clock_ok_flag, F_OK) == 0;
-    slog("scrobbled 1.3 start%s: db %s, SD %s (%s), timestamps %s", clock_only ? " (clock only)" : "",
-         db_path, sd_dir, sd_mounted() ? "mounted" : "no card yet",
-         clock_trusted ? "real (clock_ok)" : "0 until settime.txt is applied -> .scrobbler-timeless.log");
-    restore_clock();
-    if (!clock_only) migrate_old_log();
+    struct track cur = {0}, nt;
+    int have = 0, baseline = 0, last_rc = 99, last_run = -1;
+
+    /* the baseline: ignore whatever was newest when the daemon started */
+    while (!stop && !baseline) {
+        int rc = newest(&cur);
+        if (rc != last_rc) {
+            if (rc == 1) slog("database ok, newest history row %lld (not scrobbled: was there at start)", (long long)cur.rowid);
+            else if (rc == 0) slog("database ok, history empty");
+            else slog("database not readable yet (rc %d), retrying", rc);
+            last_rc = rc;
+        }
+        if (rc == 1) { cur.done = 1; have = 1; baseline = 1; }
+        else if (rc == 0) baseline = 1;
+        else usleep(500 * 1000);
+    }
+
+    uint64_t now = mono_ms();
+    uint64_t t_sample = now;         /* next playback sample */
+    uint64_t t_house  = now;         /* next housekeeping tick */
+    uint64_t t_dbpoll = now;         /* fallback mode only: next DB poll tick */
+    uint64_t t_busy   = 0;           /* DB busy retry deadline (0 = none) */
+    uint64_t t_retry  = 0;           /* pending delivery retry deadline */
+    uint64_t t_mirror = 0;           /* status mirror deadline (0 = not scheduled) */
+    uint64_t probe_until = 0;        /* wall-clock-detection probe window */
+
     while (!stop) {
-        sleep(1);
-        time_t now = time(NULL);
-        if (last_now && now + 5 < last_now && clock_trusted && access(clock_ok_flag, F_OK)) {
-            clock_trusted = 0;
-            slog("clock jumped back %lds - timestamps untrusted again", (long)(last_now - now));
+        now = mono_ms();
+
+        /* ---- the poll timeout: the earliest deadline */
+        int timeout = HOUSE_IDLE_MS;
+        int active = (have && !cur.done) || pending_dirty;   /* status_dirty does not
+                                              drive the tick rate: with no card it can
+                                              never be cleared, and the mirror has its
+                                              own deadline */
+        if (now >= t_house) timeout = 0;
+        else {
+            timeout = (int)(t_house - now);
+            if (timeout > (active ? HOUSE_MS : HOUSE_IDLE_MS)) timeout = active ? HOUSE_MS : HOUSE_IDLE_MS;
         }
-        last_now = now;
-        if (tick % 5 == 0) { check_settime(); if (!clock_only) flush_pending(); }
-        if (tick % 60 == 30) mirror_status();
-        if (++tick % 3600 == 0) save_clock();
-        if (clock_only) continue;
-        if (!baseline) {                    /* ignore whatever was newest at boot */
-            int rc = newest(&cur);
-            if (rc != last_rc) {
-                if (rc == 1) slog("database ok, newest history row %lld (not scrobbled: was there at boot)", (long long)cur.rowid);
-                else if (rc == 0) slog("database ok, history empty");
-                else slog("database not readable yet (rc %d), retrying", rc);
-                last_rc = rc;
+        if (have && !cur.done) {
+            uint64_t remaining = cur.played_ms >= SCROBBLE_MS ? 0 : SCROBBLE_MS - cur.played_ms;
+            uint64_t want = remaining < SAMPLE_MS ? remaining : SAMPLE_MS;   /* fire at the threshold */
+            if (now >= t_sample || now + want >= t_sample) timeout = 0;
+            else {
+                int to = (int)(t_sample - now);
+                if (to > (int)want) to = (int)want;
+                if (to < timeout) timeout = to;
             }
-            if (rc == 1) { cur.done = 1; have = 1; baseline = 1; }
-            else if (rc == 0) baseline = 1;
-            continue;
         }
-        int rc = newest(&nt);
-        if (rc < 0 && last_rc >= 0) slog("database read failed (rc %d) - retrying", rc);
-        last_rc = rc;
-        if (rc == 1 && (!have || nt.rowid != cur.rowid)) {
-            if (have && !cur.done) {
-                slog("skipped (track changed after %ds of playback, needed %ds): %s - %s",
-                     cur.played, cur.length > 0 ? (cur.length / 2 < 240 ? cur.length / 2 : 240) : 240,
-                     cur.artist, cur.title);
-                if (cur.played >= 5)          /* like Rockbox/Sony: an S line, ignored by uploaders */
-                    write_entry(cur.artist, cur.album, cur.title, cur.trk, cur.length > 0 ? cur.length : cur.played, cur.start, 'S');
+        if (t_busy && now >= t_busy) timeout = 0;
+        else if (t_busy) { int to = (int)(t_busy - now); if (to < timeout) timeout = to; }
+        if (ifd < 0 && t_dbpoll && now >= t_dbpoll) timeout = 0;
+        else if (ifd < 0 && t_dbpoll) { int to = (int)(t_dbpoll - now); if (to < timeout) timeout = to; }
+        if (t_retry && now >= t_retry) timeout = 0;
+        else if (t_retry) { int to = (int)(t_retry - now); if (to < timeout) timeout = to; }
+        if (t_mirror && now >= t_mirror) timeout = 0;
+        else if (t_mirror) { int to = (int)(t_mirror - now); if (to < timeout) timeout = to; }
+        if (timeout < 0) timeout = 0;
+
+        struct pollfd pfd = { .fd = ifd, .events = POLLIN };
+        poll(ifd >= 0 ? &pfd : NULL, ifd >= 0 ? 1 : 0, timeout);
+        if (stop) break;
+        now = mono_ms();
+
+        /* ---- DB events (inotify) or the fallback poll tick */
+        int db_evt = 0;
+        if (ifd >= 0) {
+            if (pfd.revents & POLLIN) db_evt = inotify_drain();
+        } else if (now >= t_dbpoll) {
+            db_evt = 1;                                   /* the polling fallback */
+        }
+        if (ifd < 0)
+            t_dbpoll = now + ((have && !cur.done) ? SAMPLE_MS : HOUSE_IDLE_MS);
+
+        if (db_evt || (t_busy && now >= t_busy)) {
+            t_busy = 0;
+            int rc = newest(&nt);
+            if (rc < 0 && last_rc >= 0) slog("database read failed (rc %d) - retrying", rc);
+            last_rc = rc;
+            if (rc < 0) t_busy = now + BUSY_RETRY_MS;                  /* journal busy: short backoff */
+            if (rc == 1 && (!have || nt.rowid != cur.rowid)) {
+                /* the previous track: abandoned before 30 s -> no entry at
+                 * all (no S lines in 1.4); >= 30 s was written when it crossed */
+                cur = nt; have = 1;
+                cur.played_ms = 0;
+                cur.last_sample_ms = now;
+                t_sample = now + SAMPLE_MS;
+                probe_until = (det_mode == -1) ? now + 60000 : 0;
+                clean(cur.artist); clean(cur.album); clean(cur.title);
+                slog("now playing: %s - %s [%s] #%d len=%ds (from %s; %s)", cur.artist, cur.title, cur.album,
+                     cur.trk, cur.length, cur.source, cur.path);
+                if (!cur.artist[0] || !cur.title[0]) {
+                    slog("skipped (no %s in tags or file name): %s", cur.artist[0] ? "title" : "artist", cur.path);
+                    cur.done = 1;
+                }
             }
-            nt.start = now;
-            cur = nt; have = 1;
-            clean(cur.artist); clean(cur.album); clean(cur.title);
-            slog("now playing: %s - %s [%s] #%d len=%ds (from %s; %s)", cur.artist, cur.title, cur.album,
-                 cur.trk, cur.length, cur.source, cur.path);
-            if (!cur.artist[0] || !cur.title[0]) {
-                slog("skipped (no %s in tags or file name): %s", cur.artist[0] ? "title" : "artist", cur.path);
+        }
+
+        /* ---- the playback sample (5 s while a track is pending) */
+        if (have && !cur.done && now >= t_sample) {
+            uint64_t elapsed = now - cur.last_sample_ms;
+            probe_expired = probe_until && now >= probe_until;
+            int run = playing_now();
+            if (run != last_run) {
+                if (det_mode == 1)
+                    slog("audio %s (%s %d/s)", run ? "playing (counting playback time)" : "stopped/paused (not counted)", irq_name, irq_rate);
+                else
+                    slog("audio output %s", run ? "RUNNING (counting playback time)" : "not running (paused/stopped - not counted)");
+                last_run = run;
+                probe_until = (run && det_mode == -1) ? now + 60000 : probe_until;
+            }
+            if (run) cur.played_ms += elapsed;        /* the whole interval counted (coarse, spec 3.2) */
+            cur.last_sample_ms = now;
+            t_sample = now + SAMPLE_MS;
+            if (cur.played_ms >= SCROBBLE_MS) {
+                write_entry(cur.artist, cur.album, cur.title, cur.trk,
+                            cur.length > 0 ? cur.length : (int)(cur.played_ms / 1000));
                 cur.done = 1;
-            } else if (cur.length > 0 && cur.length < 30) {
-                slog("skipped (shorter than 30 s): %s - %s", cur.artist, cur.title);
-                cur.done = 1;
+                probe_until = 0;
             }
         }
-        if (!have || cur.done) continue;
-        int run = playing_now();
-        if (run != last_alsa) {
-            if (det_mode == 1)
-                slog("audio %s (%s %d/s)", run ? "playing (counting playback time)" : "stopped/paused (not counted)", irq_name, irq_rate);
-            else
-                slog("audio output %s", run ? "RUNNING (counting playback time)" : "not running (paused/stopped - not counted)");
-            last_alsa = run;
+
+        /* ---- housekeeping: the SD mount edge (2 stats + access, no SD I/O) */
+        if (now >= t_house) {
+            int m = sd_mounted();
+            if (m && !sd_present) {                   /* card inserted: deliver + mirror */
+                slog("SD card mounted");
+                if (flush_pending() == 1) pending_dirty = 0;
+                if (status_dirty) mirror_status();
+                if (pending_dirty) t_retry = now + RETRY_MS;
+            }
+            if (!m && sd_present) slog("SD card removed");
+            sd_present = m;
+            t_house = now + (active ? HOUSE_MS : HOUSE_IDLE_MS);
         }
-        if (run) cur.played++;
-        int need = cur.length > 0 ? (cur.length / 2 < 240 ? cur.length / 2 : 240) : 240;
-        if (cur.played >= need) {
-            write_entry(cur.artist, cur.album, cur.title, cur.trk, cur.length > 0 ? cur.length : cur.played, cur.start, 'L');
-            cur.done = 1;
+
+        /* ---- pending delivery retry while queued and mounted */
+        if (t_retry && now >= t_retry) {
+            t_retry = 0;
+            if (pending_dirty) {
+                if (flush_pending() == 1) pending_dirty = 0;
+                if (pending_dirty) t_retry = now + RETRY_MS;
+            }
+        }
+
+        /* ---- the status mirror: dirty + mounted + rate-limited */
+        if (status_dirty && sd_present && !t_mirror) t_mirror = now + MIRROR_MS;
+        if (t_mirror && now >= t_mirror) {
+            t_mirror = 0;
+            if (status_dirty && sd_present) mirror_status();
         }
     }
     slog("stop");

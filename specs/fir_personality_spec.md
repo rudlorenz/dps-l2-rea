@@ -1,9 +1,14 @@
 # FIR personality feature spec ("settings v2" candidate)
 
-Status: **design spec** — nothing built yet. Prerequisites: the v2
-firmware pair passes its device validation (report §31), then one
-**adb-only probe round** (§4) on that pair validates the whole
-delivery route before any code is written. Design source:
+Status: **shipped in build 206** (report §29.8 — `.so` VER 47 / S92
+VER 48, `update_13_206`/`update_11_206`). The owner decided
+straight-to-build: the §4 probe round was skipped and its questions
+(the readback formats, the resume volatility, the RAM readback,
+`/dev/i2c`) transfer to the 206 validation session (§6 of
+`BUILD_206_DEBUG.md` orders them); the menu ships the **safe six**
+per the owner's pick — `zoh8` and `apod_long` stay probe-gated and
+out. One §1 design element changed at implementation time (the
+volume restore — see §3). Design source:
 `dps-l2/mod/gen_fir_personalities.py` (the kernels, Q31 tables, and
 the probe upload scripts are emitted from it). Decode record:
 report §26.3.
@@ -12,7 +17,7 @@ The feature: a sixth custom settings row — **Filter Character** —
 that selects the ES9038PRO's custom-FIR oversampling kernel (the same
 machinery the shipped NOS entry rides, report §25.8/§26.2), from a
 designed lineup: NOS Pulse / NOS Mild / NOS Soft / ZOH / Deep Soft /
-HiBy Ref — plus, after the probe confirms multi-position kernels, a
+HiBy Ref — plus, after a probe confirms multi-position kernels, a
 true linear-phase **Apodizing** filter. Zero kernel changes; both
 shipped kernels (13_205 and 11_205) get the feature with the same
 .so.
@@ -125,7 +130,7 @@ DSD is unaffected by every row (the FIR is bypassed there; response
 = the IIR corner) — personalities are PCM-only, same as the shipped
 NOS.
 
-## 3. Delivery route: userspace push (primary)
+## 3. Delivery route: userspace push (primary — shipped in 206)
 
 The personality apply runs **entirely in the .so** via the proven
 `es9038_test` channel — the vendor loader sequence replicated
@@ -138,6 +143,19 @@ coefficients × 6 single-byte writes = 864 sysfs writes, one
 **never rewritten** — the shipped picker NOS entry keeps its
 device-proven route untouched.
 
+**206 implementation note — the volume restore.** §1's original
+plan saved/restored regs 16/17 via the dmesg single-field readback
+(probe step 1's open question). Shipped instead: the helper script
+ends with `amixer cset 'ES9038_PRO Digital Filter' 9+iir` — the
+device-proven IIR apply cave, whose save/restore reads the driver
+cache (`+0x84`/`+0x8c`; the raw `0xFF` mutes never touch the
+cache), so the restore rewrites the true channel volumes
+deterministically with no readback parsing at all, and re-asserts
+reg 7's iir bits as a side effect. If the 206 validation finds the
+cave does *not* restore regs 16/17 (the one unprobed assumption),
+the dmesg readback path from §1 is the prepared fallback
+(`BUILD_206_DEBUG.md` §1 has the recovery recipe).
+
 Rejected-for-now alternative (recorded for the future): kernel-
 resident tables + dispatch values 13–15 (free in the control's 0..15
 range; the ≈6.3 KB free-space survey §27.3 fits several 512 B
@@ -146,11 +164,13 @@ device-confirmation of each new gap at first use, and no benefit the
 userspace route doesn't already deliver. Revisit only if a
 boot-time-native lineup or a kernel-side resume hook is ever wanted.
 
-## 4. The probe (adb-only, on the flashed v2 pair — no image build)
+## 4. The probe (adb-only — now folded into the 206 validation session)
 
 All steps use `T=/sys/devices/platform/jz-i2c.1/i2c-1/1-0048/es9038_test`,
 the §29.3 instruments, and `dmesg`. Run with playback idle where
-muted.
+muted. The owner's straight-to-build decision skipped the dedicated
+probe round; each step is now a *diagnostic* for the 206 session
+rather than a gate (the shipped menu needs none of them):
 
 1. **Formats & readbacks**: `echo 37 > $T; echo 16 > $T; echo 32 >
    $T` — capture the one-field read printk format (needed for the
@@ -185,65 +205,74 @@ muted.
    revision can do the whole upload natively in C (no sh/dmesg) —
    note the finding either way.
 
-## 5. The feature build (settings v2)
+## 5. The feature build (settings v2 — SHIPPED as build 206)
 
 **Versions**: `.so` VER 47 / S92 VER 48 — the v13 wrap fix (report
 §29.7) took VER 46/47 ahead of this feature (the discipline: every
-functional change bumps both, .so VER + 1 = S92 VER).
+functional change bumps both, .so VER + 1 = S92 VER). Both this
+feature and the scrobbler landed in the same 206 delta.
 
 **UI**: sixth custom row (row 14; `tr_wrap_cnt` bound and
-`row_patches` bounds 14 → 15, one more state-carrying label), opened
-as **picker instance #2** of the struct-driven v12 picker (the v1
+`row_patches` bounds 14 → **16** with the scrobbler's row 15), opened
+as **picker instance #3** of the struct-driven v12 picker (the v1
 spec's instance slot freed when v1.1 made DPLL a scale dialog — the
 instance machinery: entry count, label callback, `cur()`, `apply(i)`
-is instance-agnostic and device-proven). Menu (initial):
-`Standard / NOS Pulse / NOS Mild / NOS Soft / ZOH / Deep Soft /
-HiBy Ref` (+ `Apodizing` after probe step 5, if confirmed). The final
-menu is the owner's pick at build time — the tables are data.
+is instance-agnostic and device-proven). **Menu (shipped, the
+owner's pick)**: `Standard / NOS Pulse / NOS Mild / NOS Soft / ZOH /
+Deep Soft / HiBy Ref` — the safe six; `Apodizing` (and `zoh8`) wait
+for probe steps 4–5 on a confirmed route. State file:
+`/data/.dpsmod/firchar` (index 0..6; **absent = Standard**, the
+image default — write on pick only).
 
 **Apply paths** (all in the .so; tables embedded as C arrays,
-~3 KB for six personalities — or the leaky family computed at
-runtime from `r` if .so size ever matters):
+~3 KB for six personalities, programmatically re-verified against
+the generator at build time):
 
-- *personality pick*: spawn the helper script (the §1 discipline):
-  save regs 16/17 (probe-validated read path) → mute both ← 0xFF →
-  200 ms → stage-1 upload → stage-2 upload → `reg37 0x04` →
-  `reg37 0x05` → 200 ms → restore. v12.3 opening-release swallow +
-  `TR_GET_CHILD`/`orig_tv` title refresh as in every picker.
-- *Standard pick*: `reg37 0x00` + re-`cset` the saved Digital Filter
-  shape value (restores reg 7's shape — FIR_EN(1) cleared the cache's
-  shape bits at engage, so an explicit re-put is required; the stock
-  put path derives reg 7 from the picked value, not the stale cache).
-- *cross-row coherence*: picking any shape (values 0–7) in the
-  Digital Filter picker disengages the custom FIR via the stock
-  restore branch (`j 0x8034bc60`, decoded §26.3) — the kernel does
-  the work; the .so (which drives that picker) only sets the
-  firchar row's state/title back to Standard. The picker's own NOS
-  entry (8) keeps its device-proven cave route; the firchar row's
-  `NOS Pulse` is the userspace twin (identical words) — both stay
-  selectable, the row title tracks the last route used. IIR /
-  DPLL / reg-13 rows are orthogonal (reg 7 [2:1], reg 12, reg 13)
-  and work unchanged under any personality.
-- *state*: `/data/mod/firchar` (index; **absent = Standard**, the
-  image default — write on pick only, the A2l-defaults discipline).
-- *boot reapply*: after the existing rows' reapply, if firchar ≠
-  Standard: re-run the upload + engage (mutes included — boot is
-  silent anyway). Note the driver never touches reg 37 on its own
-  except through the FIR Filter kcontrol (nobody drives it), so a
-  Standard state needs no reapply.
-- *suspend/resume*: pending probe step 7. If volatile: v2.1
-  options are (a) a resume-detection decode round (the driver's
-  resume burst is the natural hook target — kernel-side, or a
-  player-side path the .so already sees), or (b) documented
-  manual re-pick, matching whatever the NOS volatility test
-  settles on. Not a launch blocker either way; the probe decides.
+- *personality pick* (shipped): regenerate + `sh()` the helper
+  script (`/data/.dpsmod/fir.sh`): mute regs 16/17 raw ← `0xFF` →
+  200 ms → stage-1 upload → `reg37 0x04` → stage-2 upload →
+  `reg37 0x04` → `reg37 0x05` (engage) → 200 ms → the IIR-cave
+  volume restore (§3's implementation note — the driver cache
+  supplies the true volumes). v12.3 opening-release swallow +
+  close rebuild title refresh as in every picker.
+- *Standard pick* (shipped): raw `reg37 0x00` + the same IIR cave —
+  the raw engage never touched the driver cache (unlike the kernel's
+  FIR_EN kcontrol path, which clears the cache's shape bits), so the
+  cave re-asserts reg 7 from the user's own shape + iir state with
+  its own mute discipline. No same-value-`cset` question anywhere.
+- *cross-row coherence* (shipped): picking anything in the Digital
+  Filter picker (shapes 0–7 **and** its own NOS) resets the firchar
+  state/title to Standard — the kernel re-routes oversampling, so
+  the custom table is no longer what plays. The picker's NOS entry
+  keeps its device-proven cave route; the firchar row's `NOS Pulse`
+  is the userspace twin (identical words). Known cosmetic edge:
+  after the picker's own NOS, firchar Standard lands on shape 0
+  (the kernel's NOS engage cleared the cache shape bits) — re-pick
+  the shape once. IIR / DPLL / reg-13 rows are orthogonal (reg 7
+  [2:1], reg 12, reg 13) and work unchanged under any personality.
+- *state*: `/data/.dpsmod/firchar` (index; **absent = Standard**,
+  the image default — write on pick only, the A2l-defaults
+  discipline).
+- *boot reapply*: after the reg-13 block, if firchar ≠ Standard:
+  re-run the upload + engage (mutes included — boot is silent
+  anyway). The driver never touches reg 37 on its own except
+  through the FIR Filter kcontrol (nobody drives it), so a Standard
+  state needs no reapply.
+- *suspend/resume*: unprobed (the probe round was skipped). Reg 37
+  is RAM-volatile by expectation — after a resume the chip may
+  silently fall back to the built-in shape until the next re-pick
+  or cold boot (the row title keeps the personality; documented in
+  `BUILD_206_DEBUG.md` §1, and the standing NOS-resume open item in
+  report §31 covers the same question). Future options if the 206
+  session confirms volatility: a resume-detection decode round, or
+  the documented manual re-pick.
 
-**Validation** (the standard ladder): probe §4 → build VER 46/S92
-47 → `nix flake check` (the scale harness unchanged unless the
-firchar worker grows new idioms — if it does, extend the harness
-with the worker's echo/cset sequence against the fake logger) →
-flash → adb: reg 37 readback `0x05` when engaged, dmesg upload-line
-audit, reg-7 iir bits intact, picker round-trips → listening
+**Validation**: `nix flake check` (the harness gained the full 206
+scenario set — picker instance #3 end-to-end, the upload-script
+content audit, the cross-row reset — report §29.8) → flash → adb:
+reg 37 readback `0x05` when engaged / `0x00` at Standard, the dmesg
+upload-line audit, the stuck-muted recovery check, reg-7 iir bits
+intact, picker round-trips → listening
 rounds vs the picker NOS and the shape filters.
 
 ## 6. Risks and unknowns

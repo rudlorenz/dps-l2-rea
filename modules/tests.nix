@@ -50,6 +50,23 @@
           grep -q "ALL CHECKS PASSED" $out
         '';
 
+      # scrobbled 1.4 (build 206) semantic gate: the Part B rework run
+      # on the host against a real SQLite DB + a fake interrupt file -
+      # the inotify event path, the fixed 30 s rule, no-S-line
+      # abandonment, pause accounting, the polling fallback, and the
+      # greps for the removed 1.3 clock machinery (scrobbler_spec §3.7).
+      # ~45 s (the fallback scenario waits out the idle 30 s DB poll).
+      checks.scrobbler-host = pkgs.runCommand "scrobbler-host-check"
+        {
+          nativeBuildInputs = [ pkgs.gcc pkgs.python3 ];
+        }
+        ''
+          # the whole scrobbler dir (the script cds to its own directory
+          # and compiles the sources next to it)
+          bash ${../dps-l2/mod/scrobbler}/host_test.sh > $out
+          grep -q "ALL SCROBBLER HOST CHECKS PASSED" $out
+        '';
+
       # Manual run: the full framework-call log on stdout.
       apps.scale-harness = {
         type = "app";

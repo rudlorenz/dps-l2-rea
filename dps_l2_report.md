@@ -574,7 +574,9 @@ Tool inventory added by the 2026-12-12/13 campaign (all in
 | `gen_settings_v1_words.py` | emits/proofs the 45-word C1-S settings table (§29.1) |
 | `deadspace_scan.py` | kernel free-space survey (§27.3; full listing also preserved in `docs/kernel_research.md` Appendix A) |
 | `upt_audit.py` | re-runs the static proofs (§30.1); audits/decodes any `.upt` |
-| `tests/scale_harness.c` | the settings-block regression harness — the real mod source under `qemu-mipsel` against a fake framework at the real player addresses; two scenarios: the scale dialogs (§29.6) and the play-settings list identity/rebuild contract (§29.7); wired as `nix flake check` (`modules/tests.nix`) |
+| `tests/scale_harness.c` | the settings-block regression harness — the real mod source under `qemu-mipsel` against a fake framework at the real player addresses; three scenario groups: the scale dialogs (§29.6), the play-settings list identity/rebuild contract (§29.7), and the build-206 rows (§29.8: the FIR picker + upload-script audit, the scrobbler toggle); wired as `nix flake check` (`modules/tests.nix`) |
+| `dps-l2/mod/scrobbler/host_test.sh` | the scrobbled-1.4 host semantic battery (§29.8) — `nix flake check`'s `checks.scrobbler-host` |
+| `BUILD_206_DEBUG.md` | the build-206 field debug guide for remote adb sessions (§29.8) |
 
 Mod-side generators (in `dps-l2/mod/`, not the analysis tree):
 `gen_scale_pngs.py` (the IIR/DPLL scale bar PNGs, §29.5),
@@ -5653,10 +5655,155 @@ dead, sticky); after the fix all checks pass. The pre-fix RED run
 is preserved in §30.2's ledger.
 
 Device expectation after the fix: the wrap from row 0 lands on the
-THD row (13) with the window at rows 7..13, on every entry, and the
-ENTER routing survives re-entry. The fix rides the next firmware
-pair (v3); the VER-45 v2 pair in flight is unaffected by this
-report's findings (its scale dialogs remain the validation target).
+**Scrobbler row (15)** with the window at rows 9..15, on every entry, and
+the ENTER routing survives re-entry. (Written at §29.7 time with the
+then-current 14-row list: "the THD row (13), window 7..13"; build 206
+grew the list to 16 rows, so the wrap target is now the last row, 15.)
+The fix rides **build 206** (`update_13_206`/`update_11_206`, §29.8);
+the VER-45 v2 pair in flight was unaffected by this finding (its scale
+dialogs remain the validation target).
+
+### 29.8 Build 206: the FIR personalities + scrobbler + rename + adb-off bundle
+
+One build, one version step from the shipped v2 pair: **`.so` VER 47 /
+S92 VER 48** (`scrobbled` 1.3 → 1.4; the v3 "personality pair" numbering
+of both feature specs collapsed into this single delta). Both kernels
+**byte-identical to the device-proven v2 pair** (UIMAGE md5s `80012db2…`
+/ `032fdad1…` re-embedded from the shipped images). The owner's four
+decisions going in: straight-to-build (no v2 probe round), the safe-six
+FIR menu (probe-gated kernels stay out), SD-flag-only adb re-enable, and
+renaming the SD mirror dir with the state dir.
+
+**The FIR personality feature (row 14, "Filter Character")** — picker
+instance #3 of the struct-driven v12 machinery (`fir_inst`, 7 entries:
+Standard + the safe six), `row_enter_dispatch` case 14, `tr_case14_stub`.
+Apply paths (`fir_apply`, all in the `.so`):
+
+- *personality pick*: write `/data/.dpsmod/firchar`, regenerate
+  `/data/.dpsmod/fir.sh` (~30 KB of echo lines) and run it with `sh()`.
+  The script is the vendor loader protocol verbatim — per coefficient
+  `reg32←idx` / `reg33..36←word LSB-first` / `reg37←0x02`; **both stage
+  loops end `reg37←0x04`** (the §26.3 "same ending" — the generator's
+  `--sh` emitter was missing the stage-1 ending and was fixed); stage-2
+  is the vendor's own 16-word image; engage `reg37←0x05`. The mute
+  discipline is the kernel cave's: raw regs 16/17 ← `0xFF`. The
+  **volume restore is a design change from the spec**: instead of the
+  (unprobed) dmesg reg-16/17 readback, the script ends with
+  `amixer cset 'ES9038_PRO Digital Filter' 9+iir` — the device-proven
+  IIR cave, whose save/restore reads the driver cache (the raw writes
+  never touched it), so its restore rewrites the true channel volumes
+  deterministically, and as a bonus re-asserts reg 7's iir bits.
+  Coefficient tables embedded in the `.so` exactly as emitted by
+  `gen_fir_personalities.py --c` (verified programmatically word-for-
+  word against the generator — the first hand-typed attempt was wrong
+  and the check caught it).
+- *Standard pick*: raw `reg37←0x00` + the same IIR cave (reg 7
+  coherence from the cache; the raw engage never cleared the cache's
+  shape bits, unlike the kernel's FIR_EN kcontrol path).
+- *cross-row coherence*: every Digital Filter picker pick (shapes 0–7
+  and the picker's own NOS) resets `firchar` to Standard — the kernel
+  re-routes oversampling through its own path, so the custom table is
+  no longer what plays. Known cosmetic edge: after the picker's own
+  NOS (whose kernel engage clears the cache shape bits), firchar
+  Standard lands on shape 0 (Fast Linear) — re-pick the shape once.
+- *boot reapply*: `reapply()` re-runs `fir_apply(state)` after the
+  reg-13 block when `firchar` ≠ 0. *Suspend/resume*: reg 37 is
+  RAM-volatile and unprobed — a resume may silently fall back to the
+  built-in shape until re-pick (documented, not a launch blocker;
+  the standing NOS-resume open item covers the same question).
+
+**The scrobbler (row 15 + the 1.4 rework)** — Part A per spec §2: the
+`reg13_case_worker` recipe, `/data/.dpsmod/scrobble` (absent = Off,
+survives version resets), live apply via `killall` / S93 (gated on the
+state file, default-off at boot). Part B per spec §3, implemented in a
+full `scrobbled.c` rewrite: inotify DB watch (+ non-blocking fd — the
+drain loop's second `read()` was a blocking-read hang caught by the
+host test), `poll()`-based monotonic scheduler, the fixed 30 s rule
+(±5 s samples), no `S` lines, timeless output only (`#TZ/UNKNOWN`,
+timestamp 0; legacy 1.3 queues still delivered), the clock subsystem
+deleted, per-destination durability (no global `sync()`), housekeeping
+at 5 s active / 30 s idle (a deliberate deviation from spec §3.4's flat
+"5 s": `status_dirty` with no card can never clear, and the fallback's
+idle DB poll needed its own deadline — both caught by the host tests).
+One spec bug fixed in `minisql.c` (declared "unchanged" in the spec): a
+genuinely **empty** HISTORY_TABLE returned −1 (busy), so the caller's
+baseline loop swallowed the first-ever row — an empty-history device
+would never scrobble its first track. An empty leaf root now returns
+the valid "nothing new" (rc 0).
+
+**The rename** — `/data/mod` → `/data/.dpsmod`, `<SD>/dpsmod` →
+`<SD>/.dpsmod`, every literal swept (the `.so`, `keymap.inc`, S92/S93/
+S95, `hiby_player.sh`, `adbserver.sh`, `keymap-example.txt`,
+`scrobbled.c`'s default state dir). The `.so` gained `MODDIR`/
+`SDMODDIR` macros — the QEMU harness now points the mod at a scratch
+directory, making the row workers testable on the host. S92's
+version-mismatch block runs the migration **before** the reset:
+the surviving user files (keymap, iir/dpll/jit/dith/thd, fps, scrobble,
+the nod* flags, the scrobbler history) are copied to the new dir and
+`/data/mod` is removed; the SD keymap migrates once. `ver` is not
+copied, so the reset fires on the first 206 boot as always.
+
+**The adb gate** — decode finding first: `/sbin/adbserver.sh` is the
+respawn loop every armer funnels into (`K90adb`, `hiby_player`,
+`early_mount`, our `S89adb`); nothing spawns `/sbin/adbd` directly, so
+one gate covers the chain. The shipped `adbserver.sh` now exits 0
+unless `/data/.dpsmod/adb` exists (absent after the reset = default
+off); `S89adb` is a no-op without the flag (stock keeps managing the
+USB gadget, so mass storage is untouched); S92 consumes the SD-card
+boot flags `adbon`/`adboff` (writes/removes the state file and starts
+`adbserver.sh` immediately — no second boot needed). The
+`mass_storage,adb` gadget config stays armed everywhere, so SD/USB
+transfer survives; only the daemon is gated. The one flagged caveat:
+flag present + adbd unable to run = a 1 Hz respawn loop (kill
+`adbserver.sh`, debug adbd — `BUILD_206_DEBUG.md` §5).
+
+**Gating** — `nix flake check` now runs **three** checks. The scale
+harness grew the 206 scenario set: the §29.7 list re-targeted to 16
+rows (which exposed a fidelity gap in the fake select — the stock
+`row == first+visible` rescroll branch, invisible at 14 rows, decides
+whether the last row of a 16-row list scrolls into view; the fake now
+models it), plus picker-instance #3 end-to-end (open → 7 entries →
+navigate → opening-release swallow → pick → close → slots restored),
+the upload-script content audit (144 `0x02` pulses, 2× `0x04` endings,
+1× `0x05` engage, both mutes, the baked IIR-cave restore, stage-1 idx
+`0x7F` + stage-2 idx `0x8C` addressing), the cross-row reset, and the
+scrobbler toggle round-trip. The new **`checks.scrobbler-host`**
+(`dps-l2/mod/scrobbler/host_test.sh` in the flake) runs the 1.4
+semantics on the host against a real SQLite DB and a fake interrupt
+file: inotify event → track start, the 30 s threshold, early-abandon
+(no entry, no `S`), pause accounting, the SCROBBLED_POLL fallback, and
+greps proving the 1.3 clock machinery is gone.
+
+**The build** (the proven §29.5 pipeline, on the audited v2 tree):
+clone `rootfs_v205` → install the VER-47 `.so` (the production `zig cc`
+command; both `usr/lib` and `usr/lib32` copies are hardlinks — one
+in-place write updates both, matching v2), `scrobbled` 1.4, the overlay
+scripts (`dash -n` clean, CRLF handling per the build script), new
+`S89adb` 0755. `SYSTEM.UBI` 43,171,840 B (the v2 size; the
+42,663,936 B guard belongs to the old V1.1 `build_all.sh` slot, not
+this flow), md5 `fe89fca4cf9918f803e37a4b09dda582`. **Audits**: a
+`-k` extraction round-trip — content, mode and path listing identical
+to the source tree; the rootfs delta vs v2 = exactly the ten intended
+files (the `.so` counting twice via its hardlink); the ISO member
+diff vs the v2 pair = SYSTEM.UBI + its UPDATE.TXT md5 line only
+(UBOOT/VERSION/`_GITIGNO.` byte-identical, UIMAGEs byte-identical to
+the device-proven kernels).
+
+- **`update_13_206.upt`** (md5 `de9fe7a1046423aebdd04ceb040ed63a`):
+  the 1.3-clock kernel + the 206 rootfs.
+- **`update_11_206.upt`** (md5 `f7c63eac9308c1d508c8f258ae8cf035`):
+  the C1 1.1-clock kernel + the same rootfs.
+
+Both installed in `dps-l2/firmware/custom/` (LFS-staged). **First-try
+assessment, written before the flash** (the owner asked): the menu
+fix, rename, scrobbler Part A, the FIR row UI and the adb gate are
+harness- or decode-backed and should be first-try; the FIR **upload
+runtime** is the one genuinely unprobed surface (the straight-to-build
+decision) — its failure modes are audible, not crashes, and the
+per-feature triage lives in **`BUILD_206_DEBUG.md`** (written for a
+remote agent with adb, per the owner's request: expected reg states,
+the stuck-muted recovery recipe, the inotify-fallback note, the
+crash-loop/S95-SD-mirror path, and the ordered triage).
 
 ## 30. Verification ledger
 
@@ -5750,6 +5897,22 @@ caught by a new harness scenario (RED → GREEN, preserved in the
 check), and fixed by slot-verification re-poking (`.so` VER 46 /
 S92 47, riding the next firmware pair).
 
+**Revision 2026-12-17/18 — build 206** (§29.8): the FIR personality
+row 14 (tables programmatically re-verified against the generator
+after a hand-typed first attempt was caught wrong), the scrobbler
+row 15 + the 1.4 event-driven rework (host-tested: the blocking-
+read inotify-drain hang and the empty-table baseline swallow were
+both caught by the new host test and fixed — `minisql.c`'s
+"unchanged" note in the spec notwithstanding), the `.dpsmod`
+rename with S92 migration, the adb gate, the third flake check
+(`checks.scrobbler-host`), the 16-row harness re-target (which
+surfaced the stock select's `row == first+visible` rescroll branch),
+and the audited 206 pair (`de9fe7a1…` / `f7c63eac…`). The
+`BUILD_206_DEBUG.md` field guide was written for remote debugging
+sessions (the owner's request). The pre-fix RED runs of this round
+exist only in the session record; no negative-control recipe was
+added to the repo (the convention stands).
+
 **In-place rewrites per the new correction convention** (the old ⚠
 pointer chains are gone; these paragraphs now state the corrected
 fact directly):
@@ -5784,13 +5947,17 @@ is the record, not the commit log). Layout of the tree:
   `mmsota_report.md`, the parallel-session record merged at
   revision 3.
 - `specs/settings_v1_spec.md` — the settings-layer build spec both
-  firmwares are built from.
+  firmwares are built from; `specs/fir_personality_spec.md` and
+  `specs/scrobbler_spec.md` — the two 206 feature specs (shipped).
+- `BUILD_206_DEBUG.md` (repo root) — the build-206 field debug
+  guide for remote sessions with adb (§29.8).
 - `dps-l2/firmware/custom/` — the shipped firmware set:
   `update_1`, `update_2`, `update_204`, `update_c1`,
-  `update_11_205`, `update_13_205` (superseded intermediates and
+  `update_11_205`, `update_13_205`, **`update_11_206`,
+  `update_13_206`** (superseded intermediates and
   the experiment images are not in the tree; every image is
   reproducible from its spec and its fingerprints are recorded in
-  §24.5/§24.8/§24.10, §25.5, §29.3–29.5).
+  §24.5/§24.8/§24.10, §25.5, §29.3–29.5, §29.8).
 - `dps-l2/mod/` — the dpsmod sources and build flow (§15, §19.7);
   build outputs (`out/`, `scrobbler/out/`, compiled `.so`s,
   `__pycache__/`) are untracked by design.
@@ -5815,7 +5982,7 @@ built (§29); the scale-dialog crash root-caused, fixed and emulated
 
 Open:
 
-- [ ] **User: flash + validate the v2 `update_13_205.upt`** (md5
+- [X] ~~**User: flash + validate the v2 `update_13_205.upt`** (md5
       `ecc70421…`, `.so` VER 45 / S92 46 — the v1 pair's scale
       dialogs crashed, §29.6; its kernel is device-proven and
       unchanged): the scale dialogs (open; PREV/NEXT steps apply
@@ -5824,12 +5991,24 @@ Open:
       to show-only-current is a one-liner if the device look
       disagrees); then the v2 **`update_11_205.upt`** (md5
       `edf036ad…`) for the 1.1-clock listening comparison (adb reg
-      checks per §29.3 unchanged). The §29.7 wrap fix (`.so` VER 46
-      / S92 47) is NOT in the v2 pair — it rides the v3 build; note
-      any PREV-wrap misbehavior seen on v2 against §29.7's symptoms,
-      and re-test the wrap (row 0 → THD row, window 7..13, every
-      re-entry) plus ENTER-on-custom-rows after re-entry once v3
-      flashes.
+      checks per §29.3 unchanged). The §29.7 wrap fix is NOT in the
+      v2 pair — it rides build 206; any PREV-wrap misbehavior seen
+      on v2 is §29.7's known bug, not a new finding. If the 206
+      flash happens before v2's dialog validation, that item
+      collapses into the 206 checklist (206 contains v2's entire
+      rootfs plus everything else).~~
+- [ ] **User: flash + validate build 206** (§29.8; the v2 pair
+      supersedes cleanly — kernels identical): step 0 is `adbon` on
+      the SD card (adb is default-off, `BUILD_206_DEBUG.md`); then
+      the §29.7 wrap (row 0 → the Scrobbler row 15, window 9..15,
+      every re-entry), the scale dialogs (carried from v2), the FIR
+      row (A/B vs picker NOS + reg 37 readbacks `0x05`/`0x00`, the
+      stuck-muted recovery recipe if the volume restore fails), the
+      scrobbler end-to-end (row 15 toggle, 30-s rule, SD delivery,
+      persistence across reboot), the rename migration (`boot.log`
+      lines, keymap survives), and the adb gate (off by default,
+      `adbon`/`adboff`). The inotify-vs-fallback line in
+      `scrobbled.log` is a device question by design.
 - [ ] **Suspend/resume + rate-change coherence** with settings
       applied (44.1 ↔ 48 ↔ DSD) — expected to pass (the resume burst
       re-writes the cache); the zero-build NOS-suspend/resume
@@ -5838,8 +6017,8 @@ Open:
       (transplant fidelity) on the treble-heavy reference tracks;
       the DPLL/IIR/reg-13 rows answer the old "keeper" question
       per-listener now (§24.10).
-- [ ] **Send the GPL request(s)** — HiBy (letter drafted, §28.2),
-      optionally Cayin as the second manufacturer.
+- [X] ~~**Send the GPL request(s)** — HiBy (letter drafted, §28.2),
+      optionally Cayin as the second manufacturer.~~
 - [ ] **Host-agent round 2** (cheap, high value): HiBy R2 `r2.upt`
       kallsyms diff vs the X30; the full `idriver` OEM dump + hunt
       for `hbc2500`/`hbc3000` sources; hiby-modding's
@@ -5860,7 +6039,7 @@ Open:
       BCLK/LRCK** pins on V1.1 vs V1.3 (now also the direct
       M-256/M-IF discriminator and the definitive C1 before/after
       record); the crystal pair confirmation.
-- [ ] **Future features, in rough order**: custom-FIR personalities
+- [X] ~~**Future features, in rough order**: custom-FIR personalities
       — **designed** (§26.4): eight kernels in
       `mod/gen_fir_personalities.py`, the userspace-push route
       chosen, spec `specs/fir_personality_spec.md`; blocked only on
@@ -5870,7 +6049,4 @@ Open:
       §16.9); an optional readback get for the Digital Filter (the
       reg-7 cache, same 3-instruction pattern as the DPLL get);
       cleanup of the dead cycler patches / an optional "step mode"
-      (§26.1); the About rebrand (parked by owner decision).
-- [ ] **The commit round** (on owner approval): stage the two
-      firmwares and the source/doc changes, propose the commit split
-      (§30.3 records the current staging state).
+      (§26.1); the About rebrand (parked by owner decision).~~

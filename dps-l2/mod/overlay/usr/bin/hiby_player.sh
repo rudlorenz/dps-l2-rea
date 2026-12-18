@@ -1,17 +1,17 @@
 #!/bin/sh
 # DPS-L2 mod: stock script + LD_PRELOAD libdpsmod (filters/NOS menu).
 #
-# Self-test after a new flash (S91_dpsmod resets /data/mod/stage to 1):
+# Self-test after a new flash (S91_dpsmod resets /data/.dpsmod/stage to 1):
 #   stage 1: stock player, output logged, scrobbler running
 #   stage 2: libdpsmod loaded, does nothing        (mode 0)
 #   stage 3: libdpsmod code patches only           (mode 1)
 #   stage 4: libdpsmod label hooks only            (mode 2)
 #   stage 5: libdpsmod everything                  (mode 3)
 # A stage passes if the player survives 90 s (then the board reboots into the next
-# stage); it fails if the player exits earlier. Results: /data/mod/results, mirrored
-# with all logs to /mnt/sd_0/dpsmod/. Afterwards the best passing mode is used.
+# stage); it fails if the player exits earlier. Results: /data/.dpsmod/results, mirrored
+# with all logs to /mnt/sd_0/.dpsmod/. Afterwards the best passing mode is used.
 # Normal run keeps the safety net: 2 player exits < 90 s in a row -> mods disabled.
-# Manual kill switch: touch /data/mod/disable
+# Manual kill switch: touch /data/.dpsmod/disable
 
 killall    hiby_player    &>/dev/null
 killall -9 hiby_player    &>/dev/null
@@ -22,16 +22,16 @@ killall -9 batd    &>/dev/null
 /usr/bin/batd -v -s -t5 -o /mnt/sd_0/batlog.txt &
 fi
 
-M=/data/mod
+M=/data/.dpsmod
 LIB=/usr/lib/libdpsmod.so
 mkdir -p $M
 up() { cut -d. -f1 /proc/uptime; }
 log() { echo "$(date) up=$(up)s $*" >> $M/boot.log; }
-tosd() { [ -d /mnt/sd_0 ] && mkdir -p /mnt/sd_0/dpsmod && nice -n 19 cp $M/*.log $M/results $M/mode $M/crashcount /mnt/sd_0/dpsmod/ 2>/dev/null
-        [ -f /mnt/sd_0/dpsmod/keymap-example.txt ] || cp /usr/share/dpsmod/keymap-example.txt /mnt/sd_0/dpsmod/ 2>/dev/null; sync; }
-# diagnostics snapshot -> $M/diag.log (mirrored to SD dpsmod/diag.log by tosd); raw /proc
+tosd() { [ -d /mnt/sd_0 ] && mkdir -p /mnt/sd_0/.dpsmod && nice -n 19 cp $M/*.log $M/results $M/mode $M/crashcount /mnt/sd_0/.dpsmod/ 2>/dev/null
+        [ -f /mnt/sd_0/.dpsmod/keymap-example.txt ] || cp /usr/share/dpsmod/keymap-example.txt /mnt/sd_0/.dpsmod/ 2>/dev/null; sync; }
+# diagnostics snapshot -> $M/diag.log (mirrored to SD .dpsmod/diag.log by tosd); raw /proc
 # data, no processing on the device. Two snapshots (2 and 10 min after start) give CPU
-# time deltas per process and per player thread. Off: touch /data/mod/nodiag
+# time deltas per process and per player thread. Off: touch /data/.dpsmod/nodiag
 diag() {
     [ -f $M/nodiag ] && return
     {
@@ -82,10 +82,9 @@ case "$st" in
     elif pass 3; then echo 1 > $M/mode; rm -f $M/disable
     elif pass 4; then echo 2 > $M/mode; rm -f $M/disable
     else touch $M/disable; fi
-    pass 1 && rm -f $M/noscrobble || touch $M/noscrobble
     echo 0 > $M/crashcount
     echo done > $M/stage
-    log "TEST finished: mode=$(cat $M/mode 2>/dev/null) disable=$([ -f $M/disable ] && echo yes || echo no) scrobble=$([ -f $M/noscrobble ] && echo no || echo yes)"
+    log "TEST finished: mode=$(cat $M/mode 2>/dev/null) disable=$([ -f $M/disable ] && echo yes || echo no) scrobble=$(cat $M/scrobble 2>/dev/null)"
     tosd
     ;;
 esac
@@ -100,7 +99,7 @@ if [ ! -f $M/disable ] && [ -f $LIB ]; then
       sleep 20; tosd; sleep 40; tosd
       sleep 60;  diag "2 min after player start";  tosd
       sleep 480; diag "10 min after player start"; tosd ) &
-    # player stdout/stderr: discarded unless /data/mod/debug exists (a `tail` pipe
+    # player stdout/stderr: discarded unless /data/.dpsmod/debug exists (a `tail` pipe
     # running beside the player costs CPU on this single-core box)
     if [ -f $M/debug ]; then
         LD_PRELOAD=$LIB /usr/bin/hiby_player 2>&1 | tail -n 300 > $M/player.log

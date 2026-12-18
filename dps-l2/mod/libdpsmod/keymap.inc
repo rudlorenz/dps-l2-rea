@@ -13,11 +13,13 @@
  *   menu          139 KEY_MENU       power              116 KEY_POWER
  * The play/pause button is a separate codec-driver device and is not remapped.
  *
- * Config: SD card  dpsmod/keymap.txt   ("button = action" lines, see
+ * Config: SD card  .dpsmod/keymap.txt   ("button = action" lines, see
  * keymap-example.txt).  The SD file is the source of truth whenever a card is
- * mounted: it is copied to /data/mod/keymap.txt (used while no card is in, e.g.
- * at boot before the card is mounted); a mounted card WITHOUT keymap.txt resets
- * to the stock layout.  Re-checked at most every 2 s, on a button press.
+ * mounted: it is copied to /data/.dpsmod/keymap.txt (used while no card is in,
+ * e.g. at boot before the card is mounted); a mounted card WITHOUT keymap.txt
+ * resets to the stock layout.  Re-checked at most every 2 s, on a button press.
+ * (build 206: the dirs moved - SD <SD>/dpsmod -> <SD>/.dpsmod, internal
+ * /data/mod -> /data/.dpsmod; S92 migrates both on the first 206 boot.)
  */
 #include <dlfcn.h>
 #include <stdlib.h>
@@ -29,8 +31,15 @@
 #include <sys/ioctl.h>
 #include <linux/input.h>
 
-#define KM_SD    "/mnt/sd_0/dpsmod/keymap.txt"
-#define KM_INT   "/data/mod/keymap.txt"
+#ifndef MODDIR
+#define MODDIR "/data/.dpsmod"     /* standalone include (libdpsmod_trace.c defines its own) */
+#endif
+#ifndef KM_SD
+#define KM_SD    "/mnt/sd_0/.dpsmod/keymap.txt"
+#endif
+#ifndef KM_INT
+#define KM_INT   MODDIR "/keymap.txt"
+#endif
 #define KM_FDS   1024
 
 static const struct { const char *name; int code; } km_names[] = {
