@@ -143,6 +143,7 @@ the predecessor `update_205.upt` (§29.4).
 | 29 | The settings layer (v1/v1.1), this machine as the build host, and the two shipped firmwares |
 | 30 | Verification ledger (this revision) |
 | 31 | Open items / next steps |
+| 32 | Bluetooth / HiBy Connect (HiBy Link): stack map, DAP-side connection-failure and disconnect root causes |
 
 ## 1. Package container
 
@@ -201,7 +202,8 @@ vendor's own `.gitignore`, accidentally shipped — content `*.*`.)
 The `file_path=autoupdate/...` entries tell us the **on-device updater
 expects the payloads in an `autoupdate/` directory** (SD card), and
 that the flasher validates them by these MD5s. The experiment-image
-builder (`dps-l2/analysis/tools/build_exp_upt.py`) recomputes exactly
+builder (`dps-l2/mod/build_exp_upt.py`, moved to the tracked build
+tree — §29.11) recomputes exactly
 this kernel-md5 line — the value the updater checks (§24.5).
 
 ## 2. Hardware identification
@@ -362,7 +364,9 @@ before being pinned down (and that the 2026-12-09 text omitted): the
 decoded name's **first character being the symbol-type letter**
 (`skipped_first` — it must be dropped). Tool:
 `dps-l2/analysis/tools/kallsyms_extract.py` (self-locating; validates
-the token index); maps at `dps-l2/analysis/V1.*/kernel/kallsyms.txt`.
+the token index); maps at `dps-l2/analysis/V1.*/kernel/kallsyms.txt`
+(the V1.3 map moved to `dps-l2/mod/V1.3_kallsyms.txt` with the C1
+builder, §29.11).
 
 ## 5. Root filesystem (SYSTEM.UBI)
 
@@ -568,15 +572,21 @@ Tool inventory added by the 2026-12-12/13 campaign (all in
 | `litegui_map.py`, `ApplyLiteguiNames.java` | UI framework map (§23; 60 classes / 28 activities / 634 funcs) |
 | `gowin_fs_diff.py` | companion blob → apicula `.fs` + frame-aligned diff (§20.8) |
 | `hbc_netlist.py`, `hbc_sim.py`, `hbc_run.py`, `hbc_run13.py`, `hbc_decode.py`, `hbc_netlist_analyze.py` | netlist loader, event simulator, V1.1/V1.3 scenario runners (§20.10) |
-| `build_exp_upt.py` | builds the four experiment images (§24) |
-| `build_c1_upt.py` | builds `update_c1.upt` — the C1 transplant; also emits the `runtime_patch_reserves` guard list (§25, §27) |
-| `build_c1s_upt.py` | builds `update_11_205.upt` — C1 kernel + the 45-word settings table (§29.5) |
-| `gen_settings_v1_words.py` | emits/proofs the 45-word C1-S settings table (§29.1) |
+| `dps-l2/mod/build_exp_upt.py` | builds the four experiment images (§24); moved to the tracked build tree (§29.11) |
+| `dps-l2/mod/build_c1_upt.py` | builds `update_c1.upt` — the C1 transplant; also emits the `runtime_patch_reserves` guard list (§25, §27); moved to the tracked build tree (§29.11) |
+| `dps-l2/mod/build_c1s_upt.py` | builds `update_11_205.upt` — C1 kernel + the 45-word settings table (§29.5); moved to the tracked build tree (§29.11) |
+| `dps-l2/mod/gen_settings_v1_words.py` | emits/proofs the 45-word C1-S settings table (§29.1); moved to the tracked build tree (§29.11) |
 | `deadspace_scan.py` | kernel free-space survey (§27.3; full listing also preserved in `docs/kernel_research.md` Appendix A) |
 | `upt_audit.py` | re-runs the static proofs (§30.1); audits/decodes any `.upt` |
-| `tests/scale_harness.c` | the settings-block regression harness — the real mod source under `qemu-mipsel` against a fake framework at the real player addresses; three scenario groups: the scale dialogs (§29.6), the play-settings list identity/rebuild contract (§29.7), and the build-206 rows (§29.8: the FIR picker + upload-script audit, the scrobbler toggle); wired as `nix flake check` (`modules/tests.nix`) |
-| `dps-l2/mod/scrobbler/host_test.sh` | the scrobbled-1.4 host semantic battery (§29.8) — `nix flake check`'s `checks.scrobbler-host` |
-| `BUILD_206_DEBUG.md` | the build-206 field debug guide for remote adb sessions (§29.8) |
+| `tests/scale_harness.c` | the settings-block regression harness — the real mod source under `qemu-mipsel` against a fake framework at the real player addresses; scenario groups: the scale dialogs (§29.6), the play-settings list identity/rebuild contract (§29.7), the build-206 rows (§29.8), the 206r2 fake-ES9038PRO scenarios (§29.10: the end-state register assertions, the reapply state machine, the picker edges, the failure paths, the dispatch routing) and the negative patch-anchor controls + full row-1 label matrix; wired as `nix flake check` (`modules/tests.nix`) |
+| `tests/init_scripts.sh` | the init-script semantic battery (§29.10) — S92/S93/S89adb/S95/hiby_player.sh unmodified under dash in a rebased sandbox root; `checks.init-scripts` |
+| `tests/fir_gen_check.py` | the FIR generator golden check (§29.10) — embedded tables vs the generator, the Q31 invariants, the upload-protocol compare with the byte-register regression branch; `checks.fir-gen-golden` |
+| `tests/firmware_audit.sh` | the LOCAL shipped-pair audit (§29.10) — ISO integrity, kernel byte-identity, the rootfs delta, binary content, the patcher's byte-for-byte reproduction, the kernel FIR tables vs the `.so` source; LFS content means it is not a nix check (`nix develop -c bash tests/firmware_audit.sh`) |
+| `tests/upt_iso.py` | the `.upt` (ISO 9660) member helper the audit uses (list/md5/extract) |
+| `dps-l2/mod/scrobbler/host_test.sh` | the scrobbled-1.5 host semantic battery (§29.8/§29.9/§29.10: inotify, watchdog, 30 s rule, pause/resume, polling fallback, legacy/timeless pending delivery + header-once append, SD mount/remove/reinsert, SD write failure retention, journal busy, DB replacement re-arm, missing→created DB, log trim/rotation/mirror, settime ignored, `-c`/`-n` rejected, SIGTERM stop) — `checks.scrobbler-host` |
+| `dps-l2/mod/scrobbler/host_unit.c`, `unit_fixtures.py` | direct unit fixtures + checks for the scrobbler tag/length parsers (FLAC/Ogg Opus/Vorbis/MP3 ID3v2.2–2.4+v1/WAV/M4A/DSF/DFF/APEv2, corrupt/truncated, filename fallback) and minisql (UTF-8/UTF-16, overflow, multi-page b-trees, empty/missing/journal/corrupt DBs) — part of `checks.scrobbler-host` |
+| `tests/scrobbler_qemu.sh` | the MIPS/qemu scrobbler gate (`checks.scrobbler-mips`): the real sources static-built with zig under `qemu-mipsel` — inotify → scrobble → timeless log, watchdog-only single-entry, removed clock strings, `-c`/`-n` rejection, SIGTERM clean stop |
+| `BUILD_206_DEBUG.md` | the build-206/206r2 field debug guide for remote adb sessions (§29.8/§29.9) |
 
 Mod-side generators (in `dps-l2/mod/`, not the analysis tree):
 `gen_scale_pngs.py` (the IIR/DPLL scale bar PNGs, §29.5),
@@ -3809,7 +3819,7 @@ zero-flash V1.2 listen as the IIR isolate.
 
 ### 24.5 Build record, flashing & post-flash verification
 
-Tool: `dps-l2/analysis/tools/build_exp_upt.py` — verify-then-patch
+Tool: `dps-l2/mod/build_exp_upt.py` (moved from analysis/tools, §29.11) — verify-then-patch
 on the gunzipped stock kernel (stock kernel md5 asserted first),
 re-gzip (python framing mtime=0/OS=255, matching the
 on-device-proven customs), uImage header dsize/dcrc/hcrc rebuilt
@@ -3861,7 +3871,7 @@ python3 dps-l2/analysis/tools/upt_audit.py all
 # device-view decode of any .upt (words the driver would send):
 python3 dps-l2/analysis/tools/upt_audit.py decode dps-l2/firmware/custom/update_expB1.upt
 # (re)build the images (verify-then-patch + full ISO/uImage/MD5 audit):
-python3 dps-l2/analysis/tools/build_exp_upt.py
+python3 dps-l2/mod/build_exp_upt.py
 ```
 
 ### 24.7 Device-test round 1 (2026-12-13) — results and the pacing discovery
@@ -4035,7 +4045,7 @@ The structural fix for the confirmed clock-chain mechanism (§24.9):
 overwrite the 204 custom's (V1.3 + dpsmod) FPGA image with **V1.1's**
 and port V1.1's driver cluster, so the companion runs the
 divided-crystal chain while everything else stays V1.3/dpsmod.
-Builder: `dps-l2/analysis/tools/build_c1_upt.py` (verify-then-write
+Builder: `dps-l2/mod/build_c1_upt.py` (moved from analysis/tools, §29.11) (verify-then-write
 throughout). The build went through four revisions — each failure is
 documented because each one taught a device-proven lesson that is now
 a builder invariant.
@@ -4166,7 +4176,7 @@ update_c1.upt  (v4, playback + NOS fix)   kernel md5 f9e7e7df2948a8f44495cb39a6a
 (v1: kernel 8982ffe693f4b69a4b8a3a6a7089da74 — NOS hang, §25.8;
  v2: kernel bac2b4035f9ad133574f9923fd5dc621 — NOS hang, §25.8;
  v3: kernel 2ae0cf2014d38e9c0aa1544cf8b8c618 — playback dead, §25.9)
-rebuild: python3 dps-l2/analysis/tools/build_c1_upt.py
+rebuild: python3 dps-l2/mod/build_c1_upt.py
 ```
 
 Post-flash device log check (§16.6 debug flags): V1.1-style
@@ -4596,16 +4606,33 @@ Filter` kcontrol's engine): enable → `reg37←0x05` **and the driver
 cache's reg-7 shape bits cleared** (iir bits preserved); disable →
 `reg7←cache7|0x40` (shape 2 restored — the recorded "leaving NOS
 restores the built-in filter"), `reg37←0`. The NOS cave entry's
-mute discipline decoded @`0x803d5bc0`: save regs 16/17 from the
-driver cache (`+0x84`/`+0x8c`), volume setters ← `0xFF` (both
-channels), 200 ms, FIR_Init, FIR_EN(1), 200 ms, restore. The
-merge-cave fragment @`0x803d5c74` re-confirmed at the instruction
-level: only `a1==7` and `a1==0xd` are intercepted — **regs 32–37
-pass through raw**, so the entire loader sequence is replicable
-from userspace via `es9038_test` (and a corollary for the record:
-the raw reg-7 path takes the mute bit **from the cache** — reg 7
-cannot be muted from userspace; the reg-16/17 volume mute is the
-correct channel, and is what the kernel's own cave uses).
+mute discipline decoded @`0x803d5bc0`: save the channel volumes
+from the driver cache (`+0x84`/`+0x8c`), volume setters ← `0xFF`
+(both channels), 200 ms, FIR_Init, FIR_EN(1), 200 ms, restore.
+**The volume setters, fully decoded in the round-5 disassembly
+(§29.9)**: `es9038pro_set_lrch_volume` `0x8034b96c` (ch1) stores
+the value into the cache slots for regs 16/18/20/22 and
+**chip-writes only regs 0x14/0x16 (20, 22)**; `0x8034b8d8` (ch2)
+mirrors it for 17/19/21/23 and writes **regs 0x15/0x17 (21, 23)**.
+So the cave's mute *and* restore reach the chip only through
+**regs 20–23 (volume5–8)**; `+0x84`/`+0x8c` are the cache *value
+slots* for regs 16/17, not the registers the setters write — an
+earlier revision of this passage conflated the two. The ES9038PRO
+has eight volume regs (16–23 = volume1–8, 0.5 dB steps, §15.5;
+stereo_mode maps ch1 to DACs 1,3,5,7 and ch2 to DACs 2,4,6,8), and
+with `latch_vol`=1 any volume-reg write re-latches the whole set —
+which is why the setters' four-slot cache store plus two
+per-channel chip writes is the kernel's complete mute discipline.
+The merge-cave fragment @`0x803d5c74` re-confirmed at the
+instruction level: only `a1==7` and `a1==0xd` are intercepted —
+**regs 32–37 pass through raw**, so the entire loader sequence is
+replicable from userspace via `es9038_test` (and a corollary for
+the record: the raw reg-7 path takes the mute bit **from the
+cache** — reg 7 cannot be muted from userspace; the volume mute
+through regs 20–23 is the kernel cave's own channel, and a
+userspace mute must use the same set for the kernel restore to
+reach it — the round-5 stuck-mute was exactly this mismatch
+(§29.9)).
 
 **The design model, validated**: the §26.2 response model
 (`|H(f)| = |Σ c[d]·e^{-j2πfd/(8fs)}|`, DC gain 2.0, one-period
@@ -5133,7 +5160,7 @@ The deliverable plan (§26.3) became a spec —
 **`specs/settings_v1_spec.md`** (ferryable): Part 1 kernel words for
 both clock bases, Part 2 `.so` rows, Part 3 build/flash/test plans,
 Appendix A the V1.1-kernel port table. The word generator lives at
-`dps-l2/analysis/tools/gen_settings_v1_words.py` (needs the
+`dps-l2/mod/gen_settings_v1_words.py` (moved from analysis/tools, §29.11) (needs the
 `/tmp/opencode/k204.bin`/`kc1.bin` kernel images as inputs). This
 section records what was verified to write it, the build-host work,
 and the shipped results.
@@ -5681,25 +5708,37 @@ Apply paths (`fir_apply`, all in the `.so`):
 
 - *personality pick*: write `/data/.dpsmod/firchar`, regenerate
   `/data/.dpsmod/fir.sh` (~30 KB of echo lines) and run it with `sh()`.
-  The script is the vendor loader protocol verbatim — per coefficient
+  The script follows the vendor loader protocol — per coefficient
   `reg32←idx` / `reg33..36←word LSB-first` / `reg37←0x02`; **both stage
   loops end `reg37←0x04`** (the §26.3 "same ending" — the generator's
   `--sh` emitter was missing the stage-1 ending and was fixed); stage-2
-  is the vendor's own 16-word image; engage `reg37←0x05`. The mute
-  discipline is the kernel cave's: raw regs 16/17 ← `0xFF`. The
-  **volume restore is a design change from the spec**: instead of the
-  (unprobed) dmesg reg-16/17 readback, the script ends with
-  `amixer cset 'ES9038_PRO Digital Filter' 9+iir` — the device-proven
-  IIR cave, whose save/restore reads the driver cache (the raw writes
-  never touched it), so its restore rewrites the true channel volumes
-  deterministically, and as a bonus re-asserts reg 7's iir bits.
-  Coefficient tables embedded in the `.so` exactly as emitted by
-  `gen_fir_personalities.py --c` (verified programmatically word-for-
-  word against the generator — the first hand-typed attempt was wrong
-  and the check caught it).
-- *Standard pick*: raw `reg37←0x00` + the same IIR cave (reg 7
-  coherence from the cache; the raw engage never cleared the cache's
-  shape bits, unlike the kernel's FIR_EN kcontrol path).
+  is the vendor's own 16-word image; engage `reg37←0x05`. ⚠ **Corrected
+  in place (§29.10)**: the shipped 206 emit did NOT match this protocol
+  — `fir_emit_word`'s `"3%d"` with `j+1` wrote the data bytes to **regs
+  31–34**, so byte0 spammed reg 31 (THD Compensation C3's high byte)
+  and byte1 overwrote the RAM *address* before every `prog_we` pulse:
+  every personality landed as a scrambled filter (engaged and audible,
+  but not the designed character). The §29.10 fake-chip harness caught
+  it and the emit was fixed to regs 33–36 before the first 206r2 flash.
+  The volume
+  restore rode the device-proven IIR cave
+  (`amixer cset 'ES9038_PRO Digital Filter' 9+iir` at the script's end,
+  re-asserting reg 7's iir bits as a bonus). **Both mute-restore halves
+  of this shipped design were wrong, and are §29.9's round-5 finding**:
+  the script raw-muted regs 16/17 believing the cave restore reached
+  them — the cave's setters chip-write only regs 20–23 (the §26.3
+  correction), so the raw-mutated regs 16/17 stayed muted until the next
+  `resume_es9038_pro_status` re-sync (the stuck-mute), and the 206r2
+  script mutes exactly regs 20–23 (the setters' own set) so the cave
+  restore is its exact inverse. Coefficient tables embedded in the `.so`
+  exactly as emitted by `gen_fir_personalities.py --c` (verified
+  programmatically word-for-word against the generator — the first
+  hand-typed attempt was wrong and the check caught it).
+- *Standard pick*: through the same generated script (mutes regs
+  20–23, raw `reg37←0x00` disengage while muted, the closing IIR cave
+  for the volume restore + reg 7 coherence). The 206 build's raw
+  disengage ran unmuted; the 206r2 route gives it the same mute
+  discipline as a personality pick.
 - *cross-row coherence*: every Digital Filter picker pick (shapes 0–7
   and the picker's own NOS) resets `firchar` to Standard — the kernel
   re-routes oversampling through its own path, so the custom table is
@@ -5707,7 +5746,12 @@ Apply paths (`fir_apply`, all in the `.so`):
   NOS (whose kernel engage clears the cache shape bits), firchar
   Standard lands on shape 0 (Fast Linear) — re-pick the shape once.
 - *boot reapply*: `reapply()` re-runs `fir_apply(state)` after the
-  reg-13 block when `firchar` ≠ 0. *Suspend/resume*: reg 37 is
+  reg-13 block when `firchar` ≠ 0 — a **t+6 s one-shot, which round 5
+  (§29.9) proved doubly wrong**: the codec rails are still down at
+  t+6 (the writes NACK silently) unless playback has already started,
+  making the engagement a timing lottery; the 206r2 reapply waits for
+  the first audio DMA activity and verifies the engagement through
+  the reg-37 readback. *Suspend/resume*: reg 37 is
   RAM-volatile and unprobed — a resume may silently fall back to the
   built-in shape until re-pick (documented, not a launch blocker;
   the standing NOS-resume open item covers the same question).
@@ -5804,6 +5848,508 @@ per-feature triage lives in **`BUILD_206_DEBUG.md`** (written for a
 remote agent with adb, per the owner's request: expected reg states,
 the stuck-muted recovery recipe, the inotify-fallback note, the
 crash-loop/S95-SD-mirror path, and the ordered triage).
+
+### 29.9 Device round 5 (2026-12-18): the stuck mute root-caused to the cave setters' register set — build 206r2
+
+The owner flashed `update_11_206` (md5 `f7c63eac…`) and reported from
+the field: (1) the settings menu itself works (16 rows render, rows
+and toggles fine), (2) **a FIR character pick during playback mutes
+the audio until the track is fully stopped and a different track
+starts**, (3) **the scrobbler produces no log even when toggled On
+and rebooted**, (4) sometimes the FIR character only becomes audible
+**a couple of seconds into the first track** (a small volume dip,
+then the character), and (5) the pre-206 `dpsmod` folder still sits
+on the SD card. Findings, in causality order:
+
+**1. The stuck mute (the round's kernel decode).** The 206 script
+raw-muted regs 16/17 and relied on the closing IIR-cave cset to
+restore the volumes — on the §26.3 decode as it then read ("save
+regs 16/17 from the driver cache"). Re-disassembling the cave's
+volume setters settled the truth: the cache slots `+0x84`/`+0x8c`
+hold the *values* for regs 16/17, but the setters' **chip writes go
+to regs 0x14/0x16 and 0x15/0x17 (20–23, volume5–8)** — the cave's
+restore never reaches chip regs 16/17, so the raw `0xFF` mutes
+survived every cset. The recovery-on-track-change is the driver's
+`resume_es9038_pro_status` (`0x8034c4cc`), which rewrites **cache
+regs 1..23** at the stream-start edge (and not reg 37 — the FIR
+engagement survives track changes, which the field report confirms).
+Two device observations cross-check the decode: the boot-reapply
+case produced only a *slight* volume drop (regs 16/17 = two of the
+eight per-DAC volume regs under `latch_vol`) while a menu pick
+produced the full mute — the difference rides the same-value/
+engagement state, and both are consistent with the raw-mutated
+regs never being restored. **The fix** (`.so` VER 48): the script
+mutes exactly the setters' own set — raw regs 20/21/22/23 ← `0xFF`
+— so the closing cset's cave restore (regs 20–23 ← cache, the
+device-proven path the kernel's own NOS/shape/IIR caves ride) is the
+exact inverse of the script's mute. The Standard pick moved onto the
+same script route (its 206 raw `reg37←0x00` disengage was the only
+unmuted chip-mode switch; it now happens inside the mute window).
+The same-value-cset hypothesis from the 206 probe question was
+**disproven** on the way: the Digital Filter put (`0x8034bc14`)
+dispatches values 9–12 into the IIR cave **unconditionally** — no
+old/new comparison anywhere in the put or cave (the one comparison,
+`value == 5`, is the stock shape-5 skip).
+
+**2. The "applies seconds into the track" report — the boot-reapply
+lottery.** The FIR reapply was a t+6 s one-shot on the reapply
+thread, but the codec rails only power up at the first stream —
+so when playback had already started (auto-resume/quick play), the
+upload landed audibly mid-track (the ~1 s mute + the character's
+passband droop = the owner's "volume a bit quieter, sound changes"),
+and when playback started later the writes all NACKed silently and
+**the character never engaged at all** — "sometimes". **The fix**:
+the reapply now watches `/proc/interrupts` for the first audio DMA
+activity (the same `pdma_desc`/`jz-asoc-aic` signal scrobbled's
+playback detector rides, 1 s proc reads, ≤ 24 h budget), lets the
+stream-start re-sync land, applies, and **verifies** through the
+single-field reg-37 readback (`es9038_i2c_read index:37,data:0x05`
+parsed from dmesg via a state file), retrying at the next activity
+edge if the chip was not reachable yet. The engagement is now
+audible *on the first track of every boot* — inherent to a
+RAM-volatile FIR with a userspace-only apply route (the kernel-NOS
+reapply at t+6 always had the same property) — but reliable.
+
+**3. The scrobbler.** The shipped MIPS `scrobbled` 1.4 binary passes
+the **entire pipeline under qemu-mipsel** (inotify → busy-retry →
+playback counting → the 30 s rule → SD delivery), so the binary and
+its semantics are sound in emulation; the arch of the installed
+binary was verified (MIPS, matching the build output). The remaining
+device-only surfaces: the `/data` filesystem's inotify *delivery*
+being silently dead while armed (1.3 polled; 1.4 is event-driven —
+this failure shape produces exactly "daemon runs, nothing ever
+happens"), or the daemon dying on device startup. **The fix**
+(scrobbled **1.5**): a **watchdog** — `newest()` is polled at the
+housekeeping cadence (5 s active / 30 s idle) *even with inotify
+armed*, piggybacking the existing ticks (wakeups unchanged, worst
+case detection lag one tick); a `watchdog caught a DB change the
+watch missed` status line is the on-device diagnostic that settles
+the inotify question; the start slog moved before the watch setup
+(proof the daemon got past `daemon()`); S93 gained a `pidof`
+liveness line (`scrobbled alive after start` / `NOT running 1 s
+after start` in `boot.log` — the branch evidence readable off the SD
+mirror without adb). The owner's pre-r2 logs (`<SD>/.dpsmod/boot.log`
++ `scrobbled.log` from the flashed 206) remain the requested
+confirmation of which branch round 5 actually hit.
+
+**4. The SD-card `dpsmod` folder** — a leftover, not a writer:
+verified against the *flashed* 206 rootfs that nothing writes
+`/mnt/sd_0/dpsmod` anymore (the `.so`'s only SD literal is
+`/mnt/sd_0/.dpsmod/keymap.txt`; scrobbled mirrors to `%s/.dpsmod`;
+S95/tosd/S92 all write `.dpsmod`; S92 only *reads* the old keymap to
+migrate it). The folder is the pre-206 pair's mirror with its old
+logs. **The owner's call: it is deliberately left in place** — no
+SD-content deletion from an init script; delete by hand if it
+bothers. S92 gained a boot.log line when the SD keymap migrates out
+of it.
+
+**Build 206r2** (one delta from the flashed 206: the `.so`, S92,
+`scrobbled` 1.5; kernels byte-identical to the
+device-proven v2 pair as always). ⚠ **Corrected in place (§29.10)**:
+the first staged candidate carried `.so` VER 48 / S92 VER 49 and
+md5s `34d970f7…`/`338cbd9e…`; the §29.10 byte-register catch
+rebuilt the same 206r2 delta **before the first flash**, and the
+§29.10 scrobbler edge fixes (the mounted write-failure retry +
+the change-counter cookie fold) rebuilt it once more, and the
+§29.11 shellcheck round touched up four init scripts — all still
+pre-flash. The shipped pair is `.so` VER 49 / S92 VER 50 /
+`scrobbled` 1.5 (md5 `feca0105…`) /
+`update_13_206r2.upt` md5 `d47f0f5b…` /
+`update_11_206r2.upt` md5 `c5ab853d…` (below). The rootfs delta
+vs the flashed
+206 = exactly the `.so` (both hardlink copies), `scrobbled`,
+`S92_00_dpsmod`, `S93_scrobbled`, plus the §29.11 shellcheck
+touch-ups to `S89adb` and `S95_dpsmark` (they shipped in 206
+identical to it, so they joined the delta). Gates: the harness grew the v48
+scenarios (the 20–23 mute audit *and* the absence of the 16/17
+mutes, the Standard-pick script, the row-1 NOS-marker label), and
+`checks.scrobbler-host` grew the watchdog scenario
+(`SCROBBLED_WATCHDOG_ONLY` starves inotify on purpose; only the
+watchdog can catch the insert) plus the v1.5 start-line checks.
+Audits: `-k` extraction round-trip identical; ISO member diff vs
+the flashed 206 pair = SYSTEM.UBI + its UPDATE.TXT md5 line only.
+The built MIPS 1.5 binary was smoke-tested under qemu in
+watchdog-only mode (detection through the watchdog, playback
+counting). Also new in the UI per the owner's request: **the
+Digital Filter row shows "NOS" while a character is engaged** (the
+reg-37 route marker, re-pulled live on every settings-list repaint
+via the proven `my_get(33)`/`my_tv` label path, so the FIR picker's
+close rebuild refreshes the other rows' displayed state too).
+
+- **`update_13_206r2.upt`** (md5 `d47f0f5b893e24821db85c0c0cc1aef1`):
+  the 1.3-clock kernel + the 206r2 rootfs.
+- **`update_11_206r2.upt`** (md5 `c5ab853dd44e03e6c4949400fdd40708`):
+  the C1 1.1-clock kernel + the same rootfs.
+
+Both installed in `dps-l2/firmware/custom/` (LFS-staged),
+superseding the 206 pair (§29.8) whose flash produced this round's
+findings. `BUILD_206_DEBUG.md` is updated to the r2 reg conventions
+and triage.
+
+### 29.10 The test wall (2026-12-19): the fake ES9038PRO catches the byte-register bug — 206r2 rebuilt before the first flash
+
+Round 5's lesson was that content greps on the generated `fir.sh`
+prove the *script's text*, not its *effect*. This round built the
+missing half: a **register-level fake of the ES9038PRO plus the
+decoded driver semantics**, so the mod's `sh()` commands execute
+END TO END under the harness and their chip-level outcome is
+asserted (`tests/scale_harness.c`, `nix flake check`'s
+`checks.scale-harness`).
+
+**The model** encodes exactly what the disassembly rounds decoded:
+`es9038_test "R V"` writes are raw I2C (only reg 7 passes through
+the MERGE cave, folding just the iir bits); the volume setters
+chip-write only regs 20–23 while caching all eight per-channel
+slots; the Digital Filter put dispatches 9–12 into the IIR cave
+unconditionally, 8 into the NOS cave (`Audio_FIR_Init` + engage),
+0–7 through the stock shape path; regs 16/17 reach the chip only
+through the stream-boundary re-sync. A ~30-line mini-shell
+interpreter executes the mod's real command vocabulary
+(`echo "R V" > $T`, the loader protocol, `amixer cset`, the
+`dmesg | grep` readback pipeline) against the model;
+`reg13_apply`/`iir_apply` write the node directly via `fopen`, so a
+drain helper replays the scratch file like the sysfs store handler.
+
+**It caught a real bug on its first run.** The personality-loop
+assertion (the 128+16 coefficient words must land in RAM, in order)
+failed for every personality — and the debug trace showed the
+emitted data-byte lines were `echo "31 …" … "34 …"`, not
+`echo "33 …" … "36 …"`. `fir_emit_word` formatted the data
+registers as `"3%d"` with `j+1` — an off-by-two transcription
+against the spec, the generator's own docstring, the §26.4 kernel
+decode and the datasheet (Register 33-36: Programmable FIR RAM
+Data), all of which say regs 33–36 LSB-first. The generator's
+`--sh` emitter carried the same `"3{j+1}"`. On the shipped 206
+(and the first staged 206r2) the upload therefore landed scrambled:
+byte0 spammed **reg 31** — THD Compensation C3's high byte, i.e. a
+garbage THD coefficient whenever THD compensation is on — and
+byte1 **overwrote the RAM address** before each `prog_we` pulse,
+committing {byte2, byte3, stale, stale} at address = byte1. Every
+personality engaged (reg 37 = 5, audible) but as a scrambled
+filter, not the designed character; nothing in the field rounds
+could tell, because every auditioning route (the probe scripts, the
+menu picks) carried the same bug — and the round-5 mute bug masked
+the character entirely. The earlier harness checks missed it for
+the same reason: they counted `prog_we` pulses and idx lines, never
+the data-byte register numbers. **The fix**: `33 + j` in
+`fir_emit_word` and the generator (both stage loops), verified
+against the kernel's own sequence
+(`0x8034c00c`: `reg32←s1`, `reg33←w&0xFF`, `reg34←w>>8`,
+`reg35←w>>16`, `reg36←w>>24`, `reg37←prog_we`) — after which the
+harness's end-state assertions pass for all six personalities, the
+Standard disengage, and the boot-reapply upload.
+
+**The rebuilt pair** (the owner had NOT flashed the first
+candidate, so no field exposure beyond the 206 characters
+themselves): `.so` **VER 49** / S92 **VER 50** / `scrobbled`
+1.5; kernels byte-identical to the device-proven pair; rootfs
+rebuilt, re-audited (the delta vs the flashed 206 is exactly the
+four files — grown to six by the §29.11 shellcheck round; `-k`
+round-trip identical; ISO diff = SYSTEM.UBI +
+UPDATE.TXT only). The pre-flash catch is the test wall working as
+designed: a firmware bug that would have needed a device round
+to notice ("the characters all sound wrong") was found, fixed
+and gated in one session.
+
+**The scrobbler edge fixes — rebuilt again, still pre-flash.**
+The owner's expanded scrobbler battery (below) surfaced two
+latent 1.5 edge cases, both fixed while 206r2 remained unflashed:
+**(a) the mounted write-failure retry gap** — a transient SD
+write failure while the card stays mounted left the entry queued
+until the next scrobble, a card cycle or a restart:
+`write_entry()` set `pending_dirty` but never armed `t_retry`
+(only the card-insertion edge did). It now arms the same
+`RETRY_MS` deadline the insertion edge uses — but only on
+`d < 0` (a mounted failure); the no-card path (`d == 0`) stays
+edge-driven, preserving the 1.4 no-polling-wakeup fix. **(b) the
+change-counter collision** — `ms_newest_row()` short-circuited on
+the raw SQLite change counter, so a cp-style replacement (or a
+factory-reset DB recreation) landing on an identical counter was
+read as "unchanged"; the owner's scenario I3 fixture hit exactly
+this before its counter-bump workaround. The cookie now folds
+the page count in (`change ^ npages`, top bit forced set so the
+cookie can never be 0 — the "no baseline yet" value; the fold's
+own zero collision was itself caught by the pre-existing
+"missing table" unit fixture, whose DB happens to carry
+change == npages == 3). Any replacement differing in size or
+counter is now detected; a same-counter *and* same-page-count
+replacement remains invisible without a full re-read — recorded
+in the spec as a known limit, since real replacements differ in
+size. The fixes keep `scrobbled` "1.5" (an unshipped delta):
+production md5 `feca0105d238bd0e9b6b9f989985ad2f`, pair
+re-packed and re-audited as `update_13_206r2.upt` md5
+`d47f0f5b893e24821db85c0c0cc1aef1` / `update_11_206r2.upt` md5
+`c5ab853dd44e03e6c4949400fdd40708` (§29.9's bullets). Scenario H
+now proves the **automatic `RETRY_MS` redelivery** after
+writability returns *without* a card edge (then the card-cycle
+recovery on a second entry), and scenario I3 was converted from
+the bumped-counter workaround into a **genuine same-counter
+collision** — the replacement carries the original's exact header
+counter and differs only in page count, and the watch (not the
+watchdog) catches it. The owner's test seams themselves carry no
+production weight: with the seams in place the pre-fix production
+build reproduced md5 `799e4a7d…` byte-for-byte, and the qemu gate
+passed three consecutive standalone runs on the fixed binary.
+
+**The rest of the wall** (all `nix flake check` unless noted):
+
+- *harness scenarios* (`tests/scale_harness.c`, the fake chip):
+  the full personality loop with end-state register assertions;
+  the negative proof (raw-muted 16/17 survive the cave cset —
+  the round-5 class); the Standard muted disengage; the reg-13
+  pattern and the reg-7 merge cave; the NACK window (rails down =
+  nothing lands); the **boot-reapply state machine** driven tick by
+  tick through `fir_reapply_tick()`/`fir_verify_engaged()` (no
+  activity → no apply; first edge → apply + `data:0x05` confirm;
+  rails-down edge → no false confirm, a stale `fir37` never
+  confirms; success → no re-apply; malformed `firchar`/`dpll`/
+  `iir` state files clamp); **picker edges** (wrap both ways,
+  RETURN cancel, the opening-release swallow, double-ENTER pick,
+  repeat-dispatch-while-open ignored, repeated open/close cycles,
+  the adapter slots restored); **graceful failure paths**
+  (image-load failure refuses the scale open, out-of-range data 33
+  passes the stock label through, a read-only state dir aborts the
+  apply *before* any chip write while the state file keeps the
+  pending pick, `hd_step` forward/rewind/PL_IDX quantization, the
+  fps file's accept/reject values, `km_parse`); and **dispatch
+  routing** (rows 0–8 inert, the scale-dialog guard, rows 11–13
+  verified at the chip through the reg-13 drain, row 9's
+  image-failure fallback to the IIR cycle, row 10's DPLL sub-list,
+  row 14's picker, row 15's toggle with the 300 ms debounce under a
+  rapid double tap, out-of-range rows ignored, NEXT wrap 15→0 with
+  the window rescrolled); and **negative patch-anchor controls**
+  (`verify()` refuses non-stock/already-patched words and writes
+  nothing, `apply()` only writes after a match, identity patches are
+  no-ops, the zeroed fake image makes both stock patch tables refuse)
+  plus the full 8-shape + FIR-NOS row-1 label matrix and all row-14/
+  row-15 label states.
+- *scrobbler host/unit semantics* (`dps-l2/mod/scrobbler/host_test.sh`
+  + `host_unit.c` via `unit_fixtures.py`, `checks.scrobbler-host`):
+  the expanded 1.5 battery — inotify → 30 s rule, early abandon/no-S,
+  pause + resume accounting, polling fallback, watchdog-only detection
+  with single-entry counting, boot legacy-timed + timeless pending
+  delivery into existing logs with header-once append, SD card
+  insertion/removal/reinsertion with pending retention and mirror,
+  SD write-failure retention with **automatic `RETRY_MS` redelivery
+  after writability returns (no card edge)** plus card-cycle
+  recovery, journal-busy retry, DB
+  missing→created, DB replacement watch re-arm against a **genuine
+  same-change-counter collision** (identical header counter,
+  different page count; watchdog disabled),
+  internal-log trim >512 KB, status-log rotation/mirror, `settime.txt`
+  untouched, `-c`/`-n` rejected, SIGTERM clean stop, and direct
+  fixtures for tags/length/minisql (FLAC/Ogg Opus/Vorbis/MP3 ID3v2.2-
+  2.4+v1/WAV/M4A/DSF/DFF/APEv2, corrupt/truncated, UTF-16 encodings,
+  overflow records, multi-page b-trees, journals, same-counter
+  collision pairs (identical change counter, different page count)).
+- *scrobbler MIPS/qemu gate* (`tests/scrobbler_qemu.sh`,
+  `checks.scrobbler-mips`): the real sources cross-built static with
+  zig run under `qemu-mipsel` — inotify → 30 s rule → timeless SD log,
+  watchdog-only single-entry, removed clock strings absent, `-c`/`-n`
+  rejected, SIGTERM clean exit.
+- *init-script semantics* (`tests/init_scripts.sh`,
+  `checks.init-scripts`): S92/S93/S89adb/S95 and
+  `usr/bin/hiby_player.sh` run **unmodified** under dash inside a
+  sandbox root — the scripts' absolute device paths are rebased
+  to the root (a guard fails if any device path survives the
+  rebase, so a new device path is a conscious test update), the
+  device binaries are stubs at the rebased paths, and
+  `pidof`/`killall`/`reboot`/`sleep` are fake. Asserted: the
+  scrobble gate variants (absent/0/garbage/` 1` all refuse, exact
+  `1` starts), the self-test stage skip, both liveness lines via
+  the fake `pidof`, a dying daemon's rc, S92's version reset
+  (user settings preserved, diagnostics cleaned, `ver` 50, mode 7,
+  stage done), the `/data/mod` migration, adbon/adboff, the SD
+  keymap migration logged once with the old `dpsmod/` left in
+  place, S89adb's gate and full arm recipe, S95's marker/trim/
+  mirror, and hiby_player.sh's stage/disable/crashcount branches
+  — plus `dash -n` everywhere.
+- *generator golden* (`tests/fir_gen_check.py`,
+  `checks.fir-gen-golden`): the `.so`'s embedded tables vs
+  `gen_fir_personalities.py` word-for-word, the Q31 invariants
+  (sum == 2³² ± 2 ulp signed, |coef| < 1, idx 24 = 0), and the
+  upload-protocol golden compare (the `--sh` emitter vs the
+  `.so`'s `fir_write_script` core, byte-identical) with an
+  explicit regression branch for the `j+1` byte-register bug.
+- *firmware audit* (`tests/firmware_audit.sh` — **local, not a
+  nix check**: the images are LFS content, invisible to the flake;
+  run `nix develop -c bash tests/firmware_audit.sh`): ISO
+  integrity (every UPDATE.TXT md5 matches its member), the kernel
+  pair byte-identical to the flashed 206 pair, the rootfs delta =
+  exactly the four files (six since §29.11's shellcheck round)
+  with modes/hardlinks intact, the shipped
+  binaries' content (no 1.3-era clock strings, VER 50, the fixed
+  `%d 0x%02X` byte-emit and no `3%d` anywhere), the patcher —
+  **`patch_kernel_v13.py` on the stock V1.3 UIMAGE reproduces the
+  shipped 13-kernel byte-for-byte** (vmlinux md5
+  `cad79cc5e84ca0d12dc98be94322c3b5`; the 11-kernel's C1 build
+  lives in the untracked analysis tree, so it is pinned by pair
+  byte-identity instead), the anchor-refusal guard, and the kernel
+  FIR tables cross-checked against the `.so` source (the stock
+  table == `fir_hiby_ref`, stage-2 == `fir_stage2`, the patched
+  table == `fir_nos_pulse`). The expected md5s live at the top of
+  the script as the ledger — a rebuild updates them consciously.
+
+### 29.11 The wall grows again (2026-12-19, second session): real shells, image surgery, the keymap runtime, the C1 builder promoted, the rootfs rebuild gate
+
+The §29.10 session ended with a ranked list of host-side gaps.
+Six of them are now closed. The follow-up hardening round (items
+7–9 below) touched no compiled binary — `.so` md5 `79c53ec3…`
+and `scrobbled` `feca0105…` are unchanged — but its shellcheck
+pass fixed four init scripts, so the pair was repacked once more,
+still pre-flash: `update_13_206r2.upt` md5 `d47f0f5b…` /
+`update_11_206r2.upt` md5 `c5ab853d…`.
+
+**1. The real-shell fir.sh gate** (`tests/fir_shell_check.py` +
+`tests/fir_script_dump.c`, `checks.fir-shell`): a tiny TU links
+the REAL `fir_write_script` out of the mod (mipsel static via
+zig, exactly the harness recipe — the mod is MIPS-only by design,
+so the dump runs under qemu and only *writes* the scripts), and
+**dash then executes the emitted scripts natively** against a
+FIFO node with stub `usleep`/`amixer`. Gated: the full node-write
+stream per personality (871 writes: the regs 20–23 mutes, reg-32
+address + regs 33–36 LSB-first data + reg-37 prog_we pulses, the
+0x04/0x04/0x05 endings) and Standard's 5-write disengage; the
+production `T=` line (a second dump built without the TESTNODE
+seam must differ ONLY in that line); and the closing cset's
+word-splitting — dash consumes the `name='…'` quotes as shell
+syntax and delivers the name as ONE argv word, exactly what the
+real `amixer cset` parses. The expected stream is computed from
+the embedded C tables (the golden check's regex), not from the
+emitter, so the shell layer and the byte layer are gated
+independently. A FIFO is required because every `echo … > $T`
+opens-truncates: a regular file would only ever show the last
+write.
+
+**2. The repack_upt.py battery** (`tests/repack_upt_test.py`,
+`checks.repack-upt`): the ISO image-surgery tool — previously with
+zero automated coverage despite being able to brick images — is
+now unit-tested against a hand-built minimal ISO 9660 fixture:
+member replacement inside the original sector allocation
+(both-endian size fields, zero-padded tail), exact-fit accepted,
+oversized / unknown-member / non-ISO refusals (with NO output
+written on refusal), UPDATE.TXT `md5=` regeneration for exactly
+the replaced members, case-folded member names, byte-identical
+determinism, and UPDATE.TXT itself replaceable.
+
+**3. The keymap runtime path** (a new `km_scenario()` in
+`tests/scale_harness.c`, two `KM_TEST` seams in `keymap.inc`):
+the interposed `read()` translation now runs for real —
+input_event batches through a pre-seeded gpio-keys fd (no char
+device exists under qemu; the seam trusts a pre-seeded `km_fd`
+entry), asserting `enter = power`, `prev = none` neutralized to
+EV_SYN/SYN_REPORT (the event is not dropped), raw-code targets,
+the `menu = enter` app-facing ENTER flag set on the press and
+cleared on the release, the fd-cache invalidation in the
+interposed `close()`, and the known-non-input fast path passing
+through untouched. The SD recheck state machine is driven end to
+end through a marker-file mount seam (the scrobbler's
+`SCROBBLED_TEST_SD_FILE` pattern): card in + keymap.txt → the SD
+map loads and the internal copy is written for card-less boots;
+the mtime+size dedup holds against a same-stats content change; a
+bumped mtime reloads the whole map; a mounted card WITHOUT
+keymap.txt → the stock layout is restored AND the internal copy
+unlinked; card out does NOT revert (the SD map persists); the
+card-less boot branch loads the internal copy exactly once; and
+the 2 s throttle swallows an immediate recheck but picks the file
+up after the window. Both seams are `#ifdef KM_TEST`-compiled —
+production defines none, and the shipped `.so` reproduced md5
+`79c53ec3…` byte-for-byte through both.
+
+**4. The C1 builder promoted to the tracked build tree** (the
+§29.10 gap list's blocker item, unblocked): `build_exp_upt.py`,
+`build_c1_upt.py`, `build_c1s_upt.py` and
+`gen_settings_v1_words.py` moved from the gitignored
+`dps-l2/analysis/tools/` to `dps-l2/mod/` (they are build tools,
+not analysis — `patch_kernel_v13.py` and `repack_upt.py` already
+lived there), the hardcoded absolute repo path replaced by a
+`__file__`-relative root, and the V1.3 kallsyms file (the
+`runtime_patch_reserves` guard input) moved along as
+`dps-l2/mod/V1.3_kallsyms.txt`. A one-time verification run
+PROVED the chain reproduces the shipping 11-kernel byte-for-byte
+(`032fdad1…` — the kernel inside the current
+`update_11_206r2.upt`), with `update_c1.upt` reproducing
+byte-identically as well and the flashed `update_11_205.upt`
+restored byte-for-byte afterwards. The audit gained section
+**E2**: `build_c1s_upt.py --kernel-only` — a new kernel-only
+entry point (build C1 → the 45 settings words → the uImage wrap,
+no ISO writes, no rootfs input; a whole-ISO byte-compare is
+meaningless anyway, see item 5) must equal `EXPECT_UIMAGE_11`,
+and the builder's verify-then-write words double as the anchor
+guard. The 11-kernel is now held to the same standard as the
+13-kernel (section E): reconstructible from stock inputs rather
+than "this md5 once worked on the device". The analysis
+consumers (`deadspace_scan.py`, `upt_audit.py`) were repointed.
+
+**5. The rootfs rebuild gate** (`tests/firmware_audit.sh
+--rebuild`, section G, run under `nix develop .#fwbuild`): rebuilds
+the `.so` and `scrobbled` from the tracked sources with the
+production zig commands (byte-compare vs the md5 ledger — both
+reproduce exactly), then the full rootfs from the audit's own
+flashed-206 extraction + the rebuilt binaries, gated as a **tree
+comparison** (content, modes, owners — the fakeroot trap included)
+against the shipped 206r2 extraction. The finding that shapes
+this gate: **mkfs.ubifs output is not byte-reproducible** — two
+builds from identical trees and fakeroot states drift by ~7.7 KB
+in the superblock/LPT area (the superblock's common header
+carries a build-time-derived sequence number; measured:
+`d94dc3b6…` vs `6193a9c0…` for identical inputs, 7,714 differing
+bytes). This retroactively explains the earlier 205b rootfs md5
+observation (`383a9ec0…` shipped vs `3076222b…` rebuilt): that
+`/tmp` artifact was not a stale input but the same
+nondeterminism. SYSTEM.UBI bytes are therefore NOT a
+reproducibility gate — the tree compare plus the binary md5
+ledger are.
+
+**6. The dB response model** (`tests/fir_gen_check.py`, still
+`checks.fir-gen-golden`): an INDEPENDENT DFT over the embedded C
+tables (`|H(f)| = |Σ c[d]·e^{-j2πf·d/(8fs)}|`, computed straight
+from the Q31 words — not the generator's own analysis) gates every
+personality's droop (dB re DC at 10k/15k/20k/22.05k) and
+first-image rejection (5k/10k/15k) against the spec's §2 table —
+the report §26.2 device-validated numbers. Coefficients and spec
+can no longer drift apart silently.
+
+**7. The sanitizer battery** (`checks.scrobbler-asan`): the
+SAME full host run — all 12 scenarios plus the unit fixtures
+— compiled and executed under
+`-fsanitize=address,undefined` (a `SCROBBLED_EXTRA_CFLAGS` seam
+in `host_test.sh`). `minisql.c` and `tags.c` parse untrusted
+bytes; this is the gate that would catch a memory bug before it
+becomes a silent on-device daemon death. **Result: fully clean**
+— zero sanitizer reports across the whole battery.
+
+**8. The warning/static-analyzer gate** (`checks.warn-clean`):
+the production TUs must be warning-clean on their REAL target.
+The mod compiles for mipsel under `-Wall -Wextra -Werror`,
+minus the by-design noise categories (`t0`/`st`/`cst` locals
+exist only to feed `L()` logging that `DPSMOD_FINAL` compiles
+out; the function-pointer casts are the deliberate
+vmethod-trampoline pattern) — format-string,
+uninitialized-use and sign bugs still fail, and none are
+present. The scrobbler TUs additionally run gcc's `-fanalyzer`
+(clean), and the mod's python build tools are `py_compile`d.
+
+**9. ShellCheck on our overlay scripts** (`checks.shellcheck`):
+S89adb/S92/S93/S95 as POSIX `sh` — they run in busybox ash on
+the device. The first run found six real items, all fixed:
+S93's `killall scrobbled &>/dev/null` **bashism** (under plain
+`sh` it parses as backgrounding + a null redirect — it only
+worked because busybox's bash-compat flag was on), unquoted
+`$(wc -c …)` and `$M/*.log` expansions, the bare `echo done`
+that shellcheck reads as the loop keyword, an unchecked `cd -`,
+and an unused loop counter. Because S89adb and S95 shipped in
+206 identical to it, they joined the rootfs delta (six files
+now) and the pair was rebuilt and re-audited through the §29.10
+pipeline (`build_206r2.sh` now installs all four scripts; the
+audit's delta check expects 7 members). The wall re-validated
+the edits: `checks.init-scripts`, `checks.shellcheck`,
+`dash -n`, and the full audit incl. `--rebuild` all green.
+
+**What the wall still cannot cover** (unchanged from §29.10's
+assessment): the true thread races (click vs reapply) stay
+device-only, and on-chip/audio behavior needs the device.
+Everything else on that gap list is now gated host-side.
 
 ## 30. Verification ledger
 
@@ -5913,6 +6459,29 @@ sessions (the owner's request). The pre-fix RED runs of this round
 exist only in the session record; no negative-control recipe was
 added to the repo (the convention stands).
 
+**Revision 2026-12-18 — device round 5 / build 206r2** (§29.9): the
+first 206 flash's field findings root-caused and fixed in one delta
+(`.so` VER 48 / S92 49 / `scrobbled` 1.5, pair
+`34d970f7…` / `338cbd9e…`). The stuck mute: the cave's volume
+setters decoded to chip-writes of regs 20–23 only (the §26.3
+"save regs 16/17 from the driver cache" passage corrected in place —
+`+0x84`/`+0x8c` are cache *value slots*, not the registers the
+setters write), so the 206 script's raw regs-16/17 mutes were never
+restored; the script now mutes the setters' own set. The
+same-value-cset probe question was disproven in the put/cave
+disassembly (no old/new compare for values 9–12). The boot reapply
+became rails-gated + readback-verified (the t+6 one-shot was a
+silent-failure lottery). The scrobbler gained the 1.5 watchdog
+(+ the `SCROBBLED_WATCHDOG_ONLY` host-test scenario) after the
+shipped MIPS binary passed the full pipeline under qemu — the
+device-only failure surfaces (inotify-dead fs vs daemon-dead) are
+covered by the watchdog and the S93 liveness/boot.log lines. The
+row-1 "NOS" route marker added per the owner's request. The
+pre-206 SD `dpsmod` folder verified a harmless leftover (no writer
+remains in the flashed build) and is deliberately left in place
+(owner's call). All claims from §29.8 that this round superseded
+were rewritten in place there per the convention.
+
 **In-place rewrites per the new correction convention** (the old ⚠
 pointer chains are gone; these paragraphs now state the corrected
 fact directly):
@@ -5931,6 +6500,82 @@ fact directly):
   contents table updated; the V1.2 banner completed (§13.1).
 - §24.10: the "keeper selection" plan superseded by the shipped
   two-firmware settings layer, stated as the outcome.
+
+**Revision 2026-12-19 — the test wall / 206r2 rebuilt pre-flash**(§29.10): the fake-ES9038PRO harness (register-level model of the
+decoded driver + a mini-shell that executes the mod's real `sh()`
+commands) caught the **FIR data-byte register bug** on its first
+run — the shipped 206/206r2-v48 emit wrote the coefficient bytes to
+regs 31–34 instead of 33–36 (`"3%d"` with `j+1`, an off-by-two
+against the spec, the §26.4 kernel decode and the datasheet), so
+byte0 spammed THD-C3 and byte1 overwrote the RAM address: every
+personality landed as a scrambled filter. Fixed in
+`fir_emit_word` + the generator's `--sh` emitter (verified against
+the kernel's own `Audio_Filter_stage1` sequence); `.so` VER 49 /
+S92 VER 50, kernels byte-identical; the
+pair rebuilt, re-audited and re-staged (§29.9's bullets corrected
+in place — the first
+candidate, `34d970f7…`/`338cbd9e…`, was never flashed). The
+owner's expanded scrobbler battery then surfaced two latent 1.5
+edges, both fixed in the same pre-flash rebuild: a mounted SD
+write failure never armed `t_retry` (now armed on `d < 0` only —
+the no-card path stays edge-driven), and `ms_newest_row()`'s
+change-counter short-circuit missed a same-counter DB replacement
+(the cookie now folds the page count, top-bit-set so it can never
+collide with the "no baseline" 0); `scrobbled` stays "1.5"
+(md5 `feca0105…`) and the pair re-packed as
+`update_13_206r2.upt` md5 `d47f0f5b…` / `update_11_206r2.upt`
+md5 `c5ab853d…`. The rest of
+the wall shipped with it: the harness's reapply-state-machine,
+picker-edge, failure-path and dispatch-routing scenarios
+(`checks.scale-harness`); the init-script semantic battery
+(`tests/init_scripts.sh`, `checks.init-scripts` — S92/S93/S89adb/
+S95/hiby_player.sh unmodified under dash in a rebased sandbox
+root); the generator golden compare (`tests/fir_gen_check.py`,
+`checks.fir-gen-golden`, with the `j+1` regression branch); the
+scrobbler host/unit battery extended for both edges (scenario H's
+automatic `RETRY_MS` redelivery without a card edge; scenario I3
+as a genuine same-counter collision; counter-collision unit
+fixtures) plus the MIPS/qemu gate
+(`tests/scrobbler_qemu.sh`, `checks.scrobbler-mips`); and
+the local firmware audit (`tests/firmware_audit.sh` — ISO/rootfs/
+binary/patcher checks on the LFS content, incl. the discovery that
+`patch_kernel_v13.py` on stock V1.3 reproduces the shipped
+13-kernel **byte-for-byte**). §29.8's loader-protocol passage and
+§29.9's build ledger corrected in place per the convention.
+
+**Revision 2026-12-19 (second session) — the wall grows: six more
+gates** (§29.11): the real-shell fir.sh execution under dash
+(`checks.fir-shell` — the emitted scripts run against a FIFO
+node, the production `T=` line and the cset word-splitting gated);
+the `repack_upt.py` unit battery (`checks.repack-upt`, a
+hand-built ISO 9660 fixture); the keymap runtime scenario in the
+harness (the interposed `read()` translation + the SD recheck
+state machine, through two `KM_TEST` seams that leave the shipped
+`.so` byte-identical at `79c53ec3…`); the C1 builder chain
+promoted from the gitignored `analysis/tools/` to the tracked
+`dps-l2/mod/` (with the V1.3 kallsyms input), verified to
+reproduce the shipping 11-kernel `032fdad1…` byte-for-byte and
+gated as audit section E2; the audit `--rebuild` from-source mode
+(the binaries byte-reproduce; the rootfs is gated as a tree
+compare because **mkfs.ubifs is not byte-reproducible** — the
+~7.7 KB superblock/LPT build-time drift measured and documented);
+and the independent dB response model in the golden check (the
+embedded tables' droop/image numbers vs the spec table). A
+follow-up hardening round added three more gates — the
+sanitizer battery (`checks.scrobbler-asan`: the full host run
+under ASan+UBSan, clean), the warning/static gate
+(`checks.warn-clean`: the mod strict-compiled for mipsel, the
+scrobbler under `-fanalyzer`, the python tools `py_compile`d) and
+`checks.shellcheck` on the overlay scripts, whose six findings
+were fixed — the S93 `&>` bashism being the one that mattered
+(busybox bash-compat dependent). The shellcheck fixes touched
+four init scripts, so the pair repacked once more (still
+pre-flash): `update_13_206r2.upt` `d47f0f5b…` /
+`update_11_206r2.upt` `c5ab853d…`, rootfs `5adff5b5…`; the
+`.so` (`79c53ec3…`) and `scrobbled` (`feca0105…`) are
+byte-unchanged, and the full audit incl. `--rebuild` and all 14
+flake checks are green. §5's tool inventory rows and the §24/
+§25/§29.5 tool paths corrected in place per the convention.
 
 ### 30.3 Repository layout and state at this revision
 
@@ -5953,14 +6598,18 @@ is the record, not the commit log). Layout of the tree:
   guide for remote sessions with adb (§29.8).
 - `dps-l2/firmware/custom/` — the shipped firmware set:
   `update_1`, `update_2`, `update_204`, `update_c1`,
-  `update_11_205`, `update_13_205`, **`update_11_206`,
-  `update_13_206`** (superseded intermediates and
-  the experiment images are not in the tree; every image is
+  `update_11_205`, `update_13_205`, `update_11_206`,
+  `update_13_206`, **`update_11_206r2`, `update_13_206r2`** (the
+  current pair; the earlier ones are kept as the shipped history)
+  and the experiment images are not in the tree; every image is
   reproducible from its spec and its fingerprints are recorded in
-  §24.5/§24.8/§24.10, §25.5, §29.3–29.5, §29.8).
+  §24.5/§24.8/§24.10, §25.5, §29.3–29.5, §29.8–29.9).
 - `dps-l2/mod/` — the dpsmod sources and build flow (§15, §19.7);
-  build outputs (`out/`, `scrobbler/out/`, compiled `.so`s,
-  `__pycache__/`) are untracked by design.
+  since §29.11 also the C1 builder chain (`build_exp_upt.py`,
+  `build_c1_upt.py`, `build_c1s_upt.py`, `gen_settings_v1_words.py`)
+  and its `V1.3_kallsyms.txt` input, promoted out of the untracked
+  analysis tree. Build outputs (`out/`, `scrobbler/out/`, compiled
+  `.so`s, `__pycache__/`) are untracked by design.
 - `dps-l2/analysis/` — gitignored working artifacts (§11).
 
 Nothing is committed without the owner's explicit approval.
@@ -5997,18 +6646,39 @@ Open:
       flash happens before v2's dialog validation, that item
       collapses into the 206 checklist (206 contains v2's entire
       rootfs plus everything else).~~
-- [ ] **User: flash + validate build 206** (§29.8; the v2 pair
-      supersedes cleanly — kernels identical): step 0 is `adbon` on
+- [ ] **User: flash + validate build 206r2** (§29.9/§29.10 — the
+      rebuilt pair, `.so` VER 49 / S92 50 / `scrobbled` 1.5
+      (md5 `feca0105…`),
+      `update_13_206r2.upt` md5 `d47f0f5b…` /
+      `update_11_206r2.upt` md5 `c5ab853d…`; supersedes the
+      flashed 206 pair cleanly — kernels identical; the v2 scale
+      dialogs fold in here if not yet done): step 0 is `adbon` on
       the SD card (adb is default-off, `BUILD_206_DEBUG.md`); then
-      the §29.7 wrap (row 0 → the Scrobbler row 15, window 9..15,
-      every re-entry), the scale dialogs (carried from v2), the FIR
-      row (A/B vs picker NOS + reg 37 readbacks `0x05`/`0x00`, the
-      stuck-muted recovery recipe if the volume restore fails), the
-      scrobbler end-to-end (row 15 toggle, 30-s rule, SD delivery,
-      persistence across reboot), the rename migration (`boot.log`
-      lines, keymap survives), and the adb gate (off by default,
-      `adbon`/`adboff`). The inotify-vs-fallback line in
-      `scrobbled.log` is a device question by design.
+      the round-5 fixes specifically — **the FIR pick during
+      playback** (must apply with a ~1 s mute and *keep playing*;
+      no stuck mute until track change), **the first-track
+      engagement** (the character becomes audible ~1-2 s into the
+      first track after every boot — expected by design, the
+      reg-37 readback confirms `0x05`), **the scrobbler** (row 15
+      toggle → `boot.log`'s `scrobbled alive after start` line, the
+      30 s rule, `<SD>/.dpsmod/scrobbled.log`'s v1.5 start line,
+      and — if the device fs's inotify is dead — the `watchdog
+      caught a DB change the watch missed` line), and **row 1's
+      "NOS" marker** while a character is engaged (re-pulled on the
+      FIR picker close). **§29.10's byte-register fix means the
+      characters are heard as designed for the FIRST time** — the
+      206 build's uploads landed scrambled, so a listen across the
+      safe six (NOS Pulse / Mild / Soft / ZOH / Deep Soft / HiBy
+      Ref) is now a meaningful check, not a repeat of the earlier
+      auditions. Then the carried items: the §29.7 wrap
+      (row 0 → the Scrobbler row 15, window 9..15, every re-entry),
+      the scale dialogs, the rename migration (`boot.log` lines,
+      keymap survives; the old SD `dpsmod` folder is a known
+      leftover, left in place by decision), and the adb gate
+      (`adbon`/`adboff`). The owner's pre-r2
+      `<SD>/.dpsmod/boot.log` + `scrobbled.log` from the flashed 206
+      are still wanted — they pin which scrobbler branch round 5
+      hit.
 - [ ] **Suspend/resume + rate-change coherence** with settings
       applied (44.1 ↔ 48 ↔ DSD) — expected to pass (the resume burst
       re-writes the cache); the zero-build NOS-suspend/resume
@@ -6050,3 +6720,351 @@ Open:
       reg-7 cache, same 3-instruction pattern as the DPLL get);
       cleanup of the dead cycler patches / an optional "step mode"
       (§26.1); the About rebrand (parked by owner decision).~~
+
+## 32. Bluetooth and HiBy Connect (HiBy Link) — stack map and DAP-side failure chains
+
+Static analysis of the V1.3 Bluetooth stack (the Bluetooth userspace
+files are byte-identical in V1.1 and V1.3; V1.2 rootfs was not
+extracted): `usr/sbin/bluetoothd` (BlueZ 4.101 + HiBy plugins,
+md5 `2fedc68cef3bec9c4935af28310069c0`), `usr/lib/libbt-tools.so`
+(bluez-tools, md5 `908fe20a9d5f0aa1f778b74bd33f2ac6`),
+`usr/bin/sys_server` (BT command service, md5
+`4299e08bd445233965fa7a14b6676bcf`), `usr/bin/hiby_player` (HiBy Link
+server/transport and BT UI, md5 `da4e9940694f4c0c699df9455f4cc7ed`),
+and the lifecycle scripts `bt_init`/`bt_enable`/`bt_disable`/
+`bt_deamon`/`bt_aptx_init`. Analysis used synthetic-`.MIPS.abiflags`
+copies under `/tmp/opencode/btana` (originals untouched); no DAP was
+reachable from this host, so runtime consequences below are static
+inferences unless marked host-tested.
+
+### 32.1 The stack and its two HiBy Link transports
+
+**Boot / lifecycle.** `S40bt_init` runs `bt_aptx_init` and backgrounds
+`bt_init`; `bt_init` starts `dbus-daemon`, powers the CSR8811 radio
+via `rfkill`, patches the CSR8811 PS key file, runs `hciattach
+-s 115200 ttyS0 any 3000000`, brings `hci0` up, starts
+`bluetoothd`, resets `hci0`, starts `bt-agent & bt-monitor & bt-media &`,
+then executes `bt-adapter --set Powered Off` and creates
+`/tmp/bt_init_ok`. `S50sys_server` starts `sys_server`; `S92_03`
+starts `hiby_player`. The Bluetooth radio is therefore **powered off**
+when the player initialises and remains off until `sys_server` handles
+`BT:ON`.
+
+**BlueZ configuration.** `etc/bluetooth/main.conf` enables GATT
+(`EnableGatt=true`), keeps the device discoverable/pairable forever,
+uses class `0x2C043C`, and disables the network/thermometer/alert/
+time/proximity/storage/service/hciops/etc. plugins.
+`audio.conf` enables A2DP/AVRCP/HFP/HSP (`Disable=Gateway`), SBC
+source only (`MPEG12Sources=0`), and `bt_aptx_init` toggles
+`APTXSources` from `/data/aptx.conf` (`aptx=off` default).
+
+**Two custom `bluetoothd` plugins.** `plugins/hibylink_le.c`
+(`hibylink_init` at `0x4ac08`) registers a GATT primary service
+`0xC501` with characteristic `0x1001` (properties `0x18` =
+write + notify, no read; CCCD `0x2902`). Its read callback
+`0x4abd0` returns empty; its write callback `0x4aea4` forwards the
+written bytes to abstract Unix socket `\0/org/bluez/hl_le`; a GIO
+watch `0x4b1b0` reads from that socket (up to 20 bytes) and packs
+ATT notifications `0x1b` + handle + value via `0x5eff8` and
+`0x61454`. The serial proxy (`serial/proxy.c`, configuration
+`/etc/bluetooth/serial.conf`) registers two RFCOMM/SDP proxies:
+`[Proxy HL] UUID=00002902-0000-1000-8000-00805f9b34fb
+Address=x00/org/bluez/hl_br_edr` and `[Proxy UAT]
+UUID=00000000-deca-fade-deca-deafdecacaee
+Address=x00/org/bluez/uat`. Incoming RFCOMM connections are
+authorized through `btd_request_authorization`, then connected to the
+target Unix socket and forwarded bidirectionally.
+
+**Player side.** `bluetooth_hiby_init` (`0x465020`, called from
+`lg_system_main`) always calls `hl_server_init(6)` and opens **both**
+listeners regardless of the `hiby_link` setting: BR/EDR
+`\0/org/bluez/hl_br_edr` (raw stream, backlog 1) and BLE
+`\0/org/bluez/hl_le` (2-byte chunk header, 20-byte chunks, backlog 1).
+The link layer (`link_send_msg`/`link_receive_data_slot`) checks magic
+`0x5aa5aa55`, version `0x0100`, and CRC16, and fragments messages
+larger than the transport payload with fragment sequence/message
+id/remaining-length fields; there is **no application-level ACK or
+retransmission** — the transports are expected to be reliable streams.
+Service/action dispatch (`hls_service_action_call_dispatch`,
+`0x6695f4`) uses packed `service<<16 | action`: `0xC500` SDP actions
+include 3 = app connect handshake, 4 = app disconnect, 5/6 =
+service/action enumeration; `0xC501`–`0xC506` cover device info,
+media info/control/list, device config, and scan control.
+
+**Settings defaults.** `/data/user.ini` is a `0x3dc`-byte structure:
+field `0x2f` at `0x3bc` is `hiby_link` (default **0**), field `0x23`
+at `0x39c` is Bluetooth on/off (default **0**), and field `0x2e` at
+`0x3b8` is aptX (default 0). `lg_system_data_set(0x2f, v)` stores the
+field, calls `set_hibylink_cfg(v)`, then unconditionally calls
+`system_if_bluetooth_set_ble_cfg(v ? 1 : 0)` (`system("hciconfig hci0
+leadv")` / `noleadv`). `set_hibylink_cfg` only changes the source
+configuration (via `/dev/sa-config` ioctl) and, when disabling an
+active link, sends an app disconnect notification; it does not itself
+open advertising. `set_system_attribute` at boot calls
+`set_hibylink_cfg(field_0x2f)` but does **not** call
+`system_if_bluetooth_set_ble_cfg`.
+
+### 32.2 Confirmed failure chains and DAP-side defects
+
+#### A. HiBy Link is default-off and rejects the application handshake
+
+This is the most direct cause of "HiBy Connect will not connect" after
+a factory reset or out-of-box start. `hiby_link` defaults to 0, and
+`hl_set_connect_stat` (`0x45f640`) checks
+`lg_system_data_get(0x2f) == 1`; otherwise it returns `-1`. The
+connect action runs in `hls_service_action_call_dispatch` case
+`0xC500`/action 3: it locates the HLS slot, calls
+`hl_svr_connected(slot+0xb, token)`, and accepts the connection only
+when the callback return is `>= 0`. `hl_svr_connected` sets the active
+slot `DAT_00769fc0` **before** invoking the callback, so when the
+setting is off the active-slot global is updated while the dispatch
+still emits a method-return error (`local_e4 = -1`). The app sees a
+HiBy Link connect rejection (and may retry or disconnect the link
+immediately). This is a configuration/state-machine gate, not an HCI
+failure: enabling the DAP's HiBy Link switch makes connection action 3
+succeed (and also performs the BLE `leadv` call described in B).
+
+Factory reset does not repair the default: `recovery_all.sh` deletes
+`/var/lib/bluetooth` (the wrong path for this BlueZ build; actual
+adapter storage is `/data/lib/bluetooth`), but its `/data/*` loop also
+removes the real adapter storage, `/data/user.ini`, and
+`/data/bt_list.txt`, returning `hiby_link` and BT to 0.
+
+#### B. BLE advertising enable race leaves the LE transport invisible and the accept thread stuck
+
+The BLE server thread calls the BLE accept operation `0x66b7a0`
+whenever its state is 2 (server/listening). That operation
+unconditionally runs `system_if_bluetooth_set_ble_cfg(1)` — i.e.
+`system("hciconfig hci0 leadv")` — *before* `accept()`, and ignores
+its return value. At player startup the adapter has just been powered
+off by `bt_init`, so this first `leadv` fails; the accept op then
+returns to `accept()` and the BLE server thread blocks there.
+
+The later `BT:ON` path does not reliably fix it. `system_if_bluetooth_turn_on`
+(`0x487aa0`) sets event-status bit `0xb`, then calls
+`bt_mgr_turn_on()` which sends `BT:ON` and blocks in
+`client_send_msg_reply` waiting for `sys_server`'s reply. Meanwhile the
+player message worker `0x495be0` polls on a 10 ms timer and handles
+`BLUETOOTH_ON_MSG` (`0x49561c`); it reads `hiby_link` and calls
+`system_if_bluetooth_set_ble_cfg(1/0)` followed by UI updates. Because
+`sys_server`'s `BT:ON` handler waits for `/tmp/bt_init_ok` and then
+runs `/usr/bin/bt_enable` (`bt-adapter --set Powered On`, then
+`Discoverable On`) before replying, the worker's `leadv` almost always
+runs **before** the adapter is powered on and fails; the result is
+ignored. The boot-time `set_system_attribute` path calls only
+`set_hibylink_cfg`, not `set_ble_cfg`, so a stored `hiby_link=1` does
+not repair it either. When `hiby_link=0`, the worker actually issues
+`noleadv`.
+
+There is no retry: the accept thread remains blocked in `accept()` and
+only invokes `leadv` again after returning from accept (or on a later
+transport cycle that returns state to 2). Toggling HiBy Link off/on
+while Bluetooth is already on goes through `lg_system_data_set(0x2f)`,
+which calls `set_ble_cfg(1)` directly and therefore can recover
+advertising; a successful connection/disconnect cycle also causes the
+accept thread to re-enter state 2 and issue `leadv`. A `BT:ON` with
+`hiby_link` already 1 can repeat the same race. Runtime confirmation
+on the device is `hciconfig hci0` advertising flags plus a BLE scan
+after each sequence, but the code ordering makes the race explicit.
+
+#### C. The BLE GATT shim is single-client with global state and reconnect/cleanup defects
+
+`hibylink_le` stores one global Unix fd (`DAT_000c1110`), one GIO
+channel (`DAT_000c561c`), one device/attrib pair (`DAT_000c5610/14`),
+and one notification-request handle (`DAT_000c5620`). This creates
+several concrete failure modes:
+
+- **First write silently dropped on connect failure.** In write
+  callback `0x4aea4`, when `DAT_c1110 < 0` it creates a Unix socket and
+  calls `connect("\0/org/bluez/hl_le")`. If `socket()` or `connect()`
+  fails, it stores a **negative** value in `DAT_c1110` and falls
+  through; the `if (DAT_c1110 >= 0)` forwarding block is then skipped
+  and the callback returns 0 (success). The GATT write is acknowledged
+  but never reaches the player. The next write sees the negative fd
+  and attempts to reconnect.
+- **Global state shared across connections.** `connect` callback
+  `0x4b404` overwrites `DAT_c5610/14` whenever BlueZ reports a
+  connection, without clearing an existing fd/channel. `removed`
+  callback `0x4b474` clears the device/attrib pair and only calls
+  `shutdown(DAT_c1110, 2)`; it does not close the fd, unref the
+  channel, cancel the watch, or set the global fd to -1. The GIO watch
+  `0x4b1b0` normally cleans up later on HUP/ERR, but a fast reconnect
+  before that cleanup can write to the old shut-down fd (returning
+  `0x80` / dropping that write), and an old watch HUP cleanup using
+  the globals can close/unref the newly replaced connection's fd,
+  channel, and notification state. This is a credible rapid-reconnect
+  / first-write-fails-after-reconnect loop.
+- **EOF is treated as a successful read.** `0x4b1b0` checks
+  `read(...) >= 0` (not `> 0`) and for a 0-byte read calls
+  `0x5eff8(handle, buf, 0, ...)`, producing a 3-byte empty ATT
+  notification (`0x1b` + handle), then returns `TRUE` and keeps the
+  watch. A peer half-close/EOF without HUP therefore creates a busy
+  loop that continuously sends empty notifications. A normal full
+  close/shutdown is less likely to hit this: a host Linux test of
+  `poll` after `shutdown(SHUT_RDWR)` or peer `close()` reported
+  `revents = 0x11` (`POLLIN|POLLHUP`), which takes the watch's
+  HUP/ERR cleanup branch. The bug remains reachable on a half-close or
+  unusual socket state.
+- **Blocking write retries in the daemon's main loop.** The write
+  callback loops on `EAGAIN`/`EINTR` with `usleep(1000)` inside
+  `bluetoothd`; a slow/stuck player Unix socket can stall all BlueZ
+  main-loop processing (including other link cleanup and HCI work).
+  `0x4002c` has the analogous `usleep(10000)` loop in the serial
+  proxy.
+- **Notification gating/limits.** `0x4b1b0` caps reads at 20 bytes and
+  `0x5eff8` only packs when it can fit within the 23-byte buffer, so
+  packets are correctly bounded. However the notification path does
+  not consult the CCCD subscription state, and `0x61454` drops a
+  notification when the attrib teardown flag at `+0x34` is set or on
+  allocation failure. The `+0x34` test is the attrib dead/destroyed
+  flag, not a pending-request state; notifications normally queue while
+  connected.
+
+#### D. The classic RFCOMM serial proxy is single-session and cleanup-fragile
+
+The `Proxy HL` serial proxy is the classic HiBy Link path. Its
+incoming callback `0x3f4f4` refuses a new connection immediately when
+`proxy+0x9c` is already non-zero (`Refusing connect ... Proxy already
+in use`) and shuts down the new RFCOMM channel. Otherwise it stores
+the accepted channel in `0x9c` and requests authorization; on denial,
+error/timeout, or Unix/TTY/TCP connect failure, the authorization or
+connect callback (`0x3f6a8` / `0x3fba0`) shuts down and unrefs the
+RFCOMM channel and clears `0x9c`. `bt-agent` normally auto-approves
+(the `agent_authorize`/`agent_request_confirmation` callbacks return
+`"yes"`, PIN is `"0000"`, passkey is 0), so a missing/dead agent or
+failed authorization makes classic HiBy Link drop immediately rather
+than fall back.
+
+Once connected, `0x3fba0` stores the target Unix channel at `0xa0` and
+installs GIO watches on both channels using `0x4030c`/`0x401a0`. On
+HUP/ERR the forwarder drains the source, shuts down/unrefs **both**
+channels, and clears `0x9c`/`0xa0`. Edge paths are incomplete:
+
+- read returning 0 without HUP writes 0 bytes and returns `TRUE` — the
+  same EOF busy-loop hazard as the GATT path;
+- a read error without HUP, or a write error (`0x4002c` returns
+  negative), makes `0x401a0` return `FALSE`, which removes only the
+  source GIO watch **without clearing `0x9c`/`0xa0`**. Unless the other
+  watch later receives HUP/ERR and performs full cleanup, the proxy
+  remains marked busy and every subsequent RFCOMM connection is
+  refused (`Proxy already in use`);
+- write `EAGAIN`/`EINTR` retries sleep 10 ms in the main loop.
+
+A stale proxy channel therefore produces the classic symptom "first
+RFCOMM connection works, then reconnects are immediately rejected"
+until the other watch happens to clean up or `bluetoothd` is
+restarted.
+
+#### E. Auto-connect on every BT:ON can block `sys_server` and compete with HiBy Link
+
+`sys_server`'s `BT:ON` handler (`0x405540`) waits up to 10 s for
+`/tmp/bt_init_ok`; if the file is missing it replies `BT:ON:WAITINIT`
+without changing state. Otherwise, when its state `DAT_00423250 == 2`,
+it runs `/usr/bin/bt_deamon` and `/usr/bin/bt_enable`, sets state 1 on
+success, then **always** runs `bt-device -l -p /data/bt_list.txt` and
+`bt-adapter -i > /data/bt_adapter_info.txt`. It parses the adapter
+address, reads `/data/lib/bluetooth/<adapter>/lastused`, finds a
+matching device in `/data/bt_list.txt`, and queues an internal
+`BT:CONNECT:<mac>` asynchronously via `0x4053e0` before replying
+`BT:ON:OK`. The wake handler `0x44fb00` calls
+`system_if_bluetooth_turn_on()` when event type is 2/subtype `0x4000`,
+the backlight is open, and BT setting `0x23 == 1`; thus every wake
+repeats the last-used auto-connect queueing.
+
+The queued `BT:CONNECT` invokes `/usr/bin/bt-connect -c <mac>` through
+`system()`. `bt-connect` connects profiles sequentially — A2DP
+(AudioSink or AudioSource), then Headset/Gateway, then Input — and for
+each profile creates a `GMainLoop` and blocks in `g_main_loop_run`
+until a `PropertyChanged` callback sees `State != "connecting"`. There
+is **no timeout**. If a profile never emits the expected property
+change (or stays `connecting`), `bt-connect` hangs; because
+`sys_server` is blocked in `system()`, all later BT commands
+(`BT:LIST`, `BT:OFF`, etc.) queue up indefinitely. If the last-used
+device is the phone used for HiBy Connect, the automatic A2DP/HFP/HID
+connection attempt can also race with the HiBy Link session; if it is
+another device, the blocked server still makes the player's BT UI and
+pair-list updates appear frozen and can cause repeated wake-driven
+reconnect attempts. `bt-connect` does not itself handle SPP/RFCOMM;
+classic HiBy Link reaches the player only through the BlueZ serial
+proxy.
+
+The scripts also mask errors: `bt_enable` has no explicit `exit` and
+its status is only the last command (`bt-adapter --set Discoverable
+On`); `bt_disable`'s status is only `Discoverable Off`/`Powered Off`,
+so a failure of `Powered On` or `Powered Off` can be hidden or
+misreported depending on the other command's result.
+
+#### F. Player discards `BT:ON`/`BT:OFF` replies, so UI state can diverge from the adapter
+
+`system_if_bluetooth_turn_on`/`_off` call `bt_mgr_turn_on`/`_off`,
+which use `client_send_msg_reply`. That function sends the command and
+blocks in `recv()` for a reply, but discards the reply contents and
+always returns 0; on a client-open failure it even calls `close(-2)`.
+Consequently the player treats `BT:ON:WAITINIT`, `BT:ON:FAIL`, and
+`BT:ON:OK` identically. The caller still triggers the
+`BLUETOOTH_ON_MSG` side effects (including `set_ble_cfg`, as above)
+and the UI can show Bluetooth/HiBy Link as active while the adapter
+never came up. A later user toggle is then the only retry. The
+`BLUETOOTH_ON_MSG` worker runs concurrently with the blocked
+`client_send_msg_reply` call, so it can also observe an event before
+`sys_server`'s `bt_enable` has finished.
+
+### 32.3 Secondary observations and corrected non-findings
+
+- **`BT:OFF` has no state bug (corrected).** The write at
+  `0x4050b4` (`sw v0,0x3250(s1)`) is in the branch delay slot of
+  `beqz s0,0x405054` at `0x4050b0`; MIPS executes delay slots
+  unconditionally, so state 2 is stored on both success and failure.
+  Only the reply/return value differs (`BT:OFF:OK` vs `BT:OFF:FAIL`).
+- **`FUN_00061454`'s `+0x34` check is the attrib dead/destroyed flag**
+  (set during teardown/timeout), not a pending-request state.
+  Notifications are queued normally while an attrib is alive and only
+  silently dropped if the attrib is dead or allocation fails.
+- **Malformed-link-frame UAF path.** `link_receive_data_slot` frees the
+  data slot and returns `-1` when magic/version/CRC fails, but the
+  transport receive thread at `0x66e0e8` ignores the return value and
+  continues using the slot pointer (`0x6c(s0)` etc.). A corrupted or
+  crafted HiBy Link frame is therefore a potential dangling-pointer /
+  crash path (not confirmed on device; normal BLE/RFCOMM links make
+  corruption unlikely unless the app itself sends a bad frame).
+- **`bt-media` is not a disconnect trigger.** It registers a BlueZ
+  MediaPlayer and accepts media-control/track-update commands on
+  `/var/run/bt_media_server`; it does not initiate RFCOMM/BLE link
+  teardown. Its accept loop exits on an `accept()` error and leaks an
+  accepted fd when `recv()` returns `<= 0`, but this is a stub/UI
+  wiring issue rather than a cause of HiBy Connect disconnects.
+- **`bt-monitor` / `bluetooth_change_msg_deal` feedback.** The player
+  handles `BT:CHANGE %s HID/AudioSource/AudioSink %s` events in
+  `bluetooth_change_msg_deal` (`0x494200`), refreshes lists, and can
+  synchronously call `system_if_bluetooth_pair_status_imm` /
+  `system_if_bluetooth_pair_status` (`BT:LIST`). When `sys_server` is
+  blocked in auto-connect or `bt_enable`, this worker can block too,
+  freezing subsequent BT UI messages; it does not itself close HiBy
+  Link transports.
+- **Factory reset storage path.** The actual BlueZ storage is
+  `/data/lib/bluetooth`; `recovery_all.sh` deletes `/var/lib/bluetooth`
+  (wrong path) and relies on its `/data/*` wipe to clear the real
+  storage. A reset therefore clears pairing and resets `hiby_link` to
+  off, which makes the default-off handshake rejection (A) reappear.
+
+### 32.4 Operator diagnostics and workaround matrix (static recommendations)
+
+| Symptom | Most likely chain | What to check / workaround |
+|---|---|---|
+| HiBy Connect cannot connect / app reports connect rejected | A (default-off gate) | Enable **HiBy Link** in the DAP settings; with the setting off, action 3 is rejected by `hl_set_connect_stat` even though the listening servers exist. |
+| HiBy Connect cannot discover the DAP over BLE, or only classic connects | B (advertising race) | Power Bluetooth on, wait for `BT:ON` completion, then toggle HiBy Link off/on (or reconnect once) to issue a valid `hciconfig hci0 leadv`. Check the advertising flags with `hciconfig hci0` on the device. |
+| BLE connects but first write disappears / notifications fail after a fast reconnect | C (single global GATT state, first-write drop, removed/HUP cleanup race) | Avoid rapid disconnect/reconnect; retry after a short pause; if state is stuck, restart `bluetoothd` (or reboot). Check the `222--hl_write_cb`, `unix socket inited`, `forward_data` logs. |
+| Classic RFCOMM connects then drops immediately, or second connection is refused with "Proxy already in use" | D (single-session proxy, auth or cleanup failure) | Verify `bt-agent` is alive and BlueZ authorization succeeds; verify the player's `\0/org/bluez/hl_br_edr` listener is alive; restart `bluetoothd` to clear a stale `0x9c` proxy channel. Avoid rapid retries. |
+| DAP UI says Bluetooth on but commands hang, pair list stale, repeated reconnects on every wake | E/F (auto-connect blocking and discarded replies) | If a paired last-used device is off/unresponsive, `bt-connect -c` may hang in `g_main_loop_run`; clear/retire that last-used entry or unpair it as a test, avoid repeated wake/BT:ON cycles, and treat `BT:ON:WAITINIT`/`FAIL` as a failure (the player does not). |
+| Intermittent drops during a HiBy Link session with no obvious phone-side cause | A–D together; check whether HiBy Link is toggled off, whether BLE advertising was lost, or whether the phone is also being auto-connected for A2DP/HFP | Record which transport (BLE vs classic RFCOMM) the phone uses, whether the app reconnects immediately, and whether `hciconfig hci0` shows advertising; toggle HiBy Link after BT is up and compare with/without auto-connect (last-used device). |
+
+### 32.5 What is not yet proven
+
+Everything above is static code analysis plus one host `poll()` test
+for Linux `POLLIN|POLLHUP` semantics. On-device confirmation still
+needs (a) an HCI/log capture of `hciconfig hci0` advertising state across
+`BT:ON`/HiBy Link toggle/reconnect sequences, (b) a BlueZ/player debug
+trace for `unix socket connect failed` / `write: client disconnect` /
+`Proxy already in use`, and (c) a paired-phone capture distinguishing
+BLE from classic RFCOMM and tying each disconnect to the matching
+process log. No files other than this report were modified.

@@ -133,6 +133,16 @@ static char *km_slurp(const char *path)
 
 static int km_sd_mounted(void)
 {
+#ifdef KM_TEST
+    {   /* host/qemu tests: a marker file stands in for the SD mount (the
+         * production predicate needs a distinct st_dev under /mnt, which a
+         * test sandbox cannot mount) - the scrobbler's SCROBBLED_TEST_SD_FILE
+         * seam pattern.  Production defines no KM_TEST: preprocessed source
+         * unchanged. */
+        const char *mk = getenv("KM_TEST_SD_FILE");
+        if (mk && *mk) { struct stat st; return stat(mk, &st) == 0; }
+    }
+#endif
     struct stat a, b;
     return stat("/mnt/sd_0", &a) == 0 && stat("/mnt", &b) == 0 && a.st_dev != b.st_dev;
 }
@@ -175,6 +185,9 @@ static void km_refresh(int force)
 /* is fd the gpio-keys input device?  (re-verified for cached hits: fds get reused) */
 static int km_is_keys(int fd)
 {
+#ifdef KM_TEST
+    if (fd >= 0 && fd < KM_FDS && km_fd[fd] == 1) return 1;   /* pre-seeded by the test: no char device exists under qemu */
+#endif
     if (fd < 0 || fd >= KM_FDS || km_fd[fd] < 0) return 0;
     struct stat st;
     if (fstat(fd, &st) || !S_ISCHR(st.st_mode) || major(st.st_rdev) != 13) { km_fd[fd] = -1; return 0; }

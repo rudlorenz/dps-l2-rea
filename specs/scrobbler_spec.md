@@ -1,14 +1,21 @@
 # Scrobbler settings toggle + efficiency spec ("settings v3" candidate)
 
-Status: **shipped in build 206** (report §29.8 — `.so` VER 47 / S92
-VER 48 together with the FIR feature, `update_13_206`/`update_11_206`;
-`scrobbled` 1.3 → **1.4**). Part A and Part B both landed in the same
-delta; the host semantic battery is `dps-l2/mod/scrobbler/host_test.sh`
-(wired as `nix flake check`'s `checks.scrobbler-host`). Row 14 is
-occupied by Filter Character as this spec assumed.
+Status: **shipped in build 206, hardened in build 206r2** (report
+§29.8 + the round-5 root-cause §29.9 — `.so` VER 49 / S92 VER 50
+together with the FIR feature, `update_13_206r2`/`update_11_206r2`;
+`scrobbled` 1.3 → 1.4 → **1.5**). Part A and Part B both landed in
+the 206 delta; the host semantic battery is
+`dps-l2/mod/scrobbler/host_test.sh` (wired as `nix flake check`'s
+`checks.scrobbler-host`, grown by the 1.5 watchdog scenario). Row 14
+is occupied by Filter Character as this spec assumed. The first 206
+flash's field report: no scrobble log even when toggled On — the
+shipped MIPS 1.4 binary passes the full pipeline under
+`qemu-mipsel`, so 1.5 adds the inotify-dead-filesystem safety net
+(§5) plus the S93/boot.log liveness diagnostics; the owner's
+pre-r2 SD-mirror logs remain the requested branch confirmation.
 
 **The 206 rename applies to this spec's paths**: the state dir moved
-`/data/.dpsmod` → **`/data/.dpsmod`** and the SD mirror `<SD>/.dpsmod` →
+`/data/mod` → **`/data/.dpsmod`** and the SD mirror `<SD>/dpsmod` →
 **`<SD>/.dpsmod`** (the original §1 "state/log locations must not
 change" clause predates the rename decision; the locations below are
 written with the 206 names, and S92's first-206-boot block migrates
@@ -207,9 +214,17 @@ clock-only `-c`/`-n` options are removed with the clock subsystem.
   `IN_IGNORED`/`IN_DELETE_SELF` can re-arm the watch.
 - Main loop does **not** open/pread the DB every second. It sleeps in
   `poll()` on the inotify fd with a computed timeout; on any DB event
-  it calls `newest()` (the existing change-counter check still skips
-  no-op reads; busy/journal retry uses a short backoff, e.g. 200–500
-  ms).
+  it calls `newest()` (the change-counter check still skips no-op
+  reads, but since the 206r2 rebuild the cookie folds the DB's page
+  count into the counter — `change ^ npages`, top bit forced set so it
+  can never equal the "no baseline" 0 — because a cp-style replacement
+  or a factory-reset DB recreation can land on an identical SQLite
+  transaction counter; a replacement differing in size or counter is
+  therefore always detected. Known limit: a same-counter AND
+  same-page-count replacement still reads as unchanged — real
+  replacements differ in size, and detecting those would require a
+  full re-read per poll. Busy/journal retry uses a short backoff,
+  e.g. 200–500 ms).
 - If inotify init/watch fails (ENOSYS, ENOSPC, EACCES, read-only
   fallback conditions), degrade to periodic DB polling: every 5 s
   while a track is pending, every 30 s while idle. Log one status line
@@ -314,7 +329,12 @@ block:
   `pending_dirty` set by `write_entry`/migration and kept until a
   successful `flush_one`), at most every 30 s. Do not stat the pending
   files every 5 s when nothing is queued. If a prior SD write failed,
-  retry at 30 s while mounted.
+  retry at 30 s while mounted — since the 206r2 rebuild `write_entry()`
+  itself arms the `t_retry` deadline on a mounted flush failure
+  (`d < 0`), so redelivery does not wait for the next scrobble or a
+  card cycle; the no-card path (`d == 0`) deliberately arms nothing
+  (delivery there stays edge-driven to preserve the 1.4
+  no-polling-wakeup fix).
 - **Mount polling**: keep a lightweight housekeeping tick at 5 s for
   mount-edge detection (2 stats + access on `/mnt/sd_0` and its
   parent; no SD file opens), or 10–30 s if profiling shows even that
@@ -365,6 +385,14 @@ block:
     scrobbles at 30 s; a paused track resumed resumes counting;
   - fallback polling path (disable inotify in a test hook or run where
     init fails);
+  - an SD write failure while the card stays mounted, then restored
+    writability **without a card edge**, redelivers the queued entry
+    within `RETRY_MS` automatically (scenario H; then a card-cycle
+    recovery on a second entry);
+  - a DB replacement carrying an **identical change counter** but a
+    different page count is caught by the watch, not the watchdog
+    (scenario I3), and the unit battery covers same-counter collision
+    fixtures directly;
   - every new scrobble goes to `.scrobbler-timeless.log` with the
     `#TZ/UNKNOWN` header and timestamp `0`; no new `.scrobbler.log` or
     `scrobbler.pending` entries; legacy timed pending/log delivery still
@@ -454,6 +482,25 @@ Keep deliberately (still used):
 **206 implementation deviations from this spec** (all caught or
 verified by `host_test.sh`, report §29.8):
 
+- **1.5 (report §29.9, round 5): the DB-watch watchdog.** §3.1's
+  event model assumed inotify delivery works; the first 206 flash
+  showed the daemon running but never noticing tracks. The shipped
+  MIPS binary passed the full pipeline under `qemu-mipsel` (inotify
+  → detection → 30 s rule → SD delivery), so the failure surface was
+  device-only (the `/data` filesystem's inotify silently dead, or
+  the daemon dying on startup). 1.5 therefore polls `newest()` at the
+  housekeeping cadence (5 s active / 30 s idle) **even with inotify
+  armed** — piggybacking the existing ticks, so the wakeup budget is
+  unchanged and the worst-case detection lag is one tick; a
+  `watchdog caught a DB change the watch missed` status line settles
+  the inotify question on-device. Host testable via
+  `SCROBBLED_WATCHDOG_ONLY` (+ `SCROBBLED_WDOG_MS`) — the scenario
+  arms inotify but never reads it, so only the watchdog can catch
+  the insert. The start slog also moved before the watch setup
+  (proof the daemon got past `daemon()`), and S93 gained a `pidof`
+  liveness line in `boot.log` (the branch evidence readable off the
+  SD mirror without adb).
+
 - **Housekeeping tick**: §3.4's flat "5 s" became 5 s while active
   (track pending or entries queued) / **30 s while idle** —
   `status_dirty` with no card can never be cleared, so letting it
@@ -474,7 +521,8 @@ verified by `host_test.sh`, report §29.8):
 
 - inotify on UBIFS/Linux 3.10 must be confirmed on device; the polling
   fallback keeps functionality if not available. Event coalescing is
-  fine because `newest()` always checks the real DB change counter.
+  fine because `newest()` always checks the real DB change-counter
+  cookie (the counter folded with the page count, §3.1).
 - SQLite journal writes may produce transient busy (`-journal` exists)
   and multiple events; retry backoff + change counter prevent double
   counting.
@@ -509,11 +557,11 @@ verified by `host_test.sh`, report §29.8):
 
 | file | role |
 |---|---|
-| `dps-l2/mod/scrobbler/scrobbled.c` | daemon: Part B scheduler, inotify, housekeeping, durability (1.4, shipped in 206) |
+| `dps-l2/mod/scrobbler/scrobbled.c` | daemon: Part B scheduler, inotify, housekeeping, durability (1.4 in 206, **1.5 in 206r2** — the §5 watchdog; report §29.9) |
 | `dps-l2/mod/scrobbler/minisql.c` / `tags.c` | the DB/tag readers (minisql gained the empty-table fix, §5) |
-| `dps-l2/mod/scrobbler/host_test.sh` | the host semantic battery (inotify, 30 s rule, abandonment, pause, fallback, removal greps) — `nix flake check`'s `checks.scrobbler-host` |
-| `dps-l2/mod/overlay/etc/init.d/S93_scrobbled` | state-file gate for On/Off (default Off); legacy `noscrobble` / `-n` removed (shipped) |
-| `dps-l2/mod/overlay/etc/init.d/S92_00_dpsmod` | VER 48; the `/data/.dpsmod` migration + SD `adbon`/`adboff` flags; keeps `/data/.dpsmod/scrobble` on reset |
-| `dps-l2/mod/libdpsmod/libdpsmod_trace.c` | row 15 toggle worker, 16-row plumbing, label/state, VER 47 |
+| `dps-l2/mod/scrobbler/host_test.sh` | the host semantic battery (inotify, 30 s rule, abandonment, pause, fallback, the 1.5 watchdog + removal greps) — `nix flake check`'s `checks.scrobbler-host` |
+| `dps-l2/mod/overlay/etc/init.d/S93_scrobbled` | state-file gate for On/Off (default Off); legacy `noscrobble` / `-n` removed (shipped); 206r2 logs post-start `pidof` liveness to `boot.log` |
+| `dps-l2/mod/overlay/etc/init.d/S92_00_dpsmod` | VER 50; the `/data/.dpsmod` migration + SD `adbon`/`adboff` flags; keeps `/data/.dpsmod/scrobble` on reset |
+| `dps-l2/mod/libdpsmod/libdpsmod_trace.c` | row 15 toggle worker, 16-row plumbing, label/state, VER 49 |
 | `dps-l2/mod/scrobbler/build.sh` | unchanged build command (new includes are libc-only) |
 | `specs/scrobbler_spec.md` | this spec |

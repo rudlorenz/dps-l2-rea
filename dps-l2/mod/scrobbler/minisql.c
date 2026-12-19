@@ -162,13 +162,20 @@ int ms_newest_row(const char *dbfile, const char *table, uint32_t *cc, struct ms
     uint8_t *rec = NULL;
     if (pread(d.fd, hdr, 100, 0) != 100 || memcmp(hdr, "SQLite format 3", 16)) goto out;
     uint32_t change = be32(hdr + 24);
-    if (cc && *cc == change) { rc = 0; goto out; }
     d.psz = be16(hdr + 16); if (d.psz == 1) d.psz = 65536;
     if (d.psz < 512 || (d.psz & (d.psz - 1))) goto out;
     d.usable = d.psz - hdr[20];
     d.enc = be32(hdr + 56); if (d.enc < 1 || d.enc > 3) d.enc = 1;
     off_t fsz = lseek(d.fd, 0, SEEK_END);
     d.npages = fsz / d.psz;
+    /* fold the page count into the change-counter cookie: a cp-style replace
+     * (or a factory-reset DB recreation) can land on an identical SQLite
+     * change counter, which the counter alone would misread as "unchanged".
+     * Any replacement differing in size is detected by the fold.  The top bit
+     * is forced set so the cookie can never be 0 - callers use 0 as "no
+     * baseline yet" (real change/npages values never use that bit anyway). */
+    uint32_t cookie = (change ^ d.npages) | 0x80000000u;
+    if (cc && *cc == cookie) { rc = 0; goto out; }
     d.pg = malloc(d.psz);
     if (!d.pg) goto out;
 
@@ -213,7 +220,7 @@ int ms_newest_row(const char *dbfile, const char *table, uint32_t *cc, struct ms
     {
         uint8_t *rp = page(&d, root);
         if (rp && rp[0] == 0x0D && be16(rp + 3) == 0) {
-            if (cc) *cc = change;
+            if (cc) *cc = cookie;
             rc = 0;
             goto out;
         }
@@ -225,7 +232,7 @@ int ms_newest_row(const char *dbfile, const char *table, uint32_t *cc, struct ms
     memset(out, 0, sizeof *out);
     if (decode(&d, rec, plen, out)) { ms_free_row(out); goto out; }
     out->rowid = rowid;
-    if (cc) *cc = change;
+    if (cc) *cc = cookie;
     rc = 1;
 out:
     free(rec);

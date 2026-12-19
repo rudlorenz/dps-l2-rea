@@ -18,7 +18,7 @@ case "$1" in
     echo d002 > idProduct
     echo mass_storage,adb > functions
     echo 1 > enable
-    cd - > /dev/null 2>&1
+    cd - > /dev/null 2>&1 || true
     /sbin/adbserver.sh &
     # keep adb alive: if the player's USB manager rewrites functions to plain
     # mass_storage (storage mode picked in the USB dialog), re-add the adb

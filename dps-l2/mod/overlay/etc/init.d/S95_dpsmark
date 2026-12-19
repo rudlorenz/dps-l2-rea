@@ -5,9 +5,9 @@ case "$1" in
 	mkdir -p /data/.dpsmod
 	echo "$(date) up=$(cut -d. -f1 /proc/uptime)s init reached S95" >> /data/.dpsmod/boot.log
 	# keep the log small
-	[ $(wc -c < /data/.dpsmod/boot.log) -gt 65536 ] && tail -n 200 /data/.dpsmod/boot.log > /data/.dpsmod/boot.tmp && mv /data/.dpsmod/boot.tmp /data/.dpsmod/boot.log
+	[ "$(wc -c < /data/.dpsmod/boot.log)" -gt 65536 ] && tail -n 200 /data/.dpsmod/boot.log > /data/.dpsmod/boot.tmp && mv /data/.dpsmod/boot.tmp /data/.dpsmod/boot.log
 	# mirror logs to SD (readable over USB storage); retry briefly in case SD mounts late
-	( for i in 1 2 3 4 5 6; do
+	( for _ in 1 2 3 4 5 6; do
 	    if [ -d /mnt/sd_0 ] && mkdir -p /mnt/sd_0/.dpsmod 2>/dev/null; then
 	        sleep 20; nice -n 19 cp /data/.dpsmod/*.log /data/.dpsmod/crashcount /mnt/sd_0/.dpsmod/ 2>/dev/null; sync; break
 	    fi

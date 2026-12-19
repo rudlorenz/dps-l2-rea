@@ -1,11 +1,23 @@
 /*
- * scrobbled 1.4 - offline scrobbler for the Oriolus DPS-L2 (HiBy x30 platform)
+ * scrobbled 1.5 - offline scrobbler for the Oriolus DPS-L2 (HiBy x30 platform)
  *
  * No player patching: hiby_player writes every track it opens into
  * HISTORY_TABLE of /data/usrlocal_media.db synchronously at track start
  * (lg_music_player_update_history_record -> lg_update_music_db_history_table
  * -> DELETE old row + INSERT, so a (re)started track always gets a new max
  * rowid).
+ *
+ * 1.5 (report §29.9, device round 5): the 1.4 daemon ran but never noticed
+ * tracks on the device.  The shipped MIPS binary passes the full pipeline
+ * under qemu (inotify -> detection -> 30 s rule -> SD delivery), so the
+ * device failure surfaces are (a) the device filesystem's inotify
+ * delivery being dead while armed, or (b) the daemon dying on device
+ * startup.  1.5 covers (a) with a WATCHDOG: newest() is polled at the
+ * housekeeping cadence (5 s active / 30 s idle) even with inotify armed
+ * - detection lag worst case one tick, wakeups unchanged (it piggybacks
+ * existing ticks), and a "watchdog caught a DB change the watch missed"
+ * status line settles the question on-device.  The start slog also moved
+ * before the watch setup (proof the daemon got past daemon()).
  *
  * 1.4 rework ("Part B", scrobbler_spec.md §3 - the 1.3 loop woke every
  * second and hit the SD every 5 s even with nothing happening):
@@ -87,11 +99,24 @@ static const char *alsa_glob = "/proc/asound/card*/pcm*p/sub*/status";
 #ifndef SAMPLE_MS
 #define SAMPLE_MS    5000         /* playback accounting sample while pending */
 #endif
+#ifndef HOUSE_MS
 #define HOUSE_MS     5000         /* housekeeping tick while active            */
+#endif
+#ifndef HOUSE_IDLE_MS
 #define HOUSE_IDLE_MS 30000       /* housekeeping tick while idle              */
+#endif
+#ifndef BUSY_RETRY_MS
 #define BUSY_RETRY_MS 300         /* DB busy (journal) retry backoff            */
+#endif
+#ifndef RETRY_MS
 #define RETRY_MS     30000       /* pending-delivery retry while queued        */
+#endif
+#ifndef MIRROR_MS
 #define MIRROR_MS    300000      /* status log mirror rate limit               */
+#endif
+#ifndef PROBE_MS
+#define PROBE_MS     60000       /* wall-clock detection probe window          */
+#endif
 
 /* ------------------------------------------------------------------ length */
 
@@ -368,7 +393,7 @@ static void clean(char *s)          /* tabs/newlines would break the log format 
  * every scrobble, SD delivery), mirrored to the SD card .dpsmod/ folder at
  * most every 300 s and only when it changed.
  */
-#define HDR_TIMED    "#AUDIOSCROBBLER/1.1\n#TZ/UTC\n#CLIENT/DPS-L2 scrobbled 1.4\n"      /* legacy queues only */
+#define HDR_TIMED    "#AUDIOSCROBBLER/1.1\n#TZ/UTC\n#CLIENT/DPS-L2 scrobbled 1.4\n"      /* 1.3 legacy queues only */      /* legacy queues only */
 #define HDR_TIMELESS "#AUDIOSCROBBLER/1.1\n#TZ/UNKNOWN\n#CLIENT/DPS-L2 scrobbled 1.4\n"
 static const char *state_dir = "/data/.dpsmod";              /* -m */
 static char int_log[256];                                   /* state_dir/scrobbler.log */
@@ -409,6 +434,16 @@ static void slog(const char *fmt, ...)
 /* card really mounted (not just the empty mount-point dir on the rw rootfs) */
 static int sd_mounted(void)
 {
+#ifdef SCROBBLED_TEST
+    /* host/qemu tests: a marker file stands in for the SD mount so the
+     * card-inserted / card-removed edges can be driven deterministically
+     * (the production predicate needs a distinct st_dev mount point). */
+    const char *mk = getenv("SCROBBLED_TEST_SD_FILE");
+    if (mk && *mk) {
+        struct stat st;
+        return stat(mk, &st) == 0;
+    }
+#endif
     struct stat sd, mnt;
     char parent[256];
     snprintf(parent, sizeof parent, "%s/..", sd_dir);
@@ -520,6 +555,8 @@ static void mirror_status(void)
 /* every new scrobble is timeless (scrobbler_spec.md §3.3): timestamp 0,
  * #TZ/UNKNOWN, queued for <SD>/.scrobbler-timeless.log.  No rating/S lines. */
 static int pending_dirty;                   /* an entry is queued, not yet delivered */
+static uint64_t t_retry;                    /* pending-delivery retry deadline (0 = none) */
+static uint64_t mono_ms(void);
 static void write_entry(const char *artist, const char *album, const char *title, int trk, int len)
 {
     char line[2048], tn[12] = "";
@@ -536,6 +573,12 @@ static void write_entry(const char *artist, const char *album, const char *title
     else {
         pending_dirty = 1;                    /* stays queued: make it durable now */
         fsync_file(pend_tless);
+        /* a write failure while the card is mounted is usually transient (EAGAIN,
+         * a full card mid-housekeeping): schedule the same RETRY_MS retry the
+         * card-insertion path uses, so delivery does not wait for the next
+         * scrobble or a card cycle.  d == 0 (no card) deliberately arms
+         * nothing - delivery there stays edge-driven (insertion). */
+        if (d < 0) t_retry = mono_ms() + RETRY_MS;
     }
     slog("SCROBBLED %s - %s [%s] len=%ds (timeless, ts=0) -> %s%s",
          artist, title, album, len,
@@ -546,6 +589,8 @@ static void write_entry(const char *artist, const char *album, const char *title
 /* ------------------------------------------------------------- the DB watch */
 
 static int ifd = -1, wd_db = -1, wd_dir = -1;   /* inotify; ifd < 0 = polling fallback */
+static uint64_t wdog_ms = 0;                    /* v1.5: 0 = auto (active/idle housekeeping cadence) */
+static int wdog_only = 0;                       /* v1.5: host-test mode - inotify armed but never read */
 static char db_dir[256], db_base[64];            /* parent dir + basename of db_path */
 
 static void inotify_arm(void)
@@ -670,6 +715,13 @@ int main(int argc, char **argv)
     signal(SIGTERM, on_sig); signal(SIGINT, on_sig);
     mkdir(state_dir, 0755);
 
+    int sd_present = sd_mounted();
+    /* v1.5: the start line goes BEFORE the watch setup - round 5 (§29.9)
+     * needed proof the daemon got past daemon(), and the first slog is
+     * that proof even if everything after it dies. */
+    slog("scrobbled 1.5 start: db %s, SD %s (%s), timestamps: timeless (0)",
+         db_path, sd_dir, sd_present ? "mounted" : "no card yet");
+
     /* the DB watch: inotify, or the polling fallback (host tests can force it
      * with SCROBBLED_POLL in the environment) */
     if (!getenv("SCROBBLED_POLL")) {
@@ -684,10 +736,25 @@ int main(int argc, char **argv)
             inotify_arm();
         }
     }
-    int sd_present = sd_mounted();
-    slog("scrobbled 1.4 start: db %s, SD %s (%s), db watch: %s, timestamps: timeless (0)",
-         db_path, sd_dir, sd_present ? "mounted" : "no card yet",
-         ifd >= 0 ? "inotify" : "polling fallback (5 s active / 30 s idle)");
+    if (ifd >= 0) {
+        /* v1.5: the watchdog - poll newest() at the housekeeping cadence
+         * even with inotify armed (report §29.9, round 5: the daemon ran
+         * but never noticed tracks on the device; whether the device
+         * filesystem's inotify delivery is dead or the daemon was dying,
+         * this bounds a dead watch's detection lag at one tick, and the
+         * "watchdog caught" line below is the on-device diagnostic either
+         * way).  Idempotent by rowid comparison - the same adoption block
+         * handles watchdog hits and inotify events. */
+        if (getenv("SCROBBLED_WDOG_MS"))
+            wdog_ms = strtoul(getenv("SCROBBLED_WDOG_MS"), NULL, 0);
+        if (getenv("SCROBBLED_WATCHDOG_ONLY"))        /* host test: arm inotify but never read it */
+            wdog_only = 1;
+        slog("db watch: inotify + watchdog poll every %llu ms%s",
+             (unsigned long long)(wdog_ms ? wdog_ms : HOUSE_IDLE_MS),
+             wdog_only ? " (watchdog-only test mode)" : "");
+    } else {
+        slog("db watch: polling fallback (inotify unavailable; 5 s active / 30 s idle)");
+    }
     if (sd_present) flush_pending();                     /* deliver legacy queues at boot */
 
     struct track cur = {0}, nt;
@@ -711,8 +778,8 @@ int main(int argc, char **argv)
     uint64_t t_sample = now;         /* next playback sample */
     uint64_t t_house  = now;         /* next housekeeping tick */
     uint64_t t_dbpoll = now;         /* fallback mode only: next DB poll tick */
+    uint64_t t_wdog   = now;        /* v1.5: next watchdog DB poll tick (inotify mode) */
     uint64_t t_busy   = 0;           /* DB busy retry deadline (0 = none) */
-    uint64_t t_retry  = 0;           /* pending delivery retry deadline */
     uint64_t t_mirror = 0;           /* status mirror deadline (0 = not scheduled) */
     uint64_t probe_until = 0;        /* wall-clock-detection probe window */
 
@@ -744,6 +811,8 @@ int main(int argc, char **argv)
         else if (t_busy) { int to = (int)(t_busy - now); if (to < timeout) timeout = to; }
         if (ifd < 0 && t_dbpoll && now >= t_dbpoll) timeout = 0;
         else if (ifd < 0 && t_dbpoll) { int to = (int)(t_dbpoll - now); if (to < timeout) timeout = to; }
+        if (ifd >= 0 && t_wdog && now >= t_wdog) timeout = 0;          /* v1.5: the watchdog tick */
+        else if (ifd >= 0 && t_wdog) { int to = (int)(t_wdog - now); if (to < timeout) timeout = to; }
         if (t_retry && now >= t_retry) timeout = 0;
         else if (t_retry) { int to = (int)(t_retry - now); if (to < timeout) timeout = to; }
         if (t_mirror && now >= t_mirror) timeout = 0;
@@ -751,14 +820,21 @@ int main(int argc, char **argv)
         if (timeout < 0) timeout = 0;
 
         struct pollfd pfd = { .fd = ifd, .events = POLLIN };
+        if (wdog_only) pfd.events = 0;                 /* host test: starve inotify on purpose */
         poll(ifd >= 0 ? &pfd : NULL, ifd >= 0 ? 1 : 0, timeout);
         if (stop) break;
         now = mono_ms();
 
         /* ---- DB events (inotify) or the fallback poll tick */
-        int db_evt = 0;
+        int db_evt = 0, wdog_evt = 0;
         if (ifd >= 0) {
-            if (pfd.revents & POLLIN) db_evt = inotify_drain();
+            if (!wdog_only && (pfd.revents & POLLIN)) db_evt = inotify_drain();
+            if (now >= t_wdog) {                     /* v1.5: the watchdog tick */
+                t_wdog = now + (wdog_ms ? wdog_ms :
+                                ((have && !cur.done) ? HOUSE_MS : HOUSE_IDLE_MS));
+                if (!db_evt) wdog_evt = 1;
+                db_evt = 1;
+            }
         } else if (now >= t_dbpoll) {
             db_evt = 1;                                   /* the polling fallback */
         }
@@ -772,13 +848,16 @@ int main(int argc, char **argv)
             last_rc = rc;
             if (rc < 0) t_busy = now + BUSY_RETRY_MS;                  /* journal busy: short backoff */
             if (rc == 1 && (!have || nt.rowid != cur.rowid)) {
+                if (wdog_evt)
+                    slog("watchdog caught a DB change the watch missed (rowid %lld) - inotify delivery is not working here",
+                         (long long)nt.rowid);
                 /* the previous track: abandoned before 30 s -> no entry at
                  * all (no S lines in 1.4); >= 30 s was written when it crossed */
                 cur = nt; have = 1;
                 cur.played_ms = 0;
                 cur.last_sample_ms = now;
                 t_sample = now + SAMPLE_MS;
-                probe_until = (det_mode == -1) ? now + 60000 : 0;
+                probe_until = (det_mode == -1) ? now + PROBE_MS : 0;
                 clean(cur.artist); clean(cur.album); clean(cur.title);
                 slog("now playing: %s - %s [%s] #%d len=%ds (from %s; %s)", cur.artist, cur.title, cur.album,
                      cur.trk, cur.length, cur.source, cur.path);
@@ -800,7 +879,7 @@ int main(int argc, char **argv)
                 else
                     slog("audio output %s", run ? "RUNNING (counting playback time)" : "not running (paused/stopped - not counted)");
                 last_run = run;
-                probe_until = (run && det_mode == -1) ? now + 60000 : probe_until;
+                probe_until = (run && det_mode == -1) ? now + PROBE_MS : probe_until;
             }
             if (run) cur.played_ms += elapsed;        /* the whole interval counted (coarse, spec 3.2) */
             cur.last_sample_ms = now;

@@ -1,17 +1,24 @@
 # FIR personality feature spec ("settings v2" candidate)
 
-Status: **shipped in build 206** (report §29.8 — `.so` VER 47 / S92
-VER 48, `update_13_206`/`update_11_206`). The owner decided
-straight-to-build: the §4 probe round was skipped and its questions
-(the readback formats, the resume volatility, the RAM readback,
-`/dev/i2c`) transfer to the 206 validation session (§6 of
-`BUILD_206_DEBUG.md` orders them); the menu ships the **safe six**
-per the owner's pick — `zoh8` and `apod_long` stay probe-gated and
-out. One §1 design element changed at implementation time (the
-volume restore — see §3). Design source:
+Status: **shipped in build 206, fixed in build 206r2** (report
+§29.8 + the round-5 root-cause §29.9 + the §29.10 rebuild — `.so`
+VER 49 / S92 VER 50 /
+`update_13_206r2`/`update_11_206r2`, md5s `d47f0f5b…`/`c5ab853d…`;
+the first 206r2 candidate, VER 48/49 with the §29.10 byte-register
+bug, was never flashed).
+The owner decided straight-to-build: the §4 probe round was skipped
+and its questions transfer to the validation session (§6 of
+`BUILD_206_DEBUG.md` orders them) — step 6 (the same-value cset)
+was settled by the round-5 disassembly instead (no skip: the IIR
+cave runs unconditionally for values 9–12). The menu ships the
+**safe six** per the owner's pick — `zoh8` and `apod_long` stay
+probe-gated and out. The 206 volume-restore design was **wrong**
+(raw-muted regs 16/17, which the kernel cave's setters never
+rewrite — the device-round-5 stuck mute) and is corrected in
+206r2 (§1/§3). Design source:
 `dps-l2/mod/gen_fir_personalities.py` (the kernels, Q31 tables, and
 the probe upload scripts are emitted from it). Decode record:
-report §26.3.
+report §26.3 (corrected in place by §29.9).
 
 The feature: a sixth custom settings row — **Filter Character** —
 that selects the ES9038PRO's custom-FIR oversampling kernel (the same
@@ -56,14 +63,22 @@ personality** and adds ~−0.14 dB @20 kHz (near-flat 2-tap; the
 fully understood — we follow the loader, not the datasheet).
 
 **The mute discipline** (the NOS cave entry @`0x803d5bc0`, verbatim):
-save the two channel-volume registers (driver cache `+0x84`/`+0x8c`
-= regs 16/17), volume setters ← **0xFF** (both channels), 200 ms,
-`Audio_FIR_Init`, `FIR_EN(1)`, 200 ms, restore. Userspace replication:
-raw-read regs 16/17 (`echo 16 > $T`, value lands in dmesg — the
-printk format is captured in probe step 1), write `0xFF` to both,
-upload, engage, write the saved bytes back. (Alternative restore:
-re-`cset` the current ALSA volume — probe step 6 checks whether the
-driver's put re-writes the chip when the value is unchanged.)
+save the channel volumes (driver cache `+0x84`/`+0x8c` — the cache
+*value slots* for regs 16/17), volume setters ← **0xFF** (both
+channels), 200 ms,
+`Audio_FIR_Init`, `FIR_EN(1)`, 200 ms, restore. **The setters,
+fully decoded in the round-5 disassembly (report §29.9): their chip
+writes go to regs 0x14/0x16 and 0x15/0x17 — decimal 20–23
+(volume5–8 of the ES9038PRO's eight volume regs 16–23) — while the
+cache store covers all four slots per channel.** The kernel cave's
+complete mute/restore therefore rides regs 20–23, and a userspace
+replication must mute the same set for the kernel's own restore to
+reach it. (The 206 build muted regs 16/17 instead — audibly mute,
+but the cave's restore never rewrites them: the round-5 stuck mute;
+fixed in 206r2 by muting 20/21/22/23 raw.) Probe step 6's question
+(the same-value cset) was settled by the same disassembly: the
+Digital Filter put dispatches values 9–12 into the IIR cave
+unconditionally — no old/new comparison anywhere.
 
 **Why userspace can do all of this**: `es9038_test`'s two-field write
 (`echo "R 0xVV" > $T`) is a **raw** I²C write through the same
@@ -74,7 +89,7 @@ the written byte, `a1==0xd` merges [7:5]; everything else falls
 through to the original write) — regs 32–37 pass verbatim. A
 consequence worth recording: the raw reg-7 path takes the **mute bit
 from the cache**, so reg 7 cannot be muted from userspace; the
-reg-16/17 volume mute is the correct channel (and it is what the
+regs-20–23 volume mute is the correct channel (and it is what the
 kernel's own cave uses).
 
 **The design law** (report §26.2, validated): stage-1 is 128 Q31
@@ -145,16 +160,19 @@ device-proven route untouched.
 
 **206 implementation note — the volume restore.** §1's original
 plan saved/restored regs 16/17 via the dmesg single-field readback
-(probe step 1's open question). Shipped instead: the helper script
-ends with `amixer cset 'ES9038_PRO Digital Filter' 9+iir` — the
-device-proven IIR apply cave, whose save/restore reads the driver
-cache (`+0x84`/`+0x8c`; the raw `0xFF` mutes never touch the
-cache), so the restore rewrites the true channel volumes
-deterministically with no readback parsing at all, and re-asserts
-reg 7's iir bits as a side effect. If the 206 validation finds the
-cave does *not* restore regs 16/17 (the one unprobed assumption),
-the dmesg readback path from §1 is the prepared fallback
-(`BUILD_206_DEBUG.md` §1 has the recovery recipe).
+(probe step 1's open question). The shipped 206 build instead ended
+the helper script with `amixer cset 'ES9038_PRO Digital Filter'
+9+iir` — the device-proven IIR apply cave — **but muted regs 16/17
+raw, which the cave's restore never rewrites (its setters
+chip-write only regs 20–23): the round-5 device stuck-mute (report
+§29.9). The 206r2 fix**: the script mutes exactly regs 20/21/22/23
+raw (`echo "20 0xFF" > $T` …), so the closing cset's cave restore
+(regs 20–23 ← driver cache) is the exact inverse of the script's
+mute on the same device-proven path the kernel's own caves ride —
+no readback parsing at all, and reg 7's iir bits re-asserted as a
+side effect. The reg-16/17 dmesg readback remains the prepared
+fallback if the cave route ever fails on chip (§1;
+`BUILD_206_DEBUG.md` §1).
 
 Rejected-for-now alternative (recorded for the future): kernel-
 resident tables + dispatch values 13–15 (free in the control's 0..15
@@ -194,10 +212,13 @@ rather than a gate (the shipped menu needs none of them):
    check vs `deep_soft` (clearly different: −38..−61 dB images vs
    −6..−24). This answers §26.2's "one confirmation image" question
    without building one.
-6. **Mute/restore mechanics**: raw-read 16/17 → `echo "16 0xff" >
-   $T; echo "17 0xff" > $T` → raw-write back the saved bytes;
-   separately test the `amixer cset`-same-value restore path.
-   Whichever is deterministic becomes the apply-path restore.
+6. **Mute/restore mechanics**: (settled by the round-5 disassembly,
+   report §29.9 — kept as the on-chip confirmation step) mute regs
+   20–23 raw → `amixer cset 'ES9038_PRO Digital Filter' 9+iir` →
+   read regs 20–23 back: the IIR-cave restore must have rewritten
+   them; the same-value cset is *not* skipped (no old/new compare
+   in the put/cave). Also raw-mute 16/17 once and read back after a
+   cset to confirm the setters never reach them (the 206 bug class).
 7. **Resume volatility**: personality engaged → suspend/resume →
    `echo 37 > $T`: does `0x05` survive? (Also answers the standing
    NOS-suspend/resume open item, report §31.)
@@ -207,10 +228,15 @@ rather than a gate (the shipped menu needs none of them):
 
 ## 5. The feature build (settings v2 — SHIPPED as build 206)
 
-**Versions**: `.so` VER 47 / S92 VER 48 — the v13 wrap fix (report
+**Versions**: `.so` VER 49 / S92 VER 50 (206r2, report §29.9/§29.10) —
+the 206 build shipped VER 47/48, the v13 wrap fix (report
 §29.7) took VER 46/47 ahead of this feature (the discipline: every
 functional change bumps both, .so VER + 1 = S92 VER). Both this
-feature and the scrobbler landed in the same 206 delta.
+feature and the scrobbler landed in the same 206 delta; the 206r2
+rebuild (VER 49/50) adds the round-5 mute/reapply fixes and the
+§29.10 byte-register fix (the coefficient data bytes must go to
+regs 33–36 LSB-first — `fir_gen_check.py`'s golden compare gates
+exactly this).
 
 **UI**: sixth custom row (row 14; `tr_wrap_cnt` bound and
 `row_patches` bounds 14 → **16** with the scrobbler's row 15), opened
@@ -228,18 +254,21 @@ image default — write on pick only).
 ~3 KB for six personalities, programmatically re-verified against
 the generator at build time):
 
-- *personality pick* (shipped): regenerate + `sh()` the helper
-  script (`/data/.dpsmod/fir.sh`): mute regs 16/17 raw ← `0xFF` →
+- *personality pick* (206r2): regenerate + `sh()` the helper
+  script (`/data/.dpsmod/fir.sh`): mute regs 20/21/22/23 raw ←
+  `0xFF` (the cave setters' own set — §1's round-5 decode) →
   200 ms → stage-1 upload → `reg37 0x04` → stage-2 upload →
   `reg37 0x04` → `reg37 0x05` (engage) → 200 ms → the IIR-cave
   volume restore (§3's implementation note — the driver cache
   supplies the true volumes). v12.3 opening-release swallow +
   close rebuild title refresh as in every picker.
-- *Standard pick* (shipped): raw `reg37 0x00` + the same IIR cave —
-  the raw engage never touched the driver cache (unlike the kernel's
-  FIR_EN kcontrol path, which clears the cache's shape bits), so the
-  cave re-asserts reg 7 from the user's own shape + iir state with
-  its own mute discipline. No same-value-`cset` question anywhere.
+- *Standard pick* (206r2): through the same generated script —
+  mute regs 20–23, raw `reg37 0x00` disengage inside the mute
+  window, the closing IIR cave for the restore + reg 7 coherence
+  (the 206 build's raw disengage ran unmuted). The raw engage never
+  touched the driver cache (unlike the kernel's FIR_EN kcontrol
+  path, which clears the cache's shape bits), so the cave re-asserts
+  reg 7 from the user's own shape + iir state.
 - *cross-row coherence* (shipped): picking anything in the Digital
   Filter picker (shapes 0–7 **and** its own NOS) resets the firchar
   state/title to Standard — the kernel re-routes oversampling, so
@@ -253,11 +282,26 @@ the generator at build time):
 - *state*: `/data/.dpsmod/firchar` (index; **absent = Standard**,
   the image default — write on pick only, the A2l-defaults
   discipline).
-- *boot reapply*: after the reg-13 block, if firchar ≠ Standard:
-  re-run the upload + engage (mutes included — boot is silent
-  anyway). The driver never touches reg 37 on its own except
+- *boot reapply* (206r2, report §29.9): the reapply thread waits
+  for the first audio DMA activity (`/proc/interrupts`,
+  `pdma_desc`/`jz-asoc-aic` — the codec rails only power up at the
+  first stream, so the 206 build's t+6 one-shot NACKed silently
+  unless playback had already started: the round-5 "sometimes it
+  applies seconds into the track" lottery), lets the stream-start
+  re-sync land, re-runs the upload + engage, and **verifies** via
+  the reg-37 readback (`data:0x05`), retrying at the next activity
+  edge. The engagement is audible on the first track of every boot
+  — inherent to a RAM-volatile FIR with a userspace-only apply
+  route. The driver never touches reg 37 on its own except
   through the FIR Filter kcontrol (nobody drives it), so a Standard
   state needs no reapply.
+- *row-1 route marker* (206r2, the owner's request): while a
+  character is engaged the Digital Filter row's value label shows
+  **"NOS"** (the reg-37 route, the same convention as the picker's
+  own NOS entry) — re-pulled live on every settings-list repaint
+  through the proven `my_get(33)`/`my_tv` label path, so the FIR
+  picker's close rebuild refreshes the other rows' displayed state
+  too.
 - *suspend/resume*: unprobed (the probe round was skipped). Reg 37
   is RAM-volatile by expectation — after a resume the chip may
   silently fall back to the built-in shape until the next re-pick
@@ -269,7 +313,14 @@ the generator at build time):
 
 **Validation**: `nix flake check` (the harness gained the full 206
 scenario set — picker instance #3 end-to-end, the upload-script
-content audit, the cross-row reset — report §29.8) → flash → adb:
+content audit, the cross-row reset — report §29.8; §29.10 added the
+fake-chip end-state assertions and the golden compare's byte-register
+regression branch; §29.11 added the real-shell fir.sh gate under dash
+— `checks.fir-shell`, the actual `fir_write_script` output executed
+against a FIFO node — and the independent dB response model in
+`fir_gen_check.py`: the droop/image numbers of §2's table are now
+machine-gated against the embedded Q31 tables, so this spec's numbers
+and the shipped coefficients cannot drift apart) → flash → adb:
 reg 37 readback `0x05` when engaged / `0x00` at Standard, the dmesg
 upload-line audit, the stuck-muted recovery check, reg-7 iir bits
 intact, picker round-trips → listening

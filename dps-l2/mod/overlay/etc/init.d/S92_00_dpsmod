@@ -18,13 +18,26 @@
 # stays active. To re-run the staged self-test manually:
 # echo 1 > /data/.dpsmod/stage; reboot
 #
+# v50 = build 206r2 (reports §29.9/§29.10), rebuilt before the first flash:
+# .so VER 49 (the round-5 fixes - the FIR script mutes regs 20-23, the
+# register set the kernel cave's restore actually rewrites; Standard pick
+# through the same script; the Digital Filter row shows NOS while a
+# character is engaged; the FIR boot reapply waits for the codec rails
+# and verifies via the reg-37 readback - PLUS §29.10's byte-register
+# fix: the FIR data bytes go to regs 33-36 LSB-first, the kernel's own
+# loader sequence; the first emit wrote regs 31-34 and the tables landed
+# scrambled) and scrobbled 1.5 (the DB-watch watchdog poll; S93 logs
+# post-start liveness).  The pre-206 /mnt/sd_0/dpsmod mirror dir is left
+# in place untouched (owner's call, round 5) - nothing writes it since
+# 206.
+#
 # Every boot: memory reserve for atomic allocations (audio DMA, SD/USB, BT) on
 # this 32 MB box; stock /etc/sysctl.conf leaves the generic 630 KB.  Revert:
 # touch /data/.dpsmod/nosysctl
 # NOTE: rcS stops running init scripts at the first one that exits non-zero, and
 # the last one (S99__99__end) clears the reset watchdog - this script must
 # always exit 0.
-VER=48
+VER=50
 case "$1" in
   start)
 	M=/data/.dpsmod
@@ -57,13 +70,18 @@ case "$1" in
 	if [ -f /mnt/sd_0/dpsmod/keymap.txt ] && [ ! -f /mnt/sd_0/.dpsmod/keymap.txt ]; then
 	    mkdir -p /mnt/sd_0/.dpsmod 2>/dev/null
 	    cp -p /mnt/sd_0/dpsmod/keymap.txt /mnt/sd_0/.dpsmod/ 2>/dev/null
+	    echo "$(date) SD keymap migrated out of the pre-206 dpsmod/ mirror" >> $M/boot.log
 	fi
+	# the pre-206 /mnt/sd_0/dpsmod dir itself is deliberately LEFT IN PLACE
+	# (owner's call, round 5): nothing has written to it since 206, so it is
+	# a read-only leftover of the pre-206 mirrored logs - delete by hand if
+	# the clutter bothers.
 	if [ "$(cat $M/ver 2>/dev/null)" != "$VER" ]; then
 		# old diagnostics only - scrobbler.log / *.pending (scrobble history) are kept
 		rm -f $M/disable $M/crashcount $M/results $M/diag.txt $M/stage
-		for f in $M/*.log; do [ "$f" = $M/scrobbler.log ] || rm -f "$f"; done
+		for f in "$M"/*.log; do [ "$f" = $M/scrobbler.log ] || rm -f "$f"; done
 		echo 7 > $M/mode
-		echo done > $M/stage
+		echo "done" > $M/stage
 		echo $VER > $M/ver
 		echo "$(date) mod version $VER installed (dpsmod 2.0.5 final; adb default-off)" >> $M/boot.log
 		sync

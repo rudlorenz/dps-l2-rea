@@ -34,8 +34,10 @@
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdarg.h>
 #include <string.h>
 #include <stdint.h>
+#include <ctype.h>
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -51,14 +53,324 @@ static int fails;
 
 static void list_scenario(void);      /* the play-settings list (§29.7) */
 static void rows_206_scenario(void);  /* build 206: the FIR char + scrobbler rows (§29.8) */
+static void fake_chip_scenario(void); /* build 206r2: the fake ES9038PRO + script interpreter (§29.9) */
+static void reapply_scenario(void);   /* build 206r2: the boot-reapply state machine */
+static void picker_edge_scenario(void);   /* build 206r2: picker edge cases */
+static void failures_scenario(void);      /* build 206r2: graceful failure paths */
+static void km_scenario(void);            /* build 206r2: the keymap RUNTIME path (§29.11) */
+static void scrobble_cmd_scenario(void);  /* build 206r2: emitted commands + dispatch routing */
+static void negative_scenario(void);      /* patch-anchor negative controls + label matrix */
 
 /* build 206: point the mod's state dir at a scratch directory so the
  * firchar/scrobble workers can be exercised (the device path /data/.dpsmod
- * does not exist on the host; libdpsmod_trace.c honors a pre-defined MODDIR) */
+ * does not exist on the host; libdpsmod_trace.c honors a pre-defined MODDIR).
+ * 206r2 test seams (report §29.9): TESTNODE redirects the es9038_test sysfs
+ * node into the scratch dir and IRQFILE the reapply's /proc/interrupts watch
+ * - both honored by #ifndef guards in the mod source. */
 #define MODDIR "/tmp/dps-harness-mod"
+#define TESTNODE MODDIR "/es9038_test"
+#define IRQFILE  MODDIR "/irqs"
+/* 206r2 second session (report §29.11): KM_TEST activates the keymap
+ * runtime seams in keymap.inc - the marker-file SD mount (the scrobbler's
+ * SCROBBLED_TEST_SD_FILE pattern) and the pre-seeded gpio-keys fd bypass.
+ * Production defines no KM_TEST: the preprocessed .so source is unchanged
+ * (verified: md5 79c53ec3... through both seams). */
+#define KM_TEST 1
+#define KM_SD    MODDIR "/km_sd.txt"
+#define KM_INT   MODDIR "/keymap.txt"
+
+/* ---------------- the fake ES9038PRO + the decoded driver (§29.9) ---------
+ * A register-level model of exactly what the round-5 disassembly decoded,
+ * so the mod's generated scripts execute END TO END under the harness and
+ * their end state can be asserted.  The contract the model enforces:
+ *   - es9038_test "R V" writes are RAW: they hit the chip and bypass the
+ *     driver cache (only reg 7 passes through the merge cave, which folds
+ *     just the iir bits [2:1] into the cache and always rewrites it);
+ *   - the volume setters chip-write ONLY regs 20-23 (they cache all eight
+ *     volume slots per channel); regs 16-19 reach the chip only through the
+ *     stream-boundary re-sync (resume_es9038_pro_status, regs 1..23);
+ *   - the Digital Filter put dispatches values 9..12 into the IIR cave
+ *     UNCONDITIONALLY (no same-value skip anywhere) and 0..7 through the
+ *     stock shape path (value 5 = the stock skip); value 8 is the kernel's
+ *     own NOS engage;
+ *   - while the rails are down every I2C NACKs (kernel-side cache updates
+ *     still happen - the setters store before the write helper retries).
+ * The round-5 stuck mute reproduces here on demand: raw-mute 16/17, run the
+ * cave cset, and the model leaves them muted - which is exactly why the
+ * generated script must mute 20..23 (asserted in the fir.sh scenario). */
+static uint8_t chip[256];               /* the chip register file */
+static uint8_t dcache[256];             /* the driver's cache[reg].val */
+static uint32_t fake_ram[2][128];       /* stage-1 / stage-2 coefficient RAM as uploaded */
+static int fake_rails;                  /* 0 = codec unpowered: all I2C NACKs */
+static unsigned long long n_i2c_writes; /* chip writes that LANDED (rails up) */
+static unsigned long long n_i2c_tries;  /* writes attempted (NACKs included) */
+static char fake_dmesg[16384];          /* the printk ring model */
+static size_t fake_dmesg_len;
+static char last_sh_cmd[512];           /* the last command the mod sh()ed */
+static char fake_T[256];                /* the script's T= variable */
+static int ld_stage, ld_idx;            /* the loader protocol's reg-32 address */
+static uint8_t ld_bytes[4];             /* regs 33..36 */
+static unsigned n_unknown_cmds;         /* interpreter robustness counter */
+
+static void fake_printk(const char *fmt, ...)
+{
+    char line[256];
+    va_list ap; va_start(ap, fmt);
+    int n = vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    if ((size_t)n + 1 > sizeof fake_dmesg) return;
+    if (fake_dmesg_len + (size_t)n + 1 > sizeof fake_dmesg) {   /* drop-front, like the ring */
+        fake_dmesg_len = 0;
+    }
+    memcpy(fake_dmesg + fake_dmesg_len, line, (size_t)n + 1);
+    fake_dmesg_len += (size_t)n;
+    fake_dmesg[fake_dmesg_len++] = '\n';
+    fake_dmesg[fake_dmesg_len] = 0;
+}
+
+/* the driver's cache-write helper (es9038_pro_i2c_write @0x8034b78c):
+ * reads cache[reg].val and I2C-writes it; the cache is the source of truth */
+static void fake_write_cached(int reg)
+{
+    n_i2c_tries++;
+    if (fake_rails) { chip[reg] = dcache[reg]; n_i2c_writes++; }
+}
+
+/* the volume setters (es9038pro_set_lrch_volume @0x8034b96c / 0x8034b8d8):
+ * store the value into all four per-channel cache slots, chip-write 2 regs */
+static void fake_set_ch1(int v)
+{
+    dcache[16] = dcache[18] = dcache[20] = dcache[22] = (uint8_t)v;
+    fake_write_cached(20); fake_write_cached(22);
+}
+static void fake_set_ch2(int v)
+{
+    dcache[17] = dcache[19] = dcache[21] = dcache[23] = (uint8_t)v;
+    fake_write_cached(21); fake_write_cached(23);
+}
+
+/* the kernel's own FIR upload (Audio_FIR_Init) + engage (FIR_EN(1)) - the
+ * device-proven NOS route; modeled as: RAM <- the kernel tables, reg 37 = 5,
+ * the cache's shape bits cleared (the FIR-put body) */
+static void fake_fir_init(void)
+{
+    for (int i = 0; i < 128; i++) fake_ram[0][i] = 0xDEAD0000u | (uint32_t)i;  /* "kernel" table */
+    for (int i = 0; i < 16; i++) fake_ram[1][i] = 0xBEEF0000u | (uint32_t)i;
+    chip[37] = 0x05;
+    dcache[7] &= 0x1f;
+}
+
+/* the raw es9038_test two-field write ("R 0xVV"): raw I2C - bypasses the
+ * driver cache everywhere except the reg-7 merge cave */
+static void fake_test_write(int reg, int val)
+{
+    val &= 0xFF;
+    if (reg == 7) {                        /* the MERGE cave @0x803d5c74 */
+        dcache[7] = (dcache[7] & 0xF9) | (val & 0x06);
+        fake_write_cached(7);
+        fake_printk("es9038_test write index:7,data:0x%02X (merged -> 0x%02X)", val, dcache[7]);
+        return;
+    }
+    n_i2c_tries++;
+    if (!fake_rails) { fake_printk("es9038_test write index:%d,data:0x%02X NACK", reg, val); return; }
+    n_i2c_writes++;
+    chip[reg] = (uint8_t)val;
+    if (reg == 32) { ld_stage = (val & 0x80) ? 1 : 0; ld_idx = val & 0x7F; }
+    if (reg >= 33 && reg <= 36) ld_bytes[reg - 33] = (uint8_t)val;
+    if (reg == 37) {
+        if (val & 0x02)                    /* prog_we pulse: commit the pending word */
+            fake_ram[ld_stage][ld_idx] = ld_bytes[0] | (uint32_t)ld_bytes[1] << 8
+                                     | (uint32_t)ld_bytes[2] << 16 | (uint32_t)ld_bytes[3] << 24;
+    }
+    fake_printk("es9038_test write index:%d,data:0x%02X", reg, val);
+}
+
+/* the raw es9038_test single-field read ("R"): the read printks to dmesg */
+static void fake_test_read(int reg)
+{
+    if (fake_rails)
+        fake_printk("es9038_i2c_read  index:%d,data:0x%02X", reg, chip[reg]);
+    else
+        fake_printk("es9038_i2c_read  index:%d i2c transfer error (NACK)", reg);
+}
+
+/* the Digital Filter put (0x8034bc14) + the mod's cave dispatch, as decoded */
+static void fake_df_cset(int v)
+{
+    if (v < 0 || v > 12) return;
+    if (v == 5) return;                            /* the stock shape-5 skip */
+    if (v < 8) {                                   /* the stock shape path */
+        dcache[7] = (dcache[7] & 0x1F) | ((v & 7) << 5);
+        int s1 = dcache[16], s2 = dcache[17];
+        fake_set_ch1(0xFF); fake_set_ch2(0xFF);
+        n_i2c_tries++; if (fake_rails) { chip[37] = 0x00; n_i2c_writes++; }   /* the sb-zero scratch byte */
+        fake_write_cached(7);
+        fake_set_ch1(s1); fake_set_ch2(s2);
+        return;
+    }
+    if (v == 8) {                                   /* the NOS cave (device-proven) */
+        int s1 = dcache[16], s2 = dcache[17];
+        fake_set_ch1(0xFF); fake_set_ch2(0xFF);
+        fake_fir_init();
+        fake_write_cached(7);
+        fake_set_ch1(s1); fake_set_ch2(s2);
+        return;
+    }
+    /* 9..12: the IIR cave - unconditional (§29.9: no same-value skip) */
+    int s1 = dcache[16], s2 = dcache[17];
+    dcache[7] = (dcache[7] & 0xF9) | (uint8_t)((v - 9) << 1);
+    fake_set_ch1(0xFF); fake_set_ch2(0xFF);
+    fake_write_cached(7);
+    fake_set_ch1(s1); fake_set_ch2(s2);
+}
+
+/* the Set Dpll put: reg 12 high nibble, low (DSD) nibble from the cache */
+static void fake_dpll_cset(int v)
+{
+    dcache[12] = (dcache[12] & 0x0F) | (uint8_t)((v & 0x0F) << 4);
+    fake_write_cached(12);
+}
+
+static void fake_chip_reset(int rails)
+{
+    memset(chip, 0, sizeof chip);
+    memset(dcache, 0, sizeof dcache);
+    memset(fake_ram, 0, sizeof fake_ram);
+    chip[7] = dcache[7] = 0x40;            /* the stock baseline: shape 2 */
+    chip[12] = dcache[12] = 0xFA;
+    chip[13] = dcache[13] = 0xC0;
+    fake_rails = rails;
+    n_i2c_writes = n_i2c_tries = 0;
+    fake_dmesg_len = 0; fake_dmesg[0] = 0;
+    fake_T[0] = 0;
+}
+
+/* ---------------- the mini-shell: execute the mod's sh() commands --------
+ * The vocabulary the mod actually uses (fir.sh, the readback one-liners,
+ * the row workers' amixer/es9038_test commands).  Unknown verbs are counted
+ * and no-op'd - the interpreter must be robust to new commands, never crash.
+ * usleep/sleep are no-ops: tests stay fast. */
+static int fake_parse_int(const char *s, const char **end)
+{
+    while (*s == ' ') s++;
+    int neg = 0;
+    if (*s == '-') { neg = 1; s++; }
+    int v = 0, any = 0;
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+        s += 2;
+        while (*s && isxdigit((unsigned char)*s)) { int d = *s; v = v * 16 + (isdigit((unsigned char)d) ? d - '0' : (tolower(d) - 'a' + 10)); s++; any = 1; }
+    } else {
+        while (*s >= '0' && *s <= '9') { v = v * 10 + (*s - '0'); s++; any = 1; }
+    }
+    if (end) *end = s;
+    return any ? (neg ? -v : v) : -1;
+}
+
+static void fake_dmesg_grep(const char *pat, const char *path, int append)
+{
+    /* dmesg | grep -a 'PAT' | tail -n 1 > path  (the readback pipeline) */
+    char last[256] = "";
+    size_t pl = strlen(pat);
+    for (char *p = fake_dmesg, *nl; p && *p; p = nl ? nl + 1 : NULL) {
+        nl = strchr(p, '\n');
+        size_t l = nl ? (size_t)(nl - p) : strlen(p);
+        if (l >= pl && memmem(p, l, pat, pl)) {
+            size_t c = l < sizeof last - 1 ? l : sizeof last - 1;
+            memcpy(last, p, c); last[c] = 0;
+        }
+        if (!nl) break;
+    }
+    FILE *f = fopen(path, append ? "a" : "w");
+    if (f) { fputs(last, f); if (last[0]) fputc('\n', f); fclose(f); }
+}
+
+static void fake_run_one(char *line)
+{
+    /* strip trailing newline/CR */
+    for (char *e = line + strlen(line); e > line && (e[-1] == '\n' || e[-1] == '\r'); e--) e[-1] = 0;
+    const char *p = line;
+    while (*p == ' ' || *p == '\t') p++;
+    if (!*p || *p == '#') return;
+    if (!strncmp(p, "T=", 2)) { snprintf(fake_T, sizeof fake_T, "%s", p + 2); return; }
+    if (!strncmp(p, "usleep", 6) || !strncmp(p, "sleep", 5)) return;     /* no-op: tests stay fast */
+    if (!strncmp(p, "killall", 7) || !strncmp(p, "cp ", 3) ||
+        !strncmp(p, "sync", 4) || !strncmp(p, "amixer cget", 11)) return;
+    if (!strncmp(p, "dmesg", 5)) {                                      /* the readback pipeline */
+        const char *g = strstr(p, "grep -a '");
+        if (g) {
+            char pat[64]; const char *s = g + 9; size_t n = 0;
+            while (*s && *s != '\'' && n < sizeof pat - 1) pat[n++] = *s++;
+            pat[n] = 0;
+            const char *arrow = strstr(p, ">> ");
+            fake_dmesg_grep(pat, arrow ? arrow + 3 : (strstr(p, "> ") + 2), !!arrow);
+        }
+        return;
+    }
+    if (!strncmp(p, "amixer", 6)) {                                     /* amixer [-q] cset NAME V */
+        const char *nm = strstr(p, "name='");
+        const char *sp = strrchr(p, ' ');
+        if (!nm || !sp) { n_unknown_cmds++; return; }
+        int v = fake_parse_int(sp + 1, 0);
+        if (!strncmp(nm, "name='ES9038_PRO Digital Filter'", 31)) fake_df_cset(v);
+        else if (!strncmp(nm, "name='ES9038_PRO Set Dpll'", 26)) fake_dpll_cset(v);
+        else n_unknown_cmds++;
+        return;
+    }
+    if (!strncmp(p, "echo ", 5)) {                                      /* echo ["R V"|R] > $T|path */
+        const char *s = p + 5;
+        int reg, val = -1;
+        if (*s == '"') { s++; reg = fake_parse_int(s, &s); while (*s == ' ') s++; val = fake_parse_int(s, &s); }
+        else reg = fake_parse_int(s, &s);
+        const char *arrow = strstr(s, ">> ");
+        const char *tgt0 = arrow ? arrow + 3 : strstr(s, "> ");
+        if (!tgt0) { n_unknown_cmds++; return; }
+        const char *tgt = arrow ? arrow + 3 : tgt0 + 2;   /* past the "> " */
+        char path[256];
+        if (!strncmp(tgt, "$T", 2)) snprintf(path, sizeof path, "%s", fake_T);
+        else snprintf(path, sizeof path, "%s", tgt);
+        while (*path == ' ') memmove(path, path + 1, strlen(path));
+        if (val >= 0) {
+            if (!strcmp(path, TESTNODE)) fake_test_write(reg, val);
+            else n_unknown_cmds++;
+        } else {
+            if (!strcmp(path, TESTNODE)) fake_test_read(reg);
+            else n_unknown_cmds++;
+        }
+        return;
+    }
+    n_unknown_cmds++;
+}
+
+static void fake_sh_run(const char *cmd)
+{
+    if (!cmd) return;
+    static char buf[70000];
+    const char *src = cmd;
+    if (!strncmp(cmd, "sh ", 3)) {                   /* run a script file */
+        FILE *f = fopen(cmd + 3, "r");
+        if (!f) { LOG("sh: cannot open %s", cmd + 3); return; }
+        size_t n = fread(buf, 1, sizeof buf - 1, f);
+        fclose(f);
+        buf[n] = 0;
+        LOG("sh: executing script %s (%u bytes)", cmd + 3, (unsigned)n);
+        src = buf;
+    }
+    if (!src) return;
+    /* scripts are newline-separated; one-liners may chain with ';' */
+    char *lines = strdup(src), *lsave = 0;
+    for (char *line = strtok_r(lines, "\n", &lsave); line; line = strtok_r(NULL, "\n", &lsave)) {
+        char *parts = strdup(line), *psave = 0;
+        for (char *tok = strtok_r(parts, ";", &psave); tok; tok = strtok_r(NULL, ";", &psave))
+            fake_run_one(tok);
+        free(parts);
+    }
+    free(lines);
+}
 
 /* shim: the vfork-based spawn is device-proven but cannot run under
- * qemu-user (clone(CLONE_VM|CLONE_VFORK)); log the command instead.
+ * qemu-user (clone(CLONE_VM|CLONE_VFORK)); log the command instead - and
+ * 206r2: execute it against the fake ES9038PRO model above.
  * Include <sys/wait.h>/<spawn.h> first so the headers' own prototypes
  * are parsed before these call-site macros exist. */
 static int fake_posix_spawn(pid_t *restrict pid, const char *restrict path,
@@ -67,6 +379,8 @@ static int fake_posix_spawn(pid_t *restrict pid, const char *restrict path,
 {
     (void)path; (void)fa; (void)attr; (void)envp;
     LOG("sh: %s %s \"%s\"", argv[0], argv[1], argv[2] ? argv[2] : "");
+    snprintf(last_sh_cmd, sizeof last_sh_cmd, "%s", argv[2] ? argv[2] : "");
+    fake_sh_run(argv[2]);
     *pid = 1;
     return 0;
 }
@@ -196,10 +510,16 @@ static int stub_set_ring_listen(void *dlg, uint32_t fn)
     return 0;
 }
 
+static int stub_fail_images;        /* 206r2 test seam: make every image load fail */
+
 static void *stub_lg_image_load(const char *path, int cmode)
 {
     LOG("lg_image_load(\"%s\", %d) -> fake bitmap", path, cmode);
     CHECK(cmode == 0, "image_load: expected cmode 0");
+    if (stub_fail_images) {
+        LOG("lg_image_load: failing on request (stub_fail_images)");
+        return NULL;
+    }
     return fake_obj(0);
 }
 static void stub_lg_image_unload(void *bmp) { LOG("lg_image_unload(%p)", bmp); }
@@ -247,6 +567,12 @@ int main(void)
     unlink(MODDIR "/iir");          /* the IIR scale walk above leaves its state:
                                        keep the fir.sh check below deterministic */
     unlink(MODDIR "/dpll");
+    unlink(MODDIR "/fir37");        /* 206r2: the reapply readback scratch */
+    unlink(MODDIR "/irqs");         /* 206r2: the /proc/interrupts fixture */
+    unlink(MODDIR "/fps");         /* 206r2: the animation fps state */
+    unlink(MODDIR "/jit");         /* 206r2: the reg-13 rows' state files */
+    unlink(MODDIR "/dith");
+    unlink(MODDIR "/thd");
 
     /* 2. the class-name strings at their real addresses */
     strcpy((char *)(uintptr_t)0x680664, "lg_textview");
@@ -331,6 +657,17 @@ int main(void)
 
     list_scenario();
     rows_206_scenario();
+    fake_chip_scenario();          /* 206r2: the fake chip + the script interpreter */
+    reapply_scenario();            /* 206r2: the boot-reapply state machine */
+    picker_edge_scenario();        /* 206r2: picker wrap/cancel/double-ENTER edges */
+    failures_scenario();           /* 206r2: image/data-33/read-only/hd_step/keymap */
+    km_scenario();                 /* 206r2: keymap read() translation + SD recheck (§29.11) */
+    scrobble_cmd_scenario();       /* 206r2: emitted commands + dispatch routing */
+    negative_scenario();           /* patch-anchor negative controls + label matrix */
+
+    unlink(MODDIR "/fir37");
+    unlink(MODDIR "/irqs");
+    unlink(MODDIR "/fps");
 
     printf(fails ? "== %d CHECK(S) FAILED ==\n" : "== ALL CHECKS PASSED ==\n", fails);
     return fails ? 1 : 0;
@@ -587,6 +924,25 @@ static int count_str(const char *path, const char *needle)
     return c;
 }
 
+/* v48: UTF-16 string equality (the label comparisons below) + the capture
+ * stubs my_tv needs (orig_tv/orig_get are same-TU statics here; the harness
+ * never installs the real hooks, so my_tv would call a NULL orig_tv) */
+static int u16eq(const uint16_t *a, const uint16_t *b)
+{
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+static const uint16_t *cap_text;      /* what the hooked set_textview got */
+static int cap_tv(void *obj, int type, const void *text, int extra)
+{
+    (void)obj; (void)type; (void)extra;
+    cap_text = (const uint16_t *)text;
+    return 0;
+}
+static int cap_get_ret = 2;                  /* data 33 value for the label matrix */
+static int cap_get(int key) { (void)key; return cap_get_ret; }
+static int cap_get_oob(int key) { (void)key; return 99; }   /* data 33 = out of range */
+
 static void rows_206_scenario(void)
 {
     printf("== build 206: the row labels read live state ==\n");
@@ -628,8 +984,18 @@ static void rows_206_scenario(void)
     CHECK(count_str(MODDIR "/fir.sh", "echo \"37 0x04\" > $T") == 2,
           "both stage loops end with the 0x04 ending");
     CHECK(count_str(MODDIR "/fir.sh", "echo \"37 0x05\" > $T") == 1, "one engage (0x05)");
-    CHECK(file_contains(MODDIR "/fir.sh", "echo \"16 0xFF\" > $T") &&
-          file_contains(MODDIR "/fir.sh", "echo \"17 0xFF\" > $T"), "both channel volumes muted raw");
+    /* v48 (§29.9): the mute must hit the register set the kernel cave's own
+     * setters write (regs 20-23, volume5-8) - the 206 build raw-muted
+     * regs 16/17, which the cset's restore never rewrites (stuck-muted
+     * until the next resume_es9038_pro_status re-sync). */
+    CHECK(file_contains(MODDIR "/fir.sh", "echo \"20 0xFF\" > $T") &&
+          file_contains(MODDIR "/fir.sh", "echo \"21 0xFF\" > $T") &&
+          file_contains(MODDIR "/fir.sh", "echo \"22 0xFF\" > $T") &&
+          file_contains(MODDIR "/fir.sh", "echo \"23 0xFF\" > $T"),
+          "regs 20-23 (the cave setters' set) muted raw");
+    CHECK(!file_contains(MODDIR "/fir.sh", "echo \"16 0xFF\"") &&
+          !file_contains(MODDIR "/fir.sh", "echo \"17 0xFF\""),
+          "the volume1/2 raw mutes are gone (the restore cannot reach them)");
     {
         char exp[128];
         snprintf(exp, sizeof exp, "amixer -q cset " MIXER " %d", 9 + iir_state());
@@ -638,6 +1004,26 @@ static void rows_206_scenario(void)
     }
     CHECK(file_contains(MODDIR "/fir.sh", "echo \"32 0x7F\" > $T"), "stage-1 idx 0x7F (word 127) present");
     CHECK(file_contains(MODDIR "/fir.sh", "echo \"32 0x8C\" > $T"), "stage-2 idx 0x8C (0x80|12, the 0x77CA8D00 slot) present");
+
+    printf("== v48: row 1 shows the NOS route marker while a character is engaged ==\n");
+    static const uint16_t tv_stext[4] = { u'S', u'h', u'p', 0 };
+    orig_tv = cap_tv; orig_get = cap_get;          /* capture stubs (same-TU statics) */
+    pending = 1;                                  /* armed by the stock row-1 create (my_get(33)) */
+    my_tv((void *)0x1234, 8, tv_stext, 1);
+    CHECK(cap_text && u16eq(cap_text, u"NOS"), "row 1 label = NOS while firchar engaged");
+    firchar_write(0);                              /* Standard: back to the shape name */
+    pending = 1;
+    my_tv((void *)0x1234, 8, tv_stext, 1);
+    CHECK(cap_text && u16eq(cap_text, label_of[2]), "row 1 label = the data-33 shape at Standard");
+    orig_tv = NULL; orig_get = NULL;              /* leave the harness's no-hooks state */
+
+    printf("== v48: the Standard pick routes through the same script (muted disengage) ==\n");
+    fir_apply(0);
+    CHECK(firchar_state() == 0, "firchar state 0 after the Standard pick");
+    CHECK(file_contains(MODDIR "/fir.sh", "echo \"37 0x00\" > $T"),
+          "Standard: the muted reg37 disengage in the script");
+    CHECK(!file_contains(MODDIR "/fir.sh", "echo \"37 0x05\""), "Standard: no engage line");
+    CHECK(count_str(MODDIR "/fir.sh", "echo \"32 ") == 0, "Standard: no coefficient upload");
 
     printf("== cross-row coherence: a Digital Filter pick resets firchar ==\n");
     filt_apply(0);                          /* pick Fast Min-Phase in the filter picker */
@@ -656,4 +1042,658 @@ static void rows_206_scenario(void)
     scrobble_case_worker();
     CHECK(flag_state(MODDIR "/scrobble", 0) == 0, "second tap: the state file = 0");
     CHECK(row_label(15) == scrobble_lbl[0], "row 15's title: Scrobbler: Off");
+}
+
+/* ---------------- build 206r2: the fake-chip scenarios (report §29.9) ------
+ * The generated fir.sh executes against the fake ES9038PRO + decoded driver
+ * model (the block above the mod include): the end state after every apply
+ * route is asserted at the REGISTER level.  The round-5 stuck mute is
+ * un-catchable by content greps (the 206 script greped fine) and trivially
+ * caught here: with the old script, "regs 16/17 untouched" fails. */
+
+static void write_state(const char *name, const char *txt)
+{
+    char p[256];
+    snprintf(p, sizeof p, MODDIR "/%s", name);
+    FILE *f = fopen(p, "w");
+    if (f) { fputs(txt, f); fclose(f); }
+}
+
+static void irq_fixture(unsigned long sum)
+{
+    char b[256];
+    snprintf(b, sizeof b, "           CPU0\n"
+        " 12:  %lu  jz-asoc-aic\n"
+        " 27:  %lu  pdma_desc\n"
+        " 34:  123456  mmc\n", sum - 7, sum + 7);
+    write_state("irqs", b);
+}
+
+/* reg13_apply()/iir_apply() write the es9038_test node DIRECTLY (fopen,
+ * not sh()) - drain the scratch node into the fake chip like the sysfs
+ * store handler does ("R V"). */
+static void fake_drain_testnode(void)
+{
+    FILE *f = fopen(TESTNODE, "r");
+    if (!f) return;
+    char b[64] = {0};
+    size_t n = fread(b, 1, sizeof b - 1, f);
+    fclose(f);
+    if (!n) return;
+    int reg = atoi(b);
+    const char *sp = strchr(b, ' ');
+    fake_test_write(reg, sp ? (int)strtol(sp + 1, 0, 0) : -1);
+}
+
+/* the mod's own table pointers, in fir_write_script's order */
+static const unsigned int *const fir_tab_of[FIRCHARN] = {
+    NULL, fir_nos_pulse, fir_nos_mild, fir_nos_soft, fir_zoh, fir_deep_soft, fir_hiby_ref,
+};
+
+static int fake_ram_is(int which)
+{
+    for (int i = 0; i < 128; i++)
+        if (fake_ram[0][i] != fir_tab_of[which][i]) return 0;
+    for (int i = 0; i < 16; i++)
+        if (fake_ram[1][i] != fir_stage2[i]) return 0;
+    return 1;
+}
+
+static void fake_chip_scenario(void)
+{
+    printf("== the fake chip: fir.sh executes end to end (the §29.9 contract) ==\n");
+    fake_chip_reset(1);
+    fake_set_ch1(0x30); fake_set_ch2(0x2A);      /* the ALSA volume: ch1 != ch2 */
+    fake_test_write(16, 0x11); fake_test_write(17, 0x12);   /* the re-sync's regs 16/17 */
+    for (int i = 1; i < FIRCHARN; i++) {
+        memset(fake_ram, 0, sizeof fake_ram);
+        fir_apply(i);
+        CHECK(chip[37] == 0x05, "personality %d: reg 37 engaged", i);
+        CHECK(chip[20] == 0x30 && chip[22] == 0x30, "personality %d: ch1 volumes (regs 20/22) restored by the cset cave", i);
+        CHECK(chip[21] == 0x2A && chip[23] == 0x2A, "personality %d: ch2 volumes (regs 21/23) restored", i);
+        CHECK(chip[16] == 0x11 && chip[17] == 0x12,
+              "personality %d: regs 16/17 untouched by the whole apply (the round-5 stuck-mute class)", i);
+        CHECK(fake_ram_is(i), "personality %d: the 128+16 coefficient words landed in order", i);
+    }
+    CHECK(chip[7] == (uint8_t)((0x40 & ~0x06) | (iir_state() << 1)),
+          "reg 7: the iir bits re-asserted, shape bits intact (iir=%d)", iir_state());
+
+    printf("== the negative proof: raw-muted 16/17 SURVIVE the cave cset (round 5) ==\n");
+    fake_test_write(16, 0xFF); fake_test_write(17, 0xFF);
+    fake_df_cset(9 + iir_state());               /* the same cset the script ends with */
+    CHECK(chip[16] == 0xFF && chip[17] == 0xFF,
+          "the cave restore does NOT reach regs 16/17 - why the script must mute 20-23");
+    CHECK(chip[20] == 0x30 && chip[21] == 0x2A, "the same cset DOES restore 20-23");
+    fake_test_write(16, 0x11); fake_test_write(17, 0x12);   /* the stream-boundary re-sync */
+
+    printf("== the Standard pick through the same script (muted disengage) ==\n");
+    fir_apply(0);
+    CHECK(chip[37] == 0x00, "Standard: reg 37 disengaged inside the mute window");
+    CHECK(chip[20] == 0x30 && chip[21] == 0x2A, "Standard: volumes restored");
+
+    printf("== the raw rows: the reg-13 pattern + the reg-7 merge cave ==\n");
+    chip[13] = dcache[13] = 0;
+    reg13_apply();
+    fake_drain_testnode();
+    CHECK(chip[13] == 0xE0, "reg13: the defaults (jit on, dither off, thd off) = 0xE0");
+    write_state("dith", "1");
+    reg13_apply();
+    fake_drain_testnode();
+    CHECK(chip[13] == 0x60, "reg13: dither on clears bit 7 (active-low)");
+    unlink(MODDIR "/dith");
+    write_state("iir", "2");
+    iir_apply(2);
+    fake_drain_testnode();
+    CHECK((dcache[7] & 0x06) == (2 << 1), "the merge cave folds ONLY the iir bits into the cache");
+    CHECK((dcache[7] & 0xE0) == 0x40, "the merge cave keeps the cache's shape bits");
+    CHECK(chip[7] == dcache[7], "reg 7 written from the merged cache");
+    unlink(MODDIR "/iir");
+
+    printf("== rails down: every script write NACKs (the t+6 lottery, §29.9) ==\n");
+    fake_rails = 0;
+    chip[37] = 0x00;
+    unsigned long long w = n_i2c_writes;
+    fir_apply(2);
+    CHECK(chip[37] == 0x00, "the NACK window: the engage never lands");
+    CHECK(n_i2c_writes == w, "nothing landed on the chip at all");
+    fake_rails = 1;
+}
+
+static void reapply_scenario(void)
+{
+    printf("== the boot-reapply state machine (fir_reapply_tick) ==\n");
+    fake_chip_reset(0);                          /* boot: codec rails down */
+    irq_fixture(100);
+    unsigned long base = audio_irq_sum();
+    CHECK(base > 0, "the fixture parses (pdma_desc + jz-asoc-aic lines)");
+    firchar_write(3);                            /* Deep Soft pending at boot */
+
+    CHECK(fir_reapply_tick(3, &base) == 0, "no new audio activity: no apply");
+    CHECK(n_i2c_tries == 0, "nothing was even attempted on the chip");
+
+    /* a stale readback must never confirm: poison fir37 first */
+    write_state("fir37", "es9038_i2c_read  index:37,data:0x05 (STALE LINE)");
+    irq_fixture(120);                            /* the first stream starts */
+    CHECK(fir_reapply_tick(3, &base) == 0, "rails still down: apply NACKs, verify fails");
+    CHECK(chip[37] == 0x00, "the engagement did not land");
+    {
+        char b[256] = {0};
+        FILE *f = fopen(MODDIR "/fir37", "r");
+        if (f) { size_t n = fread(b, 1, sizeof b - 1, f); (void)n; fclose(f); }
+        CHECK(!strstr(b, "data:0x05"), "the stale fir37 line was overwritten by the fresh readback");
+        CHECK(strstr(b, "error") || !b[0], "the fresh readback shows the NACK (no false confirm)");
+    }
+
+    fake_rails = 1;
+    fake_set_ch1(0x30); fake_set_ch2(0x2A);
+    irq_fixture(140);                            /* the next activity edge */
+    CHECK(fir_reapply_tick(3, &base) == 1, "rails up: apply + the reg-37 readback confirm");
+    CHECK(chip[37] == 0x05, "reg 37 engaged");
+    CHECK(chip[20] == 0x30 && chip[21] == 0x2A, "the reapply restored the volumes");
+    CHECK(fake_ram_is(3), "the reapply uploaded the saved personality's words");
+    CHECK(fir_reapply_tick(3, &base) == 0, "no further edge: no re-apply (the loop's exit)");
+    CHECK(firchar_state() == 3, "the firchar state survives the reapply");
+
+    printf("== malformed state files clamp (no OOB label reads) ==\n");
+    write_state("firchar", "abc");
+    CHECK(firchar_state() == 0, "garbage firchar clamps to Standard");
+    write_state("firchar", "999");
+    CHECK(firchar_state() == 0, "out-of-range firchar clamps");
+    write_state("firchar", "-5");
+    CHECK(firchar_state() == 0, "negative firchar clamps");
+    CHECK(row_label(14) == firchar_row_lbl[0], "row 14's label safe with a garbage state");
+    unlink(MODDIR "/firchar");
+    write_state("dpll", "999");
+    CHECK(row_label(10) == dpll_row_lbl[3], "out-of-range dpll falls back to the default entry");
+    unlink(MODDIR "/dpll");
+    write_state("iir", "42");
+    CHECK(row_label(9) == iir_lbl[0], "out-of-range iir clamps");
+    unlink(MODDIR "/iir");
+}
+
+static void picker_edge_scenario(void)
+{
+    printf("== the FIR picker edges: wrap, cancel, double-ENTER, repeat dispatch ==\n");
+    irq_fixture(100);                            /* keep unrelated paths quiet */
+    firchar_write(0);
+    firchar_picker_case_worker();                /* open */
+    CHECK(picker_active == 1, "opened");
+    firchar_picker_case_worker();                /* repeat dispatch while open */
+    CHECK(picker_active == 1, "repeat dispatch ignored (no reopen)");
+
+    *(int *)((char *)tr_lv + 0x74) = 6;          /* the last entry */
+    fw_next_key(tr_lv);
+    CHECK(*(int *)((char *)tr_lv + 0x74) == 0, "NEXT wraps 6 -> 0");
+    fw_prev_key(tr_lv);
+    CHECK(*(int *)((char *)tr_lv + 0x74) == 6, "PREV wraps 0 -> 6");
+
+    struct ev er = { 0, 2, 32 };
+    CHECK(picker_tail(tr_lv, (int)(intptr_t)&er) == 1, "RETURN handled");
+    CHECK(picker_active == 0, "RETURN cancels: the picker closed");
+    CHECK(firchar_state() == 0, "cancel left the state untouched");
+    CHECK(*(tr_vmethod_t *)((char *)tr_poked_adapter + 0x30) == (tr_vmethod_t)tr_wrap_cnt,
+          "cancel also restores the adapter slots");
+
+    /* rapid double-ENTER: the opening swallow, then the real pick, then a
+     * stray third release must not re-apply (pk is dead after close) */
+    firchar_picker_case_worker();
+    struct ev e16 = { 0, 2, 16 };
+    CHECK(picker_tail(tr_lv, (int)(intptr_t)&e16) == 1 && picker_active == 1,
+          "the opening ENTER-release swallowed");
+    *(int *)((char *)tr_lv + 0x74) = 1;          /* NOS Pulse */
+    CHECK(picker_tail(tr_lv, (int)(intptr_t)&e16) == 1, "the real pick handled");
+    CHECK(picker_active == 0, "closed after the pick");
+    CHECK(firchar_state() == 1, "the pick landed in the state file");
+    CHECK(chip[37] == 0x05, "the pick engaged the fake chip");
+    CHECK(fake_ram_is(1), "the pick uploaded NOS Pulse's 128+16 words");
+    firchar_write(0);
+
+    /* repeated open/close cycles: no state leaks */
+    for (int i = 0; i < 3; i++) {
+        firchar_picker_case_worker();
+        CHECK(picker_active == 1, "reopen %d", i);
+        CHECK(picker_tail(tr_lv, (int)(intptr_t)&er) == 1, "cancel %d", i);
+        CHECK(picker_active == 0, "closed %d", i);
+    }
+    CHECK(firchar_state() == 0, "three open/cancel cycles changed nothing");
+}
+
+static void failures_scenario(void)
+{
+    printf("== graceful failure paths ==\n");
+    /* the scale dialog's image-load bail (explicitly handled in the mod) */
+    scale_active = 0;
+    stub_fail_images = 1;
+    CHECK(scale_open(9) == 0, "image load failure: open refused");
+    CHECK(scale_active == 0, "no half-open scale dialog");
+    stub_fail_images = 0;
+
+    /* invalid data 33: the label hook must not substitute (no OOB) */
+    orig_tv = cap_tv; orig_get = cap_get_oob;    /* data 33 = 99, out of range */
+    pending = 1;
+    const uint16_t orig_txt[4] = { u'S', u'h', u'p', 0 };
+    cap_text = 0;
+    my_tv((void *)0x1234, 8, orig_txt, 1);
+    CHECK(cap_text == orig_txt, "out-of-range data 33: the stock label passes through");
+    orig_tv = NULL; orig_get = NULL;
+
+    /* read-only state dir: the fir.sh write fails -> apply aborts BEFORE
+     * the chip is touched (firchar is written first, by design - the state
+     * must survive a failed apply so the boot reapply retries it) */
+    firchar_write(2);
+    unlink(MODDIR "/fir.sh");                    /* 'w' on an existing file would
+                                                    still succeed under 0555 */
+    chmod(MODDIR, 0555);
+    unsigned long long w0 = n_i2c_writes;
+    fir_apply(2);
+    CHECK(n_i2c_writes == w0, "the apply aborted before any chip write");
+    CHECK(access(MODDIR "/fir.sh", F_OK) != 0, "no script was left behind");
+    CHECK(firchar_state() == 2, "the state file still holds the pending pick");
+    chmod(MODDIR, 0755);
+    firchar_write(0);
+
+    /* hd_step: the reel math (forward, reverse, quantized to loaded frames).
+     * The deltas are set explicitly so the assertions hold regardless of how
+     * long the surrounding logging takes; ms-resolution jitter stays inside
+     * each frame's window (>=10 ms margins). */
+    hd_ok = 1;
+    for (int i = 0; i < HD_N; i++) hd_img[i] = (void *)(uintptr_t)(0x10000 + i);
+    hd_fps = 60; hd_skip = 1; hd_last_ms = 0; hd_phase = 0; hd_last_f = -1; hd_last_p = 0;
+    uint8_t plane[0x2000] = {0};
+    hd_last_ms = now_ms();
+    void *r = hd_step(plane, 1);
+    CHECK(r == hd_img[0], "first tick (dt=0): frame 0");
+    CHECK(*(int *)(plane + PL_IDX) == 0, "PL_IDX = the nearest stock frame (0)");
+    hd_last_ms = now_ms() - 50;
+    r = hd_step(plane, 1);
+    CHECK(r == hd_img[3], "50 ms forward at 60 fps: frame 3");
+    hd_last_ms = now_ms() - 90;
+    r = hd_step(plane, 2);
+    CHECK(r == hd_img[57], "rewind 90 ms: backwards across the wrap to frame 57");
+    CHECK(*(int *)(plane + PL_IDX) == 15, "PL_IDX = 57*16/60 = 15");
+    hd_last_ms = now_ms();
+    CHECK(hd_step(plane, 1) == NULL, "an unchanged frame returns NULL (no redraw)");
+
+    /* the fps file: valid values quantize, invalid keeps the current value */
+    write_state("fps", "30");
+    anim_init();
+    CHECK(hd_fps == 30 && hd_skip == 2, "fps 30: every other frame (hd_skip 2)");
+    write_state("fps", "37");
+    anim_init();
+    CHECK(hd_fps == 30, "fps 37 (not a divisor of 60) rejected - 30 holds");
+    write_state("fps", "60");
+    anim_init();
+    CHECK(hd_fps == 60 && hd_skip == 1, "fps 60: every frame");
+    unlink(MODDIR "/fps");
+
+    /* the keymap parser: names, none, raw codes, junk lines.  "return = back"
+     * is the identity: km_parse skips it (from == to), km_map stays 0. */
+    int n = km_parse("enter = power\nprev = none\nnext = 35\nwhat is this\nreturn = back\n");
+    CHECK(km_map[KEY_ENTER] == KEY_POWER, "enter -> power");
+    CHECK(km_map[KEY_UP] == -1, "prev -> none (disabled)");
+    CHECK(km_map[KEY_DOWN] == 35, "next -> raw code 35");
+    CHECK(km_map[KEY_BACK] == 0, "return = back is the identity: no entry");
+    CHECK(n == 3, "3 entries parsed (the identity and the junk line ignored)");
+    memset(km_map, 0, sizeof km_map);            /* leave the stock layout */
+}
+
+/* the raw backends for the keymap's interposed read()/close(): the km
+ * statics are assigned directly (a static test binary has no dlsym chain),
+ * and the wrappers must not recurse through libc's read/close */
+static ssize_t km_raw_read(int fd, void *b, size_t n) { return syscall(SYS_read, fd, b, n); }
+static int km_raw_close(int fd) { return syscall(SYS_close, fd); }
+
+static void put_file(const char *path, const char *txt)
+{
+    FILE *f = fopen(path, "w");
+    if (f) { fputs(txt, f); fclose(f); }
+}
+
+static void touch_file(const char *path)
+{
+    if (access(path, F_OK) != 0) {           /* utimensat alone never creates */
+        int fd = open(path, O_CREAT | O_WRONLY, 0644);
+        if (fd >= 0) close(fd);
+        return;
+    }
+    utimensat(AT_FDCWD, path, NULL, 0);
+}
+
+static int file_eq(const char *path, const char *txt)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    static char b[4096];
+    size_t n = fread(b, 1, sizeof b - 1, f);
+    fclose(f);
+    b[n] = 0;
+    return n == strlen(txt) && !memcmp(b, txt, n);
+}
+
+/* ---- the keymap RUNTIME path (report §29.11) -----------------------------
+ * The parser is covered above; this drives the REAL interposed read()
+ * translation and the SD recheck state machine end to end:
+ *   - input_event batches flow through the wrapper via a pre-seeded
+ *     gpio-keys fd (the KM_TEST seam in km_is_keys - no char device exists
+ *     under qemu), with raw backends assigned into the km statics (dlsym
+ *     resolution is not in play in a static test binary);
+ *   - km_refresh: card edges through the marker-file mount seam, the
+ *     mtime+size dedup, the 2 s throttle, the stock reset when a mounted
+ *     card has no keymap.txt (the internal copy unlinked too), the
+ *     card-out persistence, and the card-less boot branch that loads the
+ *     internal copy exactly once. */
+static void km_scenario(void)
+{
+    printf("== the keymap runtime path (read() translation + the SD recheck) ==\n");
+
+    const char *mark = MODDIR "/km_card.mounted";
+    const char *sd   = KM_SD;
+    const char *kc   = KM_INT;
+
+    /* scratch reset (also clears any leftovers from earlier runs) */
+    unlink(mark); unlink(sd); unlink(kc); unlink(MODDIR "/km_events");
+    memset(km_map, 0, sizeof km_map);
+    km_n = 0; km_src = -1; km_sd_mtime = -1; km_sd_size = -1;
+    memset(km_fd, 0, sizeof km_fd);
+    tr_enter_down = 0;
+    setenv("KM_TEST_SD_FILE", mark, 1);
+
+    /* ---- 1. translation through the interposed read() ------------------ */
+    km_on = 1;
+    real_read = km_raw_read;                  /* the km statics live in this TU */
+    real_close = km_raw_close;
+    CHECK(km_parse("enter = power\nprev = none\nnext = 35\nmenu = enter\n") == 4,
+          "km_parse: 4 entries for the translation test");
+
+    struct input_event ev[8];
+    memset(ev, 0, sizeof ev);
+    ev[0].type = EV_KEY; ev[0].code = KEY_ENTER; ev[0].value = 1;   /* -> power */
+    ev[1].type = EV_KEY; ev[1].code = KEY_UP;    ev[1].value = 1;   /* -> none */
+    ev[2].type = EV_KEY; ev[2].code = KEY_DOWN;  ev[2].value = 1;   /* -> 35 */
+    ev[3].type = EV_KEY; ev[3].code = KEY_MENU;  ev[3].value = 1;   /* -> enter */
+    ev[4].type = EV_KEY; ev[4].code = KEY_MENU;  ev[4].value = 0;   /* release */
+    FILE *f = fopen(MODDIR "/km_events", "wb");
+    CHECK(f, "km_events fixture open");
+    fwrite(ev, sizeof ev, 1, f);
+    fclose(f);
+
+    int fd = open(MODDIR "/km_events", O_RDONLY);
+    CHECK(fd >= 0, "km_events open");
+    km_fd[fd] = 1;                            /* the KM_TEST seam: pretend gpio-keys */
+    ssize_t r = read(fd, ev, sizeof ev[0] * 4);
+    CHECK(r == (ssize_t)(sizeof ev[0] * 4), "read() returns the full batch");
+    CHECK(ev[0].type == EV_KEY && ev[0].code == KEY_POWER, "enter -> power through read()");
+    CHECK(ev[1].type == EV_SYN && ev[1].code == SYN_REPORT && ev[1].value == 0,
+          "prev -> none is neutralized to EV_SYN/SYN_REPORT (not dropped)");
+    CHECK(ev[2].type == EV_KEY && ev[2].code == 35, "next -> raw code 35");
+    CHECK(ev[3].type == EV_KEY && ev[3].code == KEY_ENTER && ev[3].value == 1,
+          "menu -> enter");
+    CHECK(tr_enter_down == 1, "the app-facing ENTER flag set by the mapped press");
+    /* the first read() also ran km_refresh(0): no card, no saved keymap -
+     * the source flips to 2 (internal-copy branch already taken) and the
+     * map survives */
+    CHECK(km_src == 2, "the card-less refresh ran once through read()");
+    CHECK(km_map[KEY_ENTER] == KEY_POWER, "the map survived the card-less refresh");
+
+    r = read(fd, ev, sizeof ev[0] * 1);
+    CHECK(r == (ssize_t)sizeof ev[0] && ev[0].code == KEY_ENTER && ev[0].value == 0,
+          "the release flows through translated");
+    CHECK(tr_enter_down == 0, "the release clears the app-facing ENTER flag");
+    close(fd);
+    CHECK(km_fd[fd] == 0, "the interposed close() invalidates the fd cache");
+
+    /* the fast path: a known non-input fd passes through untouched */
+    int fd2 = open(MODDIR "/km_events", O_RDONLY);
+    km_fd[fd2] = -1;
+    lseek(fd2, 3 * (long)sizeof ev[0], SEEK_SET);      /* re-read the menu press */
+    r = read(fd2, ev, sizeof ev[0]);
+    CHECK(r == (ssize_t)sizeof ev[0] && ev[0].code == KEY_MENU && ev[0].value == 1,
+          "the fast path leaves a known non-input fd untranslated");
+    close(fd2);
+
+    /* ---- 2. the SD recheck state machine -------------------------------- */
+    km_on = 0;
+    put_file(sd, "enter = menu\n");
+    touch_file(mark);
+    km_src = -1;                              /* fresh boot state */
+    km_refresh(1);
+    CHECK(km_map[KEY_ENTER] == KEY_MENU && km_n == 1 && km_src == 1,
+          "card in + keymap.txt: the SD map loads (src 1)");
+    CHECK(file_eq(kc, "enter = menu\n"), "the internal copy is written for card-less boots");
+
+    /* the mtime+size dedup: changed content but identical stats -> no reload
+     * ("power = down\n" is the same 13 bytes as "enter = menu\n") */
+    struct stat st;
+    CHECK(stat(sd, &st) == 0, "stat the SD keymap");
+    put_file(sd, "power = down\n");           /* same size, different mapping */
+    struct timespec ts[2] = { st.st_atim, st.st_mtim };
+    utimensat(AT_FDCWD, sd, ts, 0);           /* restore the original mtime */
+    km_last.tv_sec -= 3;
+    km_refresh(0);
+    CHECK(km_map[KEY_ENTER] == KEY_MENU && km_map[KEY_DOWN] == 0,
+          "the dedup holds: identical mtime+size is not re-read");
+
+    /* a bumped mtime -> the whole map reloads (km_parse resets first).
+     * The bump is EXPLICIT (old + 10 s): the whole scenario runs inside
+     * one wall-clock second, so a touch-to-now would land on the same
+     * time_t the dedup compares. */
+    { struct timespec tb[2] = { st.st_atim, st.st_mtim };
+      tb[1].tv_sec += 10;
+      utimensat(AT_FDCWD, sd, tb, 0); }
+    km_last.tv_sec -= 3;
+    km_refresh(0);
+    CHECK(km_map[KEY_POWER] == KEY_DOWN && km_map[KEY_ENTER] == 0,
+          "a bumped mtime reloads the whole map");
+
+    /* a mounted card WITHOUT keymap.txt -> stock reset + copy removed */
+    unlink(sd);
+    km_refresh(1);
+    CHECK(km_n == 0 && km_src == 0 && km_map[KEY_DOWN] == 0,
+          "card in, keymap gone: the stock layout is restored (src 0)");
+    CHECK(access(kc, F_OK) != 0, "the reset also removes the internal copy");
+
+    /* card out: the loaded map persists (no revert) */
+    put_file(sd, "power = menu\n");
+    km_refresh(1);
+    CHECK(km_map[KEY_POWER] == KEY_MENU && km_src == 1, "re-map from the SD file");
+    unlink(mark);
+    km_last.tv_sec -= 3;
+    km_refresh(0);
+    CHECK(km_map[KEY_POWER] == KEY_MENU && km_src == 1,
+          "card out does NOT revert the mapping (the SD map persists)");
+
+    /* no card at boot: the internal copy loads exactly once (src 2) */
+    km_src = -1;
+    km_refresh(1);
+    CHECK(km_map[KEY_POWER] == KEY_MENU && km_src == 2,
+          "no card: the internal copy loads (src 2)");
+    unlink(kc);
+    km_last.tv_sec -= 3;
+    km_refresh(0);
+    CHECK(km_map[KEY_POWER] == KEY_MENU,
+          "with no card the internal branch never re-runs");
+
+    /* the 2 s throttle: a fresh SD file within the window is ignored */
+    put_file(sd, "enter = back\n");
+    touch_file(mark);
+    km_refresh(0);                            /* < 2 s since the last refresh */
+    CHECK(km_map[KEY_POWER] == KEY_MENU && km_map[KEY_ENTER] == 0,
+          "the 2 s throttle swallows an immediate recheck");
+    km_last.tv_sec -= 3;
+    km_refresh(0);
+    CHECK(km_map[KEY_ENTER] == KEY_BACK,
+          "after the window the recheck picks the file up");
+
+    /* cleanup: leave the stock layout */
+    unlink(mark); unlink(sd); unlink(kc); unlink(MODDIR "/km_events");
+    memset(km_map, 0, sizeof km_map);
+    km_n = 0; km_src = -1; km_sd_mtime = -1; km_sd_size = -1;
+    km_on = 0;
+    tr_enter_down = 0;
+}
+
+static void scrobble_cmd_scenario(void)
+{
+    printf("== the scrobbler toggle: the emitted commands + external state ==\n");
+    usleep(400 * 1000);                           /* clear the worker's debounce */
+    write_state("scrobble", "1");                 /* an EXTERNAL state change */
+    CHECK(row_label(15) == scrobble_lbl[1], "an external state change reflects in the label");
+    unlink(MODDIR "/scrobble");
+    CHECK(row_label(15) == scrobble_lbl[0], "and back");
+
+    usleep(400 * 1000);
+    unsigned unk0 = (unsigned)n_unknown_cmds;
+    scrobble_case_worker();                       /* toggle On */
+    CHECK(strstr(last_sh_cmd, "S93_scrobbled start"), "On emits S93 start");
+    CHECK((unsigned)n_unknown_cmds == unk0 + 1, "the S93 verb is the one unknown command");
+    usleep(400 * 1000);
+    scrobble_case_worker();                       /* toggle Off */
+    CHECK(strstr(last_sh_cmd, "killall scrobbled"), "Off emits killall");
+    CHECK(flag_state(MODDIR "/scrobble", 0) == 0, "Off: the state file is 0");
+    CHECK((unsigned)n_unknown_cmds == unk0 + 1, "killall is a known no-op for the interpreter");
+
+    printf("== dispatch bounds: routing, the scale guard, out-of-range ==\n");
+    unlink(MOD13_JIT); unlink(MOD13_DITH); unlink(MOD13_THD); unlink(MODDIR "/iir");
+    unlink(MODDIR "/scrobble");
+    for (int row = 0; row <= 8; row++) row_enter_dispatch(row);   /* the stock rows */
+    CHECK(flag_state(MOD13_JIT, 1) == 1 && flag_state(MOD13_DITH, 0) == 0 &&
+          flag_state(MOD13_THD, 0) == 0 && flag_state(MODDIR "/scrobble", 0) == 0,
+          "rows 0..8: no mod state changed");
+
+    /* the guard: while a scale dialog owns the screen every row dispatch
+     * is a no-op - the v12.0 double-fire lesson, held in one place */
+    scale_active = 1;
+    row_enter_dispatch(11); row_enter_dispatch(14); row_enter_dispatch(15);
+    CHECK(flag_state(MOD13_JIT, 1) == 1 && picker_active == 0 &&
+          flag_state(MODDIR "/scrobble", 0) == 0,
+          "a scale dialog swallows rows 11/14/15 entirely");
+    scale_active = 0;
+
+    /* out-of-range: ignored, no crash */
+    row_enter_dispatch(16); row_enter_dispatch(-1);
+    CHECK(flag_state(MODDIR "/scrobble", 0) == 0, "out-of-range rows ignored");
+
+    /* rows 11..13: the reg-13 cycle workers, each through its own row -
+     * verified at the chip through the es9038_test drain */
+    chip[13] = dcache[13] = 0;
+    row_enter_dispatch(11);
+    fake_drain_testnode();
+    CHECK(chip[13] == 0xC0, "row 11: jit off (bit 5 clear) = 0xC0");
+    row_enter_dispatch(12);
+    fake_drain_testnode();
+    CHECK(chip[13] == 0x40, "row 12: dither on (bit 7 clear) = 0x40");
+    row_enter_dispatch(13);
+    fake_drain_testnode();
+    CHECK(chip[13] == 0x00, "row 13: thd on (bit 6 clear) = 0x00");
+    row_enter_dispatch(13);                       /* rapid repeat tap */
+    CHECK(flag_state(MOD13_THD, 0) == 1, "the 300 ms debounce: one action per tap");
+    unlink(MOD13_JIT); unlink(MOD13_DITH); unlink(MOD13_THD);
+
+    /* row 9's fallback: images unavailable -> the IIR cycle worker */
+    stub_fail_images = 1;
+    usleep(450 * 1000);                           /* clear scale_open's 400 ms debounce */
+    row_enter_dispatch(9);
+    CHECK(iir_state() == 1, "row 9 fallback: the IIR cycle ran (0 -> 1)");
+    CHECK((dcache[7] & 0x06) == (1 << 1), "the IIR cave folded 50 kHz into reg 7");
+
+    /* row 10's fallback: the DPLL sub-list */
+    row_enter_dispatch(10);
+    CHECK(picker_active == 1 && pk == &dpll_inst, "row 10 fallback: the DPLL sub-list");
+    {
+        struct ev er = { 0, 2, 32 };
+        CHECK(picker_tail(tr_lv, (int)(intptr_t)&er) == 1, "cancel the DPLL sub-list");
+        CHECK(picker_active == 0, "closed");
+    }
+    stub_fail_images = 0;
+
+    /* row 14: the FIR picker, and a repeat dispatch while open is ignored */
+    usleep(450 * 1000);
+    row_enter_dispatch(14);
+    CHECK(picker_active == 1 && pk == &fir_inst, "row 14: the FIR picker");
+    row_enter_dispatch(14);
+    CHECK(picker_active == 1, "repeat dispatch while open: no reopen");
+    {
+        struct ev er = { 0, 2, 32 };
+        CHECK(picker_tail(tr_lv, (int)(intptr_t)&er) == 1, "cancel the FIR picker");
+        CHECK(picker_active == 0, "closed");
+    }
+
+    /* row 15: the toggle through the dispatch, debounced under a rapid
+     * double tap (the parallel click paths all funnel into the worker) */
+    usleep(450 * 1000);
+    row_enter_dispatch(15);
+    CHECK(flag_state(MODDIR "/scrobble", 0) == 1, "row 15: toggled On");
+    row_enter_dispatch(15);
+    CHECK(flag_state(MODDIR "/scrobble", 0) == 1, "rapid double tap: still one action");
+    unlink(MODDIR "/scrobble");
+
+    /* NEXT on the last row wraps to 0 and rescrolls to the top (fresh build) */
+    void *lv = fw_build_screen();
+    *(int *)((char *)lv + 0x74) = 15;
+    fw_next_key(lv);
+    CHECK(*(int *)((char *)lv + 0x74) == 0, "NEXT wraps 15 -> 0");
+    CHECK(fw_first == 0, "the window rescrolled to the top");
+}
+
+/* ---------------- negative controls: verify/apply and the label matrix ------ */
+static void negative_scenario(void)
+{
+    printf("== patch-anchor negative controls (verify-then-write) ==\n");
+    /* scratch words in the mapped fake image area, far from every live patch */
+    volatile uint32_t *s0 = (volatile uint32_t *)(uintptr_t)0x79f000;
+    volatile uint32_t *s1 = (volatile uint32_t *)(uintptr_t)0x79f004;
+    *s0 = 0x11111111u;
+    *s1 = 0xAAAAAAAAu;
+    struct patch bad = { 0x79f000, 0x22222222u, 0x33333333u };
+    CHECK(verify(&bad, 1, "negative test") == -1,
+          "verify refuses a word that does not match the expected stock value");
+    CHECK(*s0 == 0x11111111u, "a failed verify writes nothing");
+    bad.orig = 0x11111111u;
+    CHECK(verify(&bad, 1, "negative test") == 0, "verify accepts the exact stock word");
+    CHECK(apply(&bad, 1) == 0 && *s0 == 0x33333333u,
+          "apply writes the replacement after verification passes");
+    CHECK(verify(&bad, 1, "negative test") == -1,
+          "verify rejects the already-patched word (a second apply is refused)");
+    struct patch noop = { 0x79f004, 0xAAAAAAAAu, 0xAAAAAAAAu };
+    CHECK(apply(&noop, 1) == 0 && *s1 == 0xAAAAAAAAu,
+          "an identity patch is a no-op");
+    CHECK(verify(patches, N(patches), "code patches") == -1,
+          "the zeroed/non-V1.3 fake image makes verify refuse the stock patch table");
+    CHECK(verify(hook_patches, N(hook_patches), "hooks") == -1,
+          "the zeroed/non-V1.3 fake image makes verify refuse the hook patch table");
+    mprotect((void *)(uintptr_t)0x79f000, 4096, PROT_READ | PROT_WRITE | PROT_EXEC);
+
+    printf("== full row-1 label matrix (all 8 filter shapes + FIR NOS override) ==\n");
+    static const uint16_t tv_stext[4] = { u'S', u'h', u'p', 0 };
+    orig_tv = cap_tv; orig_get = cap_get;
+    firchar_write(0);
+    for (int v = 0; v < NFILT; v++) {
+        cap_get_ret = v;
+        pending = 1;
+        cap_text = 0;
+        my_tv((void *)0x1234, 8, tv_stext, 1);
+        CHECK(cap_text && u16eq(cap_text, label_of[v]),
+              "shape %d label substitutes the stock filter name", v);
+    }
+    firchar_write(1);                            /* NOS Pulse engaged */
+    cap_get_ret = 6;                             /* even a Brickwall data-33 value */
+    pending = 1;
+    cap_text = 0;
+    my_tv((void *)0x1234, 8, tv_stext, 1);
+    CHECK(cap_text && u16eq(cap_text, u"NOS"),
+          "FIR engaged: row 1 shows NOS regardless of the shape index");
+    firchar_write(0);
+    cap_get_ret = 2;
+    orig_tv = NULL; orig_get = NULL;
+
+    printf("== all 7 row-14 labels read the state file; invalid clamps ==\n");
+    for (int i = 0; i < FIRCHARN; i++) {
+        firchar_write(i);
+        CHECK(row_label(14) == firchar_row_lbl[i], "row 14 label state %d", i);
+    }
+    firchar_write(0);
+    CHECK(row_label(15) == scrobble_lbl[0], "row 15 default Off");
+    write_state("scrobble", "1");
+    CHECK(row_label(15) == scrobble_lbl[1], "row 15 state 1 On");
+    unlink(MODDIR "/scrobble");
 }

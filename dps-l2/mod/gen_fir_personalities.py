@@ -192,7 +192,7 @@ def main():
         for i, w in enumerate(img):
             print(f'echo "32 0x{i:02X}" > $T')
             for j in range(4):
-                print(f'echo "3{j+1} 0x{(w >> (8*j)) & 0xFF:02X}" > $T')
+                print(f'echo "{33+j} 0x{(w >> (8*j)) & 0xFF:02X}" > $T')
             print('echo "37 0x02" > $T')
         print("# stage-1 loop end: drop prog_we (the vendor loader's ending)")
         print('echo "37 0x04" > $T')
@@ -201,7 +201,7 @@ def main():
             w = STAGE2_WORDS.get(i, 0)
             print(f'echo "32 0x{0x80 | i:02X}" > $T')
             for j in range(4):
-                print(f'echo "3{j+1} 0x{(w >> (8*j)) & 0xFF:02X}" > $T')
+                print(f'echo "{33+j} 0x{(w >> (8*j)) & 0xFF:02X}" > $T')
             print('echo "37 0x02" > $T')
         print("# stage-2 loop end: the same ending (report 26.3: 'same ending')")
         print('echo "37 0x04" > $T')

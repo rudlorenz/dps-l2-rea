@@ -2,7 +2,7 @@
  * libdpsmod_trace.so - libdpsmod v9 + the dps-l2-rea framework-discovery
  * hooks.  SAME runtime patches as v9, PLUS two word-verified trace hooks into
  * the play-settings screen (the Music Setting list) and full textview/key
- * logging with caller addresses, written to /data/mod/dpsmod.log.  Purpose:
+ * logging with caller addresses, written to /data/.dpsmod/dpsmod.log.  Purpose:
  * reveal (1) the framework's row-loop caller, (2) the per-row label provider
  * and its vtable method, (3) the click dispatch flow incl. which rows open
  * dialogs, (4) every label/version string shown through set_textview and who
@@ -60,7 +60,7 @@
  * Now Playing reel animation (mode bit 2): time-based, 60 fps by default
  *   stock: timer 14 every 50 ms -> idx = (idx+1) & 15 -> 16 frames (22.5 deg steps,
  *   ~20 fps, and slower in practice: see timer quantisation below).
- *   Frame rate: /data/mod/fps = 10|12|15|20|30|60 (default 60).  One revolution per
+ *   Frame rate: /data/.dpsmod/fps = 10|12|15|20|30|60 (default 60).  One revolution per
  *   second, so fps = frames per revolution: only every (60/fps)-th HD frame is
  *   loaded (e.g. 30 fps: 30 frames, ~620 KB of the 32 MB RAM instead of ~1.2 MB) and
  *   redrawn.  60 fps (10 ms timer) is ~3x the stock GUI redraw load on
@@ -77,9 +77,9 @@
  *             but adds only gcd(all intervals) - with a 10 ms timer every other UI
  *             timer (progress, clock) would run slow.
  *
- * Disable without reflashing: touch /data/mod/disable (hiby_player.sh then skips LD_PRELOAD)
+ * Disable without reflashing: touch /data/.dpsmod/disable (hiby_player.sh then skips LD_PRELOAD)
  * Button remapping: SD card dpsmod/keymap.txt, see keymap.inc
- * Log: /data/mod/dpsmod.log (rewritten each start; touch /data/mod/nodebug to turn off)
+ * Log: /data/.dpsmod/dpsmod.log (rewritten each start; touch /data/.dpsmod/nodebug to turn off)
  */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -95,12 +95,25 @@
 #include <sys/syscall.h>
 #include <time.h>
 
-#define VER 47   /* build 206 (report §29.8): the FIR personality row 14 (picker
-                  * instance #3, userspace push through es9038_test with the
-                  * vendor's verbatim upload protocol + the IIR-cave volume
-                  * restore), the Scrobbler row 15 toggle (scrobbled 1.4,
-                  * default Off), and the /data/mod -> /data/.dpsmod rename.
-                  * S92 -> 48 */
+#define VER 49   /* build 206r2 (report §29.9/§29.10): the round-5 fixes, rebuilt
+                  * before the first flash - the FIR boot reapply waits for the
+                  * codec rails and verifies via the reg-37 readback, the
+                  * upload script mutes the register set the kernel cave's own
+                  * setters write (regs 20-23 = volume5-8; the 206 build
+                  * raw-muted regs 16/17, which the cave restore never
+                  * rewrites -> stuck muted until the next
+                  * resume_es9038_pro_status full re-sync), the Standard pick
+                  * routes through the same script, the Digital Filter row
+                  * shows NOS while a character is engaged - and §29.10's
+                  * fake-chip-harness catch: the coefficient data bytes now go
+                  * to regs 33-36 LSB-first (the kernel's own loader sequence
+                  * and the datasheet's Register 33-36); the first emit wrote
+                  * them to regs 31-34, so byte1 overwrote the RAM address and
+                  * every personality's table landed scrambled (engaged, but
+                  * not the designed filter).
+                  * Supersedes VER 48 (the first 206r2 candidate, staged but
+                  * never flashed) and VER 47 (build 206, report §29.8).
+                  * S92 -> 50 */
 #define GP 0x772060u
 
 /* build 206: the state directory moved /data/mod -> /data/.dpsmod (hidden from
@@ -119,7 +132,7 @@ static pthread_mutex_t lmx = PTHREAD_MUTEX_INITIALIZER;
 
 /* dps-l2-rea v12.13: the production switch.  The debug builds (the whole
  * v10-v12 campaign) run with the full instrument - every hook narrates
- * itself into /data/mod/dpsmod.log (mirrored to the card), the readback
+ * itself into /data/.dpsmod/dpsmod.log (mirrored to the card), the readback
  * windows harvest the kernel's register dumps.  The FINAL build compiles
  * all of that away: L() is a no-op macro, the log open and the readback
  * shells are gated out, and the .so carries only the functional patches.
@@ -177,6 +190,8 @@ typedef int  (*data_get_t)(int key);
 typedef int  (*set_tv_t)(void *obj, int type, const void *text, int extra);
 #define GOT_DATA_GET (GP - 32344)     /* lg_system_data_get  0x4212c0 */
 #define GOT_SET_TV   (GP - 30948)     /* lg_lv_set_textview  0x41fa40 */
+static int  firchar_state(void);      /* build 206: defined with the FIR block (needed
+                                       * early - the my_tv row-1 label reads it, v48) */
 static data_get_t orig_get = (data_get_t)0x4212c0;
 static set_tv_t   orig_tv;
 
@@ -231,7 +246,18 @@ static int my_tv(void *obj, int type, const void *text, int extra)
                 L("label %d for obj %p (stock text starts %02x %02x %02x %02x)",
                   v, obj, t ? t[0] : 0, t ? t[1] : 0, t ? t[2] : 0, t ? t[3] : 0);
             }
-            text = label_of[v];
+            /* v48 (§29.9): while a FIR character is engaged the custom table,
+             * not the picked shape, is what plays - reg 37's route.  Row 1's
+             * label re-pulls live on every settings-list repaint (incl. the
+             * firchar picker's close rebuild), so showing the NOS marker here
+             * keeps the row truthful - the same convention as the shipped
+             * picker-NOS entry. */
+            if (firchar_state() != 0) {
+                if (nlabel < 5) L("row 1 label: firchar engaged - showing the NOS route marker");
+                text = u"NOS";
+            } else {
+                text = label_of[v];
+            }
         }
     } else if (type != 8) pending = 0;
     return orig_tv(obj, type, text, extra);
@@ -272,14 +298,19 @@ static int sh(const char *cmd)
 
 #define MIXER "name='ES9038_PRO Digital Filter'"
 #define MIXER_DPLL "name='ES9038_PRO Set Dpll'"
+#ifndef TESTNODE   /* test seam: the scale harness redirects the chip node */
 #define TESTNODE "/sys/devices/platform/jz-i2c.1/i2c-1/1-0048/es9038_test"
+#endif
+#ifndef IRQFILE    /* test seam: the harness feeds fixture irq tables */
+#define IRQFILE "/proc/interrupts"
+#endif
 
 /* ---------------- dps-l2-rea settings v1 (spec §2.3/§2.4/§2.5) ----------------
- * Rows 10..13 state helpers.  All state files live in /data/mod and hold the
+ * Rows 10..13 state helpers.  All state files live in /data/.dpsmod and hold the
  * DISPLAYED value; an absent file means "image default" (dpll 1 = the A2l
  * cold default, jitter On, dither Off, THD Off - composing to reg13 0xE0).
  * The files are written only when the user picks (spec §0), so a fresh
- * /data/mod boots exactly at the image defaults. */
+ * /data/.dpsmod boots exactly at the image defaults. */
 static const char *const iir_khz[4] = { "47.44", "50", "60", "70" };
 
 static int flag_state(const char *path, int dflt)
@@ -290,7 +321,7 @@ static int flag_state(const char *path, int dflt)
     return v == 0 ? 0 : 1;
 }
 
-/* /data/mod/dpll: decimal 0..15, absent = 1 (A2l image default) */
+/* /data/.dpsmod/dpll: decimal 0..15, absent = 1 (A2l image default) */
 static int dpll_state(void)
 {
     int v = 1;
@@ -323,6 +354,61 @@ static int  iir_state(void);
 static void iir_apply(int v);
 static int  firchar_state(void);               /* build 206: defined with the FIR block */
 static void fir_apply(int v);
+/* 206r2: any audio DMA activity?  /proc/interrupts lines carrying
+ * the codec/AIC action names (the same device-proven signal scrobbled's
+ * playback detector rides - "jz-asoc-aic" / "pdma_desc").  The sum is a
+ * monotonic counter; only its edge matters. */
+static unsigned long audio_irq_sum(void)
+{
+    FILE *f = fopen(IRQFILE, "r");
+    char line[256];
+    unsigned long sum = 0;
+    if (!f) return 0;
+    while (fgets(line, sizeof line, f)) {
+        if (!strstr(line, "pdma_desc") && !strstr(line, "jz-asoc-aic")) continue;
+        for (const char *p = line; *p; ) {
+            if (*p >= '0' && *p <= '9') {
+                unsigned long v = 0;
+                while (*p >= '0' && *p <= '9') { v = v * 10 + (unsigned long)(*p - '0'); p++; }
+                sum += v;                     /* the fixed irq number rides along - harmless */
+            } else p++;
+        }
+    }
+    fclose(f);
+    return sum;
+}
+
+/* 206r2: verify a FIR engagement through the single-field readback
+ * (§16.6): reg 37 must answer data:0x05.  sh() cannot capture stdout,
+ * so the dmesg line lands in a state file.  The command always REWRITES
+ * the file - a stale readback can never confirm (a NACK read produces
+ * an empty/garbage line and the grep comes up empty). */
+static int fir_verify_engaged(void)
+{
+    sh("echo 37 > " TESTNODE "; dmesg | grep -a 'index:37' | tail -n 1 > " MODDIR "/fir37");
+    char rb[128] = {0};
+    FILE *rf = fopen(MODDIR "/fir37", "r");
+    if (rf) { size_t rn = fread(rb, 1, sizeof rb - 1, rf); (void)rn; fclose(rf); }
+    if (strstr(rb, "data:0x05")) return 1;
+    L("reapply: firchar apply not confirmed yet (%.40s) - retry at the next edge", rb);
+    return 0;
+}
+
+/* 206r2 (§29.9): one wait/apply/verify round of the FIR boot reapply.
+ * base = the last-seen audio irq sum; returns 1 when the engagement is
+ * verified, 0 = keep waiting.  Extracted from reapply() so the harness
+ * can drive the state machine tick by tick against fixture irq tables
+ * and the fake es9038 driver. */
+static int fir_reapply_tick(int fv, unsigned long *base)
+{
+    unsigned long s = audio_irq_sum();
+    if (s == *base) return 0;                   /* no new activity */
+    *base = s;
+    usleep(500 * 1000);        /* let resume_es9038_pro_status's re-sync land */
+    fir_apply(fv);
+    return fir_verify_engaged();
+}
+
 static void *reapply(void *arg)
 {
     (void)arg;
@@ -334,7 +420,7 @@ static void *reapply(void *arg)
     }
     char cmd[256];
     if (dlog) {
-        snprintf(cmd, sizeof cmd, "amixer cget " MIXER " 2>&1 | grep ': values=' >> /data/mod/dpsmod.log");
+        snprintf(cmd, sizeof cmd, "amixer cget " MIXER " 2>&1 | grep ': values=' >> " MODDIR "/dpsmod.log");
         L("reapply: saved filter %d -> mixer %d; mixer before:", v, mixer_of[v]);
         uint32_t t0 = now_ms();
         pthread_mutex_lock(&lmx); fflush(dlog);
@@ -385,8 +471,29 @@ static void *reapply(void *arg)
     {
         int fv = firchar_state();
         if (fv > 0) {
-            L("reapply: firchar %d - uploading (cold boot)", fv);
-            fir_apply(fv);
+            /* 206r2 (§29.9, round 5): the codec rails power up only at the
+             * first stream ("its I2C only ACKs once playback has begun"),
+             * so the old t+6 one-shot upload NACKed silently unless
+             * playback had already started - the owner's "sometimes the
+             * character applies a couple of seconds into the track" was
+             * exactly that lottery, and when playback started later the
+             * character silently never engaged at all.  Wait for audio
+             * DMA activity (the same /proc/interrupts signal scrobbled
+             * rides), let the stream-start register re-sync land, then
+             * apply - verified through the reg-37 readback, retried at
+             * the next activity edge if the chip was not reachable yet.
+             * The engagement is audible on the first track (a
+             * RAM-volatile FIR has no other userspace route; the
+             * kernel-NOS reapply at t+6 has the same property), but it
+             * is now reliable on every boot. */
+            unsigned long base = audio_irq_sum();
+            int engaged = 0;
+            L("reapply: firchar %d - waiting for the codec rails (audio DMA irq sum %lu)", fv, base);
+            for (long t = 0; !engaged && t < 24L * 3600; t++) {  /* <= 24 h of 1 s proc reads */
+                sleep(1);
+                engaged = fir_reapply_tick(fv, &base);
+            }
+            if (engaged) L("reapply: firchar %d engaged (reg37 readback ok)", fv);
         }
     }
 #if !DPSMOD_FINAL
@@ -401,7 +508,7 @@ static void *reapply(void *arg)
     for (int round = 1; round <= 3; round++) {
         sleep(50);
         L("v13 proof: HBC dmesg harvest round %d:", round);
-        sh("dmesg | grep -aiE 'hbc|id code|user code|samplerate' >> /data/mod/dpsmod.log");
+        sh("dmesg | grep -aiE 'hbc|id code|user code|samplerate' >> " MODDIR "/dpsmod.log");
         sh("cp " MODDIR "/*.log " SDMODDIR "/ 2>/dev/null; sync");
         L("v13 proof: HBC dmesg harvest round %d end", round);
     }
@@ -646,7 +753,7 @@ static void iir_case_worker(void)
 #if !DPSMOD_FINAL
     L("IIR: reg7 readback window (expect data:0x%02x/0x%02x):",
       0x40 | (v << 1), 0x41 | (v << 1));
-    sh("echo 7 > " TESTNODE ";dmesg | tail -n 5 >> /data/mod/dpsmod.log");
+    sh("echo 7 > " TESTNODE ";dmesg | tail -n 5 >> " MODDIR "/dpsmod.log");
     L("IIR: reg7 readback window end");
 #endif
 }
@@ -789,7 +896,7 @@ static void reg13_case_worker(int which)     /* 0 = jit, 1 = dith, 2 = thd */
     L("reg13: readback window (expect data:0x%02x):",
       (flag_state(MOD13_DITH, 0) ? 0 : 0x80) | (flag_state(MOD13_THD, 0) ? 0 : 0x40) |
       (flag_state(MOD13_JIT, 1) ? 0x20 : 0));
-    sh("echo 13 > " TESTNODE ";dmesg | tail -n 3 >> /data/mod/dpsmod.log");
+    sh("echo 13 > " TESTNODE ";dmesg | tail -n 3 >> " MODDIR "/dpsmod.log");
     L("reg13: readback window end");
 #endif
 }
@@ -1095,8 +1202,8 @@ static void filt_apply(int i)
      * between the markers (dlog is O_APPEND). */
 #if !DPSMOD_FINAL
     L("v12.12: filter reg-7 readback window (expect shape [7:5] = %d):", mixer_of[i]);
-    sh("echo 7 > /sys/devices/platform/jz-i2c.1/i2c-1/1-0048/es9038_test;"
-       "dmesg | tail -n 4 >> /data/mod/dpsmod.log");
+    sh("echo 7 > " TESTNODE ";"
+       "dmesg | tail -n 4 >> " MODDIR "/dpsmod.log");
     L("v12.12: filter readback window end");
 #endif
 }
@@ -1141,7 +1248,7 @@ static void dpll_apply(int i)
     L("v13: applied DPLL %d (status %d, %u ms)", dpll_val[i], st, now_ms() - t0);
 #if !DPSMOD_FINAL
     L("v13: reg12 readback window (expect dpll nibble %X):", dpll_val[i]);
-    sh("echo 12 > " TESTNODE ";dmesg | tail -n 3 >> /data/mod/dpsmod.log");
+    sh("echo 12 > " TESTNODE ";dmesg | tail -n 3 >> " MODDIR "/dpsmod.log");
     L("v13: reg12 readback window end");
 #endif
 }
@@ -1290,9 +1397,19 @@ static const char *const firchar_name[FIRCHARN] = {
  * shape is irrelevant while the custom FIR is engaged. */
 static void fir_emit_word(FILE *f, int idx, uint32_t w)
 {
+    /* 206r3 (report §29.10): the data bytes go to regs 33-36 LSB-first -
+     * exactly the kernel's own Audio_Filter_stage1/2 sequence (0x8034c00c:
+     * reg32<-idx, then i2c_write(33, w), (34, w>>8), (35, w>>16),
+     * (36, w>>24), then (37, prog_we)) and the datasheet's Register
+     * 33-36: Programmable FIR RAM Data.  The 206/206r2 emit used
+     * "3%d" with j+1 - regs 31-34 - so byte0 spammed reg 31 (THD
+     * Compensation C3's high byte) and byte1 OVERWROTE the RAM address
+     * before the pulse: the coefficients landed at address = byte1 with
+     * data = {byte2, byte3, stale, stale} - a scrambled filter on every
+     * personality (the fake-chip harness caught it, report §29.10). */
     fprintf(f, "echo \"32 0x%02X\" > $T\n", idx);
     for (int j = 0; j < 4; j++)
-        fprintf(f, "echo \"3%d 0x%02X\" > $T\n", j + 1, (unsigned)((w >> (8 * j)) & 0xFF));
+        fprintf(f, "echo \"%d 0x%02X\" > $T\n", 33 + j, (unsigned)((w >> (8 * j)) & 0xFF));
     fprintf(f, "echo \"37 0x02\" > $T\n");
 }
 
@@ -1303,17 +1420,37 @@ static int fir_write_script(int which)
     };
     FILE *f = fopen(MODDIR "/fir.sh", "w");
     if (!f) { L("firchar: cannot write " MODDIR "/fir.sh - apply aborted"); return -1; }
-    fprintf(f, "#!/bin/sh\n# libdpsmod build 206: FIR personality upload (regenerated per pick)\n");
+    fprintf(f, "#!/bin/sh\n# libdpsmod build 206r2: FIR personality apply (regenerated per pick)\n");
     fprintf(f, "T=%s\n", TESTNODE);
-    /* mute discipline: the kernel cave's own (regs 16/17 = channel volumes,
-     * 0xFF = muted; the driver cache is untouched by these raw writes) */
-    fprintf(f, "echo \"16 0xFF\" > $T\necho \"17 0xFF\" > $T\n");
+    /* v48 (report §29.9): mute EXACTLY the register set the kernel cave's own
+     * volume setters write - regs 20-23 (volume5-8; setter 0x8034b96c writes
+     * 0x14/0x16, setter 0x8034b8d8 writes 0x15/0x17, both from the driver
+     * cache slots +0x84/+0x8c family).  The 206 build raw-muted regs 16/17
+     * instead (volume1/2) - audibly mute, but the cave restore rewrites only
+     * 20-23, so 16/17 stayed 0xFF until the next stream boundary ran
+     * resume_es9038_pro_status (the device-round-5 stuck mute).  With this
+     * mute set the closing cset's cave restore is the exact inverse of the
+     * script's mute, on the device-proven path (the same discipline as the
+     * kernel's own NOS/shape/IIR caves).  The raw writes do not touch the
+     * driver cache (the merge intercept covers only regs 7 and 0xD), so the
+     * restore rewrites the true volumes. */
+    fprintf(f, "echo \"20 0xFF\" > $T\necho \"21 0xFF\" > $T\n"
+               "echo \"22 0xFF\" > $T\necho \"23 0xFF\" > $T\n");
     fprintf(f, "usleep 200000 2>/dev/null || sleep 1\n");
-    for (int i = 0; i < 128; i++) fir_emit_word(f, i, tab[which][i]);
-    fprintf(f, "echo \"37 0x04\" > $T\n");              /* stage-1 loop end (drop prog_we) */
-    for (int i = 0; i < 16; i++) fir_emit_word(f, 0x80 | i, fir_stage2[i]);
-    fprintf(f, "echo \"37 0x04\" > $T\n");              /* stage-2 loop end (same ending) */
-    fprintf(f, "echo \"37 0x05\" > $T\n");              /* engage: prog_en | stage2_even */
+    if (which == 0) {
+        /* Standard: disengage while muted (the stock shape path raw-writes
+         * reg 37 = 0 too, but before its own mute; muted-first is strictly
+         * safer for a live chip-mode switch).  The cache's shape bits were
+         * never cleared by the raw engage route, so the closing cset's cave
+         * re-asserts reg 7 from the user's own shape + iir state. */
+        fprintf(f, "echo \"37 0x00\" > $T\n");
+    } else {
+        for (int i = 0; i < 128; i++) fir_emit_word(f, i, tab[which][i]);
+        fprintf(f, "echo \"37 0x04\" > $T\n");              /* stage-1 loop end (drop prog_we) */
+        for (int i = 0; i < 16; i++) fir_emit_word(f, 0x80 | i, fir_stage2[i]);
+        fprintf(f, "echo \"37 0x04\" > $T\n");              /* stage-2 loop end (same ending) */
+        fprintf(f, "echo \"37 0x05\" > $T\n");              /* engage: prog_en | stage2_even */
+    }
     fprintf(f, "usleep 200000 2>/dev/null || sleep 1\n");
     fprintf(f, "amixer -q cset " MIXER " %d\n", 9 + iir_state());   /* volume restore via the IIR cave */
     fclose(f);
@@ -1324,25 +1461,10 @@ static void fir_apply(int i)
 {
     if (i < 0 || i >= FIRCHARN) return;
     firchar_write(i);                          /* the state file: the row title + boot reapply read it */
-    if (i == 0) {
-        /* Standard: raw disengage (FIR_EN(0)'s chip action without the
-         * kernel's cache7|0x40 shape write - the raw route never cleared the
-         * cache, so the cave below re-asserts the user's own shape from it),
-         * then the IIR cave for reg 7 coherence (its own mute covers the
-         * transition). */
-        FILE *f = fopen(TESTNODE, "w");
-        if (f) { fprintf(f, "37 0x00"); fclose(f); }
-        else L("firchar: es9038_test open FAILED - reg37 disengage not applied");
-        char cmd[128];
-        snprintf(cmd, sizeof cmd, "amixer -q cset " MIXER " %d", 9 + iir_state());
-        int st = sh(cmd);
-        L("firchar: -> Standard (reg37 0x00 + IIR cave, status %d)", st);
-    } else {
-        if (fir_write_script(i) == 0) {
-            uint32_t t0 = now_ms();
-            int st = sh("sh " MODDIR "/fir.sh");
-            L("firchar: -> %s (script status %d, %u ms)", firchar_name[i], st, now_ms() - t0);
-        }
+    if (fir_write_script(i) == 0) {
+        uint32_t t0 = now_ms();
+        int st = sh("sh " MODDIR "/fir.sh");
+        L("firchar: -> %s (script status %d, %u ms)", firchar_name[i], st, now_ms() - t0);
     }
 }
 
@@ -2430,7 +2552,7 @@ static void anim_init(void)
     if (ff) {
         int v;
         if (fscanf(ff, "%d", &v) == 1 && v >= 10 && v <= HD_N && HD_N % v == 0) hd_fps = v;
-        else L("anim: /data/mod/fps must be 10, 12, 15, 20, 30 or 60 - using %d", hd_fps);
+        else L("anim: " MODDIR "/fps must be 10, 12, 15, 20, 30 or 60 - using %d", hd_fps);
         fclose(ff);
     }
     hd_skip = HD_N / hd_fps;
@@ -2459,7 +2581,7 @@ __attribute__((constructor)) static void dpsmod_init(void)
         if (dlog) { fprintf(dlog, "=== boot ===\n"); fflush(dlog); }
     }
 #endif
-    /* /data/mod/mode: bit0 = code patches (+ boot re-apply), bit1 = label hooks,
+    /* /data/.dpsmod/mode: bit0 = code patches (+ boot re-apply), bit1 = label hooks,
      * bit2 = HD reel animation (default 7) */
     int mode = 7;
     FILE *mf = fopen(MODDIR "/mode", "r");

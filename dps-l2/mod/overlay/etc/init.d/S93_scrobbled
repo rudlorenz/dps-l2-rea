@@ -19,12 +19,21 @@ case "$1" in
 	fi
 	[ -x /usr/bin/scrobbled ] && nice -n 19 /usr/bin/scrobbled
 	echo "$(date) scrobbled started rc=$?" >> $M/boot.log
+	# 206r2 (§29.9): the round-5 debug line - did the daemon survive its own
+	# startup?  (scrobbled self-daemonizes; this settles "gate ok but daemon
+	# dead" in the boot log without adb.)
+	sleep 1
+	if pidof scrobbled >/dev/null 2>&1; then
+	    echo "$(date) scrobbled alive after start" >> $M/boot.log
+	else
+	    echo "$(date) scrobbled NOT running 1s after start" >> $M/boot.log
+	fi
 	;;
   stop)
-	killall scrobbled &>/dev/null
+	killall scrobbled >/dev/null 2>&1
 	;;
   restart|reload)
-	killall scrobbled &>/dev/null
+	killall scrobbled >/dev/null 2>&1
 	if [ "$(cat $M/scrobble 2>/dev/null)" = "1" ] && [ -x /usr/bin/scrobbled ]; then
 	    nice -n 19 /usr/bin/scrobbled
 	fi

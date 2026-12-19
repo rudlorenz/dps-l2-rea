@@ -27,11 +27,39 @@ images, extracted artifacts, mod sources and device log mirrors.
   before evaluating.
 - **After a `flake.lock` bump, store paths change — re-run
   `OPENCODE_CONFIG=$PWD/.opencode/opencode.json nix develop -c rea setup --client opencode --yes`**
-- **`nix flake check` runs the scale-dialog regression harness**
+- **`nix flake check` runs the test wall**
   (`tests/scale_harness.c` under `qemu-mipsel`, via
-  `modules/tests.nix`); run it after touching
-  `libdpsmod_trace.c`'s settings block — a slot-call bug of the
-  2026-12-16 crash class fails the check (report §19.5/§29.6).
+  `modules/tests.nix`): the scale-dialog regression harness **with
+  the fake-ES9038PRO model** (the mod's `sh()` scripts execute in
+  full and their chip-level end state is asserted — report §29.9/
+  §29.10 — plus the keymap read() translation + SD-recheck runtime
+  scenario, §29.11), the init-script battery (`tests/init_scripts.sh` —
+  S92/S93/S89adb/S95/hiby_player.sh unmodified in a rebased sandbox
+  root), the generator golden check (`tests/fir_gen_check.py`,
+  including the dB response model vs the spec table), the
+  **real-shell fir.sh gate** (`tests/fir_shell_check.py`,
+  `checks.fir-shell`: the emitted scripts run under real dash against
+  a FIFO node), the **repack_upt.py unit battery**
+  (`checks.repack-upt`), the scrobbler host/unit battery, and the
+  MIPS/qemu scrobbler gate (`tests/scrobbler_qemu.sh`,
+  `checks.scrobbler-mips`). Run it after touching
+  `libdpsmod_trace.c`'s settings block **or its FIR emit** (a
+  slot-call bug of the 2026-12-16 crash class fails the check; the
+  §29.10 byte-register class is caught by the fake chip + the
+  golden check).
+- **Firmware images are LFS content — invisible to nix**: the
+  shipped-pair audit is a LOCAL script,
+  `nix develop -c bash tests/firmware_audit.sh` (ISO integrity,
+  the kernel pair's byte-identity, the rootfs delta, the patcher
+  reproducibility, and the C1 11-kernel builder reproducibility
+  from the tracked `dps-l2/mod/` scripts). `--rebuild` (run under
+  `nix develop .#fwbuild`) additionally rebuilds the `.so` and
+  `scrobbled` from source — byte-compare vs the md5 ledger — and
+  the full rootfs from the flashed-206 extraction, gated as a
+  tree compare (mkfs.ubifs embeds a build-time-derived superblock
+  sequence number, so SYSTEM.UBI bytes are NOT reproducible).
+  A rebuild must re-run it and update its md5
+  ledger at the top of the script (plus the report's §30.2).
 
 ## Shells
 

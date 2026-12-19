@@ -509,13 +509,20 @@ rebuilt-adapter identity fix ships as **`.so` VER 46 / S92 VER 47**
 (the source + the overlay's S92 already carry these; the v3
 firmware pair will ship them).
 
-State after the 2026-12-17/18 build-206 round (report §29.8): one
-delta from the shipped v2 pair — **`.so` VER 47 / S92 VER 48**,
-bundling the FIR personality row 14, the scrobbler row 15 + the 1.4
-daemon rework, the §29.7 wrap fix (VER 46's first flash), the
-`/data/mod` → `/data/.dpsmod` rename (with S92 migration), and the
-adb default-off gate. `update_13_206.upt` md5 `de9fe7a1…`,
-`update_11_206.upt` md5 `f7c63eac…`.
+State after the 2026-12-18 device-round-5 / 206r2 round (report
+§29.9): one delta from the flashed 206 pair — **`.so` VER 48 /
+S92 VER 49 / `scrobbled` 1.5**, fixing the first 206 flash's field
+findings: the FIR script's mute moved to regs 20–23 (the register
+set the kernel cave's setters actually write — the 16/17 raw mutes
+were never restored: the stuck mute), the Standard pick rides the
+same script, the FIR boot reapply waits for the codec rails and
+verifies via the reg-37 readback, the Digital Filter row shows the
+NOS route marker while a character is engaged, and the scrobbler
+gained the 1.5 DB-watch watchdog + S93 liveness logging.
+`update_13_206r2.upt` md5 `34d970f7…`, `update_11_206r2.upt` md5
+`338cbd9e…`; kernels byte-identical to the device-proven pair as
+always. (The prior state — VER 47/48, the 206 build with the
+round-5 bugs — is recorded in report §29.8.)
 
 ### 2.7 Settings v1.1: the DSD-Gain-style scale dialogs (rows 9/10)
 
