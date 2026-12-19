@@ -59,6 +59,8 @@
         pkgs.nixfmt
 
         pkgs.git-lfs
+
+        pkgs.android-tools
       ];
 
       # Deep native decompilation hook (devShells.ghidra): REA's Ghidra

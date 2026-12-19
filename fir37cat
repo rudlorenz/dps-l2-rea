@@ -1,0 +1,2 @@
+/data/.dpsmod # cat /data/.dpsmod/fir37
+[   49.008171] es9038_i2c_read  index:37,data:0x5

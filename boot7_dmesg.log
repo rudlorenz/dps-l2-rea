@@ -1,0 +1,1058 @@
+[   45.805203] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   45.815321] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   45.822526] i2c i2c-1: --I2C txabrt:
+[   45.827144] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   45.834560] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   45.842331] i2c i2c-1: --I2C txabrt:
+[   45.846322] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   45.863959] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   45.871204] i2c i2c-1: --I2C txabrt:
+[   45.876427] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   45.883450] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   45.891188] i2c i2c-1: --I2C txabrt:
+[   45.901374] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   45.912813] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   45.920138] i2c i2c-1: --I2C txabrt:
+[   45.924577] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   45.931748] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   45.939110] i2c i2c-1: --I2C txabrt:
+[   45.942812] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   45.953560] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   45.960945] i2c i2c-1: --I2C txabrt:
+[   45.974220] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   45.981757] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   45.989128] i2c i2c-1: --I2C txabrt:
+[   45.995214] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.002263] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.009975] i2c i2c-1: --I2C txabrt:
+[   46.018263] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.034625] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.041817] i2c i2c-1: --I2C txabrt:
+[   46.048755] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.056190] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.063610] i2c i2c-1: --I2C txabrt:
+[   46.067700] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.075101] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.082397] i2c i2c-1: --I2C txabrt:
+[   46.086493] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.093767] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.101271] i2c i2c-1: --I2C txabrt:
+[   46.105291] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.112528] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.119875] i2c i2c-1: --I2C txabrt:
+[   46.123953] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.131156] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.138691] i2c i2c-1: --I2C txabrt:
+[   46.142723] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.150113] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.157509] i2c i2c-1: --I2C txabrt:
+[   46.161529] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.168843] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.176429] i2c i2c-1: --I2C txabrt:
+[   46.180708] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.188199] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.195550] i2c i2c-1: --I2C txabrt:
+[   46.199511] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.206929] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.214429] i2c i2c-1: --I2C txabrt:
+[   46.218347] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.225737] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.233077] i2c i2c-1: --I2C txabrt:
+[   46.237192] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.244479] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.251864] i2c i2c-1: --I2C txabrt:
+[   46.256274] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.263641] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.271113] i2c i2c-1: --I2C txabrt:
+[   46.275207] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.282416] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.289977] i2c i2c-1: --I2C txabrt:
+[   46.294043] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.301288] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.308667] i2c i2c-1: --I2C txabrt:
+[   46.312673] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.319960] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.327441] i2c i2c-1: --I2C txabrt:
+[   46.331399] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.338819] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.346224] i2c i2c-1: --I2C txabrt:
+[   46.350218] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.357579] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.365114] i2c i2c-1: --I2C txabrt:
+[   46.369097] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.376517] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.383919] i2c i2c-1: --I2C txabrt:
+[   46.387954] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.395275] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.402697] i2c i2c-1: --I2C txabrt:
+[   46.406777] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.414093] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.421412] i2c i2c-1: --I2C txabrt:
+[   46.425533] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.432752] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.443657] i2c i2c-1: --I2C txabrt:
+[   46.452826] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.461612] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.469408] i2c i2c-1: --I2C txabrt:
+[   46.473464] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.480842] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.488372] i2c i2c-1: --I2C txabrt:
+[   46.492290] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.499720] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.506958] i2c i2c-1: --I2C txabrt:
+[   46.511104] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.518255] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.526004] i2c i2c-1: --I2C txabrt:
+[   46.529761] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.537222] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.544418] i2c i2c-1: --I2C txabrt:
+[   46.548478] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.555724] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.563564] i2c i2c-1: --I2C txabrt:
+[   46.567625] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.575154] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.582336] i2c i2c-1: --I2C txabrt:
+[   46.586574] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.593867] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.601384] i2c i2c-1: --I2C txabrt:
+[   46.605374] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.612671] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.619985] i2c i2c-1: --I2C txabrt:
+[   46.624152] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.631286] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.638888] i2c i2c-1: --I2C txabrt:
+[   46.642784] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.650210] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.657548] i2c i2c-1: --I2C txabrt:
+[   46.661559] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.668815] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.676622] i2c i2c-1: --I2C txabrt:
+[   46.680496] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.688036] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.695322] i2c i2c-1: --I2C txabrt:
+[   46.699352] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.706670] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.714252] i2c i2c-1: --I2C txabrt:
+[   46.718149] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.725592] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.732712] i2c i2c-1: --I2C txabrt:
+[   46.739164] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.746558] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.754240] i2c i2c-1: --I2C txabrt:
+[   46.758097] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   46.765536] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   46.772669] i2c i2c-1: --I2C txabrt:
+[   46.776790] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   47.036224] es9038_write write index:7,data:2
+[   47.041636] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   47.049010] i2c i2c-1: --I2C txabrt:
+[   47.053136] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   47.059951] es9038_i2c_write set_es9038_test err
+[   47.142961] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   47.150830] i2c i2c-1: --I2C txabrt:
+[   47.154777] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   47.168223] es9038_write write index:13,data:e0
+[   47.174103] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   47.181254] i2c i2c-1: --I2C txabrt:
+[   47.185519] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   47.192177] es9038_i2c_write set_es9038_test err
+[   58.136488] [x30_es9038pro]play_pause_key_id_irq_handler, GPIO_PLAY_PAUSE_KEY:0
+[   58.168497] [x30_es9038pro]play_pause_key_id_irq_handler, GPIO_PLAY_PAUSE_KEY:1
+[   58.176155] [x30_es9038pro]play_pause_key_id_irq_handler, GPIO_PLAY_PAUSE_KEY:0
+[   58.228612] [HBC3K] hbc2500_set_spdif_mode disable
+[   58.245055] [HBC3K] hbc2500_set_samplerate samplerate = 44100 spdif:disable
+[   58.352759] [x30_es9038pro]Set hw params: 6 44100
+[   58.376603] jz_i2s_hw_params, rate:44100
+[   58.397718] [x30_es9038pro]Set output: 3
+[   58.414360] [x30_es9038pro] 575 Set output: 3
+[   58.424451] [x30_es9038pro]set_spdif_pwr, en:0 
+[   58.437783] [HBC3K] hbc2500_set_spdif_mode disable
+[   58.454311] [HBC3K] hbc3000_enabled
+[   58.468905] HBC2500 power on.
+[   58.675301] [HBC3K] hbc3000_program_ram 0
+[   58.686237] hbc3000 id code:0x900281b
+[   58.855818] user code ok:a66c
+[   59.372750] [HBC3K] hbc2500_set_samplerate samplerate = 44100 spdif:disable
+[   59.473161] [x30_es9038pro]set_hp_mute, 1
+[   59.487091] [x30_es9038pro]set_bal_mute, 1
+[   59.491337] [x30_es9038pro]set_line_mute, 1
+[   59.540767] [x30_es9038pro]set_dac_pwr, 1
+[   59.903957] [x30_es9038pro]set_lpf_pwr, 1
+[   59.925705] [x30_es9038pro]set_bal_pwr, 1
+[   59.964534] prepare wait dma stopping ok
+[   59.969987] [x30_es9038pro]snd_trigger 292 1
+[   60.063985] [x30_es9038pro]schedule_mute 0
+[   60.071151] [x30_es9038pro]x30_snd_mute 352 mute: 0  output_target:3
+[   60.084354] [x30_es9038pro]set_bal_mute, 0
+[   60.768029] es9038_write write index:20,data:ff
+[   60.779491] es9038_write write index:21,data:ff
+[   60.792819] es9038_write write index:22,data:ff
+[   60.799917] es9038_write write index:23,data:ff
+[   61.033192] es9038_write write index:32,data:0
+[   61.045231] es9038_write write index:33,data:0
+[   61.051933] es9038_write write index:34,data:0
+[   61.059076] es9038_write write index:35,data:0
+[   61.066125] es9038_write write index:36,data:0
+[   61.076229] es9038_write write index:37,data:2
+[   61.093390] es9038_write write index:32,data:1
+[   61.100401] es9038_write write index:33,data:0
+[   61.110723] es9038_write write index:34,data:0
+[   61.123161] es9038_write write index:35,data:0
+[   61.130046] es9038_write write index:36,data:0
+[   61.141243] es9038_write write index:37,data:2
+[   61.153679] es9038_write write index:32,data:2
+[   61.160512] es9038_write write index:33,data:0
+[   61.167521] es9038_write write index:34,data:0
+[   61.174729] es9038_write write index:35,data:0
+[   61.189401] es9038_write write index:36,data:0
+[   61.202258] es9038_write write index:37,data:2
+[   61.209531] es9038_write write index:32,data:3
+[   61.219733] es9038_write write index:33,data:0
+[   61.231884] es9038_write write index:34,data:0
+[   61.238811] es9038_write write index:35,data:0
+[   61.245367] es9038_write write index:36,data:0
+[   61.252121] es9038_write write index:37,data:2
+[   61.262642] es9038_write write index:32,data:4
+[   61.280619] es9038_write write index:33,data:0
+[   61.287559] es9038_write write index:34,data:0
+[   61.294671] es9038_write write index:35,data:0
+[   61.301346] es9038_write write index:36,data:0
+[   61.311801] es9038_write write index:37,data:2
+[   61.324853] es9038_write write index:32,data:5
+[   61.331322] es9038_write write index:33,data:0
+[   61.338192] es9038_write write index:34,data:0
+[   61.345178] es9038_write write index:35,data:0
+[   61.355609] es9038_write write index:36,data:0
+[   61.372357] es9038_write write index:37,data:2
+[   61.379449] es9038_write write index:32,data:6
+[   61.386361] es9038_write write index:33,data:0
+[   61.393093] es9038_write write index:34,data:0
+[   61.403570] es9038_write write index:35,data:0
+[   61.415867] es9038_write write index:36,data:0
+[   61.422514] es9038_write write index:37,data:2
+[   61.429661] es9038_write write index:32,data:7
+[   61.436772] es9038_write write index:33,data:0
+[   61.447463] es9038_write write index:34,data:0
+[   61.462822] es9038_write write index:35,data:0
+[   61.470076] es9038_write write index:36,data:0
+[   61.476964] es9038_write write index:37,data:2
+[   61.483730] es9038_write write index:32,data:8
+[   61.494475] es9038_write write index:33,data:0
+[   61.505862] es9038_write write index:34,data:0
+[   61.513103] es9038_write write index:35,data:0
+[   61.519728] es9038_write write index:36,data:0
+[   61.531225] es9038_write write index:37,data:2
+[   61.542713] es9038_write write index:32,data:9
+[   61.555095] es9038_write write index:33,data:0
+[   61.562848] es9038_write write index:34,data:0
+[   61.574919] es9038_write write index:35,data:0
+[   61.586054] es9038_write write index:36,data:0
+[   61.592741] es9038_write write index:37,data:2
+[   61.599715] es9038_write write index:32,data:a
+[   61.606786] es9038_write write index:33,data:0
+[   61.616795] es9038_write write index:34,data:0
+[   61.628734] es9038_write write index:35,data:0
+[   61.635786] es9038_write write index:36,data:0
+[   61.646119] es9038_write write index:37,data:2
+[   61.664811] es9038_write write index:32,data:b
+[   61.671855] es9038_write write index:33,data:0
+[   61.682128] es9038_write write index:34,data:0
+[   61.694440] es9038_write write index:35,data:0
+[   61.701199] es9038_write write index:36,data:0
+[   61.708004] es9038_write write index:37,data:2
+[   61.714946] es9038_write write index:32,data:c
+[   61.725377] es9038_write write index:33,data:0
+[   61.742374] es9038_write write index:34,data:0
+[   61.749420] es9038_write write index:35,data:0
+[   61.756310] es9038_write write index:36,data:0
+[   61.763226] es9038_write write index:37,data:2
+[   61.773704] es9038_write write index:32,data:d
+[   61.785448] es9038_write write index:33,data:0
+[   61.792249] es9038_write write index:34,data:0
+[   61.798882] es9038_write write index:35,data:0
+[   61.805999] es9038_write write index:36,data:0
+[   61.812529] es9038_write write index:37,data:2
+[   61.823708] es9038_write write index:32,data:e
+[   61.840228] es9038_write write index:33,data:0
+[   61.847216] es9038_write write index:34,data:0
+[   61.854311] es9038_write write index:35,data:0
+[   61.861165] es9038_write write index:36,data:0
+[   61.871694] es9038_write write index:37,data:2
+[   61.884818] es9038_write write index:32,data:f
+[   61.891192] es9038_write write index:33,data:0
+[   61.898200] es9038_write write index:34,data:0
+[   61.905121] es9038_write write index:35,data:0
+[   61.915260] es9038_write write index:36,data:0
+[   61.931755] es9038_write write index:37,data:2
+[   61.938640] es9038_write write index:32,data:10
+[   61.949039] es9038_write write index:33,data:0
+[   61.960642] es9038_write write index:34,data:0
+[   61.968068] es9038_write write index:35,data:0
+[   61.974988] es9038_write write index:36,data:0
+[   61.981791] es9038_write write index:37,data:2
+[   61.992432] es9038_write write index:32,data:11
+[   62.004673] es9038_write write index:33,data:0
+[   62.011302] es9038_write write index:34,data:0
+[   62.022369] es9038_write write index:35,data:0
+[   62.029409] es9038_write write index:36,data:0
+[   62.040530] es9038_write write index:37,data:2
+[   62.052516] es9038_write write index:32,data:12
+[   62.059361] es9038_write write index:33,data:0
+[   62.066590] es9038_write write index:34,data:0
+[   62.073296] es9038_write write index:35,data:0
+[   62.083750] es9038_write write index:36,data:0
+[   62.095861] es9038_write write index:37,data:2
+[   62.102616] es9038_write write index:32,data:13
+[   62.114346] es9038_write write index:33,data:0
+[   62.124841] es9038_write write index:34,data:0
+[   62.136290] es9038_write write index:35,data:0
+[   62.142809] es9038_write write index:36,data:0
+[   62.149724] es9038_write write index:37,data:2
+[   62.156631] es9038_write write index:32,data:14
+[   62.163506] es9038_write write index:33,data:0
+[   62.174689] es9038_write write index:34,data:0
+[   62.185855] es9038_write write index:35,data:0
+[   62.193267] es9038_write write index:36,data:0
+[   62.203559] es9038_write write index:37,data:2
+[   62.210917] es9038_write write index:32,data:15
+[   62.224732] es9038_write write index:33,data:0
+[   62.234295] es9038_write write index:34,data:0
+[   62.240740] es9038_write write index:35,data:0
+[   62.247826] es9038_write write index:36,data:0
+[   62.254491] es9038_write write index:37,data:2
+[   62.266227] es9038_write write index:32,data:16
+[   62.277570] es9038_write write index:33,data:0
+[   62.284249] es9038_write write index:34,data:0
+[   62.291091] es9038_write write index:35,data:0
+[   62.306655] es9038_write write index:36,data:0
+[   62.320013] es9038_write write index:37,data:2
+[   62.327013] es9038_write write index:32,data:17
+[   62.333706] es9038_write write index:33,data:0
+[   62.340747] es9038_write write index:34,data:0
+[   62.351115] es9038_write write index:35,data:0
+[   62.365307] es9038_write write index:36,data:0
+[   62.371939] es9038_write write index:37,data:2
+[   62.378903] es9038_write write index:32,data:18
+[   62.399356] es9038_write write index:33,data:0
+[   62.408995] es9038_write write index:34,data:0
+[   62.415615] es9038_write write index:35,data:0
+[   62.422248] es9038_write write index:36,data:0
+[   62.429251] es9038_write write index:37,data:2
+[   62.439715] es9038_write write index:32,data:19
+[   62.451402] es9038_write write index:33,data:a5
+[   62.458791] es9038_write write index:34,data:4d
+[   62.465665] es9038_write write index:35,data:1c
+[   62.472591] es9038_write write index:36,data:1b
+[   62.493474] es9038_write write index:37,data:2
+[   62.501888] es9038_write write index:32,data:1a
+[   62.509245] es9038_write write index:33,data:5d
+[   62.516041] es9038_write write index:34,data:43
+[   62.526615] es9038_write write index:35,data:78
+[   62.539495] es9038_write write index:36,data:53
+[   62.546689] es9038_write write index:37,data:2
+[   62.553277] es9038_write write index:32,data:1b
+[   62.560415] es9038_write write index:33,data:51
+[   62.574502] es9038_write write index:34,data:4c
+[   62.588567] es9038_write write index:35,data:17
+[   62.596107] es9038_write write index:36,data:5b
+[   62.603081] es9038_write write index:37,data:2
+[   62.610097] es9038_write write index:32,data:1c
+[   62.620455] es9038_write write index:33,data:c
+[   62.633102] es9038_write write index:34,data:5d
+[   62.639925] es9038_write write index:35,data:f7
+[   62.646944] es9038_write write index:36,data:2a
+[   62.653726] es9038_write write index:37,data:2
+[   62.668750] es9038_write write index:32,data:1d
+[   62.681915] es9038_write write index:33,data:35
+[   62.688971] es9038_write write index:34,data:62
+[   62.696145] es9038_write write index:35,data:64
+[   62.702999] es9038_write write index:36,data:a
+[   62.713509] es9038_write write index:37,data:2
+[   62.725955] es9038_write write index:32,data:1e
+[   62.732559] es9038_write write index:33,data:97
+[   62.739438] es9038_write write index:34,data:5f
+[   62.746626] es9038_write write index:35,data:90
+[   62.753253] es9038_write write index:36,data:1
+[   62.770051] es9038_write write index:37,data:2
+[   62.781487] es9038_write write index:32,data:1f
+[   62.788828] es9038_write write index:33,data:d5
+[   62.795551] es9038_write write index:34,data:3
+[   62.802406] es9038_write write index:35,data:68
+[   62.812932] es9038_write write index:36,data:ff
+[   62.825912] es9038_write write index:37,data:2
+[   62.832239] es9038_write write index:32,data:20
+[   62.839176] es9038_write write index:33,data:0
+[   62.846140] es9038_write write index:34,data:0
+[   62.860728] es9038_write write index:35,data:0
+[   62.873502] es9038_write write index:36,data:0
+[   62.880457] es9038_write write index:37,data:2
+[   62.887434] es9038_write write index:32,data:21
+[   62.894794] es9038_write write index:33,data:0
+[   62.905280] es9038_write write index:34,data:0
+[   62.915898] es9038_write write index:35,data:0
+[   62.922508] es9038_write write index:36,data:0
+[   62.929469] es9038_write write index:37,data:2
+[   62.939827] es9038_write write index:32,data:22
+[   62.956829] es9038_write write index:33,data:0
+[   62.963651] es9038_write write index:34,data:0
+[   62.974482] es9038_write write index:35,data:0
+[   62.985895] es9038_write write index:36,data:0
+[   62.992258] es9038_write write index:37,data:2
+[   62.999199] es9038_write write index:32,data:23
+[   63.006176] es9038_write write index:33,data:0
+[   63.013548] es9038_write write index:34,data:0
+[   63.023802] es9038_write write index:35,data:0
+[   63.039080] es9038_write write index:36,data:0
+[   63.046810] es9038_write write index:37,data:2
+[   63.053354] es9038_write write index:32,data:24
+[   63.060544] es9038_write write index:33,data:0
+[   63.067409] es9038_write write index:34,data:0
+[   63.078568] es9038_write write index:35,data:0
+[   63.090852] es9038_write write index:36,data:0
+[   63.097809] es9038_write write index:37,data:2
+[   63.104958] es9038_write write index:32,data:25
+[   63.111780] es9038_write write index:33,data:0
+[   63.122195] es9038_write write index:34,data:0
+[   63.139818] es9038_write write index:35,data:0
+[   63.146730] es9038_write write index:36,data:0
+[   63.153352] es9038_write write index:37,data:2
+[   63.160338] es9038_write write index:32,data:26
+[   63.170894] es9038_write write index:33,data:0
+[   63.185923] es9038_write write index:34,data:0
+[   63.192626] es9038_write write index:35,data:0
+[   63.199606] es9038_write write index:36,data:0
+[   63.206600] es9038_write write index:37,data:2
+[   63.217420] es9038_write write index:32,data:27
+[   63.234178] es9038_write write index:33,data:0
+[   63.241013] es9038_write write index:34,data:0
+[   63.247928] es9038_write write index:35,data:0
+[   63.254892] es9038_write write index:36,data:0
+[   63.265252] es9038_write write index:37,data:2
+[   63.276178] es9038_write write index:32,data:28
+[   63.284404] es9038_write write index:33,data:0
+[   63.290870] es9038_write write index:34,data:0
+[   63.298199] es9038_write write index:35,data:0
+[   63.304847] es9038_write write index:36,data:0
+[   63.322823] es9038_write write index:37,data:2
+[   63.332357] es9038_write write index:32,data:29
+[   63.339224] es9038_write write index:33,data:0
+[   63.346110] es9038_write write index:34,data:0
+[   63.352792] es9038_write write index:35,data:0
+[   63.363428] es9038_write write index:36,data:0
+[   63.375862] es9038_write write index:37,data:2
+[   63.382398] es9038_write write index:32,data:2a
+[   63.389362] es9038_write write index:33,data:0
+[   63.396410] es9038_write write index:34,data:0
+[   63.407754] es9038_write write index:35,data:0
+[   63.425916] es9038_write write index:36,data:0
+[   63.432569] es9038_write write index:37,data:2
+[   63.439746] es9038_write write index:32,data:2b
+[   63.446748] es9038_write write index:33,data:0
+[   63.457291] es9038_write write index:34,data:0
+[   63.470306] es9038_write write index:35,data:0
+[   63.477394] es9038_write write index:36,data:0
+[   63.484451] es9038_write write index:37,data:2
+[   63.491357] es9038_write write index:32,data:2c
+[   63.505948] es9038_write write index:33,data:0
+[   63.519111] es9038_write write index:34,data:0
+[   63.526202] es9038_write write index:35,data:0
+[   63.532821] es9038_write write index:36,data:0
+[   63.539853] es9038_write write index:37,data:2
+[   63.550176] es9038_write write index:32,data:2d
+[   63.562935] es9038_write write index:33,data:0
+[   63.569839] es9038_write write index:34,data:0
+[   63.580147] es9038_write write index:35,data:0
+[   63.596672] es9038_write write index:36,data:0
+[   63.614041] es9038_write write index:37,data:2
+[   63.620743] es9038_write write index:32,data:2e
+[   63.628039] es9038_write write index:33,data:0
+[   63.634840] es9038_write write index:34,data:0
+[   63.646084] es9038_write write index:35,data:0
+[   63.656389] es9038_write write index:36,data:0
+[   63.662694] es9038_write write index:37,data:2
+[   63.674338] es9038_write write index:32,data:2f
+[   63.690133] es9038_write write index:33,data:0
+[   63.697393] es9038_write write index:34,data:0
+[   63.703677] es9038_write write index:35,data:0
+[   63.710774] es9038_write write index:36,data:0
+[   63.717829] es9038_write write index:37,data:2
+[   63.734899] es9038_write write index:32,data:30
+[   63.742269] es9038_write write index:33,data:0
+[   63.749255] es9038_write write index:34,data:0
+[   63.756242] es9038_write write index:35,data:0
+[   63.762924] es9038_write write index:36,data:0
+[   63.773401] es9038_write write index:37,data:2
+[   63.790817] es9038_write write index:32,data:31
+[   63.797904] es9038_write write index:33,data:0
+[   63.804803] es9038_write write index:34,data:0
+[   63.811684] es9038_write write index:35,data:0
+[   63.821983] es9038_write write index:36,data:0
+[   63.835320] es9038_write write index:37,data:2
+[   63.841839] es9038_write write index:32,data:32
+[   63.848941] es9038_write write index:33,data:0
+[   63.855909] es9038_write write index:34,data:0
+[   63.866204] es9038_write write index:35,data:0
+[   63.885241] es9038_write write index:36,data:0
+[   63.891630] es9038_write write index:37,data:2
+[   63.898743] es9038_write write index:32,data:33
+[   63.905424] es9038_write write index:33,data:0
+[   63.916243] es9038_write write index:34,data:0
+[   63.925707] es9038_write write index:35,data:0
+[   63.932619] es9038_write write index:36,data:0
+[   63.939709] es9038_write write index:37,data:2
+[   63.946619] es9038_write write index:32,data:34
+[   63.953483] es9038_write write index:33,data:0
+[   63.966403] es9038_write write index:34,data:0
+[   63.981223] es9038_write write index:35,data:0
+[   63.988224] es9038_write write index:36,data:0
+[   63.999287] es9038_write write index:37,data:2
+[   64.011339] es9038_write write index:32,data:35
+[   64.018263] es9038_write write index:33,data:0
+[   64.029491] es9038_write write index:34,data:0
+[   64.042513] es9038_write write index:35,data:0
+[   64.049225] es9038_write write index:36,data:0
+[   64.056127] es9038_write write index:37,data:2
+[   64.074611] es9038_write write index:32,data:36
+[   64.083469] es9038_write write index:33,data:0
+[   64.090455] es9038_write write index:34,data:0
+[   64.097414] es9038_write write index:35,data:0
+[   64.107513] es9038_write write index:36,data:0
+[   64.118769] es9038_write write index:37,data:2
+[   64.125231] es9038_write write index:32,data:37
+[   64.132124] es9038_write write index:33,data:0
+[   64.138925] es9038_write write index:34,data:0
+[   64.145945] es9038_write write index:35,data:0
+[   64.160214] es9038_write write index:36,data:0
+[   64.173300] es9038_write write index:37,data:2
+[   64.180269] es9038_write write index:32,data:38
+[   64.187544] es9038_write write index:33,data:0
+[   64.194769] es9038_write write index:34,data:0
+[   64.205026] es9038_write write index:35,data:0
+[   64.216814] es9038_write write index:36,data:0
+[   64.223441] es9038_write write index:37,data:2
+[   64.230055] es9038_write write index:32,data:39
+[   64.237353] es9038_write write index:33,data:0
+[   64.254969] es9038_write write index:34,data:0
+[   64.265185] es9038_write write index:35,data:0
+[   64.271650] es9038_write write index:36,data:0
+[   64.278999] es9038_write write index:37,data:2
+[   64.285396] es9038_write write index:32,data:3a
+[   64.296057] es9038_write write index:33,data:0
+[   64.306872] es9038_write write index:34,data:0
+[   64.314378] es9038_write write index:35,data:0
+[   64.321014] es9038_write write index:36,data:0
+[   64.328120] es9038_write write index:37,data:2
+[   64.334926] es9038_write write index:32,data:3b
+[   64.352119] es9038_write write index:33,data:0
+[   64.365258] es9038_write write index:34,data:0
+[   64.372066] es9038_write write index:35,data:0
+[   64.379013] es9038_write write index:36,data:0
+[   64.385989] es9038_write write index:37,data:2
+[   64.401847] es9038_write write index:32,data:3c
+[   64.408996] es9038_write write index:33,data:0
+[   64.419310] es9038_write write index:34,data:0
+[   64.435869] es9038_write write index:35,data:0
+[   64.442744] es9038_write write index:36,data:0
+[   64.453709] es9038_write write index:37,data:2
+[   64.465816] es9038_write write index:32,data:3d
+[   64.473372] es9038_write write index:33,data:0
+[   64.480262] es9038_write write index:34,data:0
+[   64.487522] es9038_write write index:35,data:0
+[   64.494423] es9038_write write index:36,data:0
+[   64.505881] es9038_write write index:37,data:2
+[   64.516370] es9038_write write index:32,data:3e
+[   64.527965] es9038_write write index:33,data:0
+[   64.534936] es9038_write write index:34,data:0
+[   64.541597] es9038_write write index:35,data:0
+[   64.548704] es9038_write write index:36,data:0
+[   64.559075] es9038_write write index:37,data:2
+[   64.570719] es9038_write write index:32,data:3f
+[   64.577850] es9038_write write index:33,data:0
+[   64.584842] es9038_write write index:34,data:0
+[   64.591648] es9038_write write index:35,data:0
+[   64.602162] es9038_write write index:36,data:0
+[   64.618898] es9038_write write index:37,data:2
+[   64.635296] es9038_write write index:32,data:40
+[   64.641844] es9038_write write index:33,data:0
+[   64.656243] es9038_write write index:34,data:0
+[   64.663309] es9038_write write index:35,data:0
+[   64.670545] es9038_write write index:36,data:0
+[   64.679492] es9038_write write index:37,data:2
+[   64.691062] es9038_write write index:32,data:41
+[   64.720966] es9038_write write index:33,data:0
+[   64.730886] es9038_write write index:34,data:0
+[   64.737947] es9038_write write index:35,data:0
+[   64.745254] es9038_write write index:36,data:0
+[   64.751512] es9038_write write index:37,data:2
+[   64.766206] es9038_write write index:32,data:42
+[   64.772678] es9038_write write index:33,data:0
+[   64.779739] es9038_write write index:34,data:0
+[   64.786639] es9038_write write index:35,data:0
+[   64.793405] es9038_write write index:36,data:0
+[   64.808258] es9038_write write index:37,data:2
+[   64.820934] es9038_write write index:32,data:43
+[   64.827972] es9038_write write index:33,data:0
+[   64.838318] es9038_write write index:34,data:0
+[   64.850073] es9038_write write index:35,data:0
+[   64.857127] es9038_write write index:36,data:0
+[   64.863417] es9038_write write index:37,data:2
+[   64.870520] es9038_write write index:32,data:44
+[   64.877420] es9038_write write index:33,data:0
+[   64.898902] es9038_write write index:34,data:0
+[   64.905917] es9038_write write index:35,data:0
+[   64.912138] es9038_write write index:36,data:0
+[   64.919229] es9038_write write index:37,data:2
+[   64.925892] es9038_write write index:32,data:45
+[   64.932835] es9038_write write index:33,data:0
+[   64.939684] es9038_write write index:34,data:0
+[   64.956003] es9038_write write index:35,data:0
+[   64.962262] es9038_write write index:36,data:0
+[   64.969442] es9038_write write index:37,data:2
+[   64.976323] es9038_write write index:32,data:46
+[   64.990207] es9038_write write index:33,data:0
+[   65.003689] es9038_write write index:34,data:0
+[   65.010725] es9038_write write index:35,data:0
+[   65.017653] es9038_write write index:36,data:0
+[   65.024828] es9038_write write index:37,data:2
+[   65.035369] es9038_write write index:32,data:47
+[   65.045643] es9038_write write index:33,data:0
+[   65.052603] es9038_write write index:34,data:0
+[   65.059573] es9038_write write index:35,data:0
+[   65.066586] es9038_write write index:36,data:0
+[   65.073351] es9038_write write index:37,data:2
+[   65.088243] es9038_write write index:32,data:48
+[   65.101331] es9038_write write index:33,data:0
+[   65.108434] es9038_write write index:34,data:0
+[   65.115263] es9038_write write index:35,data:0
+[   65.121992] es9038_write write index:36,data:0
+[   65.132411] es9038_write write index:37,data:2
+[   65.145509] es9038_write write index:32,data:49
+[   65.151943] es9038_write write index:33,data:0
+[   65.158907] es9038_write write index:34,data:0
+[   65.165921] es9038_write write index:35,data:0
+[   65.181196] es9038_write write index:36,data:0
+[   65.193335] es9038_write write index:37,data:2
+[   65.201237] es9038_write write index:32,data:4a
+[   65.208005] es9038_write write index:33,data:0
+[   65.214962] es9038_write write index:34,data:0
+[   65.221401] es9038_write write index:35,data:0
+[   65.235929] es9038_write write index:36,data:0
+[   65.244856] es9038_write write index:37,data:2
+[   65.251604] es9038_write write index:32,data:4b
+[   65.261837] es9038_write write index:33,data:0
+[   65.278523] es9038_write write index:34,data:0
+[   65.285353] es9038_write write index:35,data:0
+[   65.295971] es9038_write write index:36,data:0
+[   65.307824] es9038_write write index:37,data:2
+[   65.315129] es9038_write write index:32,data:4c
+[   65.321884] es9038_write write index:33,data:0
+[   65.328943] es9038_write write index:34,data:0
+[   65.339218] es9038_write write index:35,data:0
+[   65.352056] es9038_write write index:36,data:0
+[   65.363061] es9038_write write index:37,data:2
+[   65.369813] es9038_write write index:32,data:4d
+[   65.380617] es9038_write write index:33,data:0
+[   65.393132] es9038_write write index:34,data:0
+[   65.399895] es9038_write write index:35,data:0
+[   65.411115] es9038_write write index:36,data:0
+[   65.422177] es9038_write write index:37,data:2
+[   65.429049] es9038_write write index:32,data:4e
+[   65.446063] es9038_write write index:33,data:0
+[   65.456827] es9038_write write index:34,data:0
+[   65.463204] es9038_write write index:35,data:0
+[   65.475983] es9038_write write index:36,data:0
+[   65.485945] es9038_write write index:37,data:2
+[   65.492459] es9038_write write index:32,data:4f
+[   65.499603] es9038_write write index:33,data:0
+[   65.506758] es9038_write write index:34,data:0
+[   65.517480] es9038_write write index:35,data:0
+[   65.529010] es9038_write write index:36,data:0
+[   65.535973] es9038_write write index:37,data:2
+[   65.542533] es9038_write write index:32,data:50
+[   65.556868] es9038_write write index:33,data:0
+[   65.570608] es9038_write write index:34,data:0
+[   65.577650] es9038_write write index:35,data:0
+[   65.584828] es9038_write write index:36,data:0
+[   65.591644] es9038_write write index:37,data:2
+[   65.601965] es9038_write write index:32,data:51
+[   65.614818] es9038_write write index:33,data:0
+[   65.621375] es9038_write write index:34,data:0
+[   65.631816] es9038_write write index:35,data:0
+[   65.648961] es9038_write write index:36,data:0
+[   65.655896] es9038_write write index:37,data:2
+[   65.666290] es9038_write write index:32,data:52
+[   65.680662] es9038_write write index:33,data:0
+[   65.687622] es9038_write write index:34,data:0
+[   65.694821] es9038_write write index:35,data:0
+[   65.701548] es9038_write write index:36,data:0
+[   65.712257] es9038_write write index:37,data:2
+[   65.725330] es9038_write write index:32,data:53
+[   65.735744] es9038_write write index:33,data:0
+[   65.742456] es9038_write write index:34,data:0
+[   65.752836] es9038_write write index:35,data:0
+[   65.765502] es9038_write write index:36,data:0
+[   65.772358] es9038_write write index:37,data:2
+[   65.779273] es9038_write write index:32,data:54
+[   65.786335] es9038_write write index:33,data:0
+[   65.796554] es9038_write write index:34,data:0
+[   65.809723] es9038_write write index:35,data:0
+[   65.816758] es9038_write write index:36,data:0
+[   65.827692] es9038_write write index:37,data:2
+[   65.845489] es9038_write write index:32,data:55
+[   65.851885] es9038_write write index:33,data:0
+[   65.862020] es9038_write write index:34,data:0
+[   65.874786] es9038_write write index:35,data:0
+[   65.881167] es9038_write write index:36,data:0
+[   65.887921] es9038_write write index:37,data:2
+[   65.895016] es9038_write write index:32,data:56
+[   65.905873] es9038_write write index:33,data:0
+[   65.922485] es9038_write write index:34,data:0
+[   65.929686] es9038_write write index:35,data:0
+[   65.936915] es9038_write write index:36,data:0
+[   65.943621] es9038_write write index:37,data:2
+[   65.954412] es9038_write write index:32,data:57
+[   65.965868] es9038_write write index:33,data:0
+[   65.972158] es9038_write write index:34,data:0
+[   65.979330] es9038_write write index:35,data:0
+[   65.986230] es9038_write write index:36,data:0
+[   65.993010] es9038_write write index:37,data:2
+[   66.003412] es9038_write write index:32,data:58
+[   66.020608] es9038_write write index:33,data:0
+[   66.027615] es9038_write write index:34,data:0
+[   66.034774] es9038_write write index:35,data:0
+[   66.041476] es9038_write write index:36,data:0
+[   66.052078] es9038_write write index:37,data:2
+[   66.063724] es9038_write write index:32,data:59
+[   66.070828] es9038_write write index:33,data:0
+[   66.082502] es9038_write write index:34,data:0
+[   66.092580] es9038_write write index:35,data:0
+[   66.099586] es9038_write write index:36,data:0
+[   66.117562] es9038_write write index:37,data:2
+[   66.129515] es9038_write write index:32,data:5a
+[   66.136772] es9038_write write index:33,data:0
+[   66.143062] es9038_write write index:34,data:0
+[   66.150175] es9038_write write index:35,data:0
+[   66.156901] es9038_write write index:36,data:0
+[   66.174173] es9038_write write index:37,data:2
+[   66.180982] es9038_write write index:32,data:5b
+[   66.188114] es9038_write write index:33,data:0
+[   66.205942] es9038_write write index:34,data:0
+[   66.215494] es9038_write write index:35,data:0
+[   66.221778] es9038_write write index:36,data:0
+[   66.228867] es9038_write write index:37,data:2
+[   66.235506] es9038_write write index:32,data:5c
+[   66.246075] es9038_write write index:33,data:0
+[   66.258697] es9038_write write index:34,data:0
+[   66.265371] es9038_write write index:35,data:0
+[   66.271915] es9038_write write index:36,data:0
+[   66.278922] es9038_write write index:37,data:2
+[   66.296040] es9038_write write index:32,data:5d
+[   66.305900] es9038_write write index:33,data:0
+[   66.312276] es9038_write write index:34,data:0
+[   66.319669] es9038_write write index:35,data:0
+[   66.326608] es9038_write write index:36,data:0
+[   66.336748] es9038_write write index:37,data:2
+[   66.348291] es9038_write write index:32,data:5e
+[   66.355783] es9038_write write index:33,data:0
+[   66.362276] es9038_write write index:34,data:0
+[   66.369375] es9038_write write index:35,data:0
+[   66.376235] es9038_write write index:36,data:0
+[   66.390895] es9038_write write index:37,data:2
+[   66.404301] es9038_write write index:32,data:5f
+[   66.411178] es9038_write write index:33,data:0
+[   66.418161] es9038_write write index:34,data:0
+[   66.424987] es9038_write write index:35,data:0
+[   66.435469] es9038_write write index:36,data:0
+[   66.445604] es9038_write write index:37,data:2
+[   66.453625] es9038_write write index:32,data:60
+[   66.460725] es9038_write write index:33,data:0
+[   66.467650] es9038_write write index:34,data:0
+[   66.484365] es9038_write write index:35,data:0
+[   66.495209] es9038_write write index:36,data:0
+[   66.501960] es9038_write write index:37,data:2
+[   66.509021] es9038_write write index:32,data:61
+[   66.516221] es9038_write write index:33,data:0
+[   66.523065] es9038_write write index:34,data:0
+[   66.533385] es9038_write write index:35,data:0
+[   66.545982] es9038_write write index:36,data:0
+[   66.552679] es9038_write write index:37,data:2
+[   66.559554] es9038_write write index:32,data:62
+[   66.576989] es9038_write write index:33,data:0
+[   66.585855] es9038_write write index:34,data:0
+[   66.594841] es9038_write write index:35,data:0
+[   66.601541] es9038_write write index:36,data:0
+[   66.608527] es9038_write write index:37,data:2
+[   66.615337] es9038_write write index:32,data:63
+[   66.625832] es9038_write write index:33,data:0
+[   66.637228] es9038_write write index:34,data:0
+[   66.644885] es9038_write write index:35,data:0
+[   66.651228] es9038_write write index:36,data:0
+[   66.661821] es9038_write write index:37,data:2
+[   66.676327] es9038_write write index:32,data:64
+[   66.683557] es9038_write write index:33,data:0
+[   66.690659] es9038_write write index:34,data:0
+[   66.700955] es9038_write write index:35,data:0
+[   66.712803] es9038_write write index:36,data:0
+[   66.720175] es9038_write write index:37,data:2
+[   66.730284] es9038_write write index:32,data:65
+[   66.744255] es9038_write write index:33,data:0
+[   66.755535] es9038_write write index:34,data:0
+[   66.766863] es9038_write write index:35,data:0
+[   66.781078] es9038_write write index:36,data:0
+[   66.788074] es9038_write write index:37,data:2
+[   66.794919] es9038_write write index:32,data:66
+[   66.801829] es9038_write write index:33,data:0
+[   66.812202] es9038_write write index:34,data:0
+[   66.825501] es9038_write write index:35,data:0
+[   66.832221] es9038_write write index:36,data:0
+[   66.839022] es9038_write write index:37,data:2
+[   66.857120] es9038_write write index:32,data:67
+[   66.866446] es9038_write write index:33,data:0
+[   66.873324] es9038_write write index:34,data:0
+[   66.880263] es9038_write write index:35,data:0
+[   66.890621] es9038_write write index:36,data:0
+[   66.903176] es9038_write write index:37,data:2
+[   66.909914] es9038_write write index:32,data:68
+[   66.917106] es9038_write write index:33,data:0
+[   66.923765] es9038_write write index:34,data:0
+[   66.934785] es9038_write write index:35,data:0
+[   66.951145] es9038_write write index:36,data:0
+[   66.958228] es9038_write write index:37,data:2
+[   66.965147] es9038_write write index:32,data:69
+[   66.972194] es9038_write write index:33,data:0
+[   66.982456] es9038_write write index:34,data:0
+[   66.995295] es9038_write write index:35,data:0
+[   67.001798] es9038_write write index:36,data:0
+[   67.008682] es9038_write write index:37,data:2
+[   67.015520] es9038_write write index:32,data:6a
+[   67.025926] es9038_write write index:33,data:0
+[   67.045436] es9038_write write index:34,data:0
+[   67.051914] es9038_write write index:35,data:0
+[   67.066551] es9038_write write index:36,data:0
+[   67.072924] es9038_write write index:37,data:2
+[   67.079949] es9038_write write index:32,data:6b
+[   67.086909] es9038_write write index:33,data:0
+[   67.093669] es9038_write write index:34,data:0
+[   67.104424] es9038_write write index:35,data:0
+[   67.116110] es9038_write write index:36,data:0
+[   67.127546] es9038_write write index:37,data:2
+[   67.134774] es9038_write write index:32,data:6c
+[   67.141220] es9038_write write index:33,data:0
+[   67.156132] es9038_write write index:34,data:0
+[   67.164535] es9038_write write index:35,data:0
+[   67.171252] es9038_write write index:36,data:0
+[   67.178484] es9038_write write index:37,data:2
+[   67.184965] es9038_write write index:32,data:6d
+[   67.195846] es9038_write write index:33,data:0
+[   67.208778] es9038_write write index:34,data:0
+[   67.219543] es9038_write write index:35,data:0
+[   67.226638] es9038_write write index:36,data:0
+[   67.236708] es9038_write write index:37,data:2
+[   67.249926] es9038_write write index:32,data:6e
+[   67.257221] es9038_write write index:33,data:0
+[   67.264181] es9038_write write index:34,data:0
+[   67.270934] es9038_write write index:35,data:0
+[   67.281261] es9038_write write index:36,data:0
+[   67.294652] es9038_write write index:37,data:2
+[   67.300997] es9038_write write index:32,data:6f
+[   67.317958] es9038_write write index:33,data:0
+[   67.327360] es9038_write write index:34,data:0
+[   67.333701] es9038_write write index:35,data:0
+[   67.340427] es9038_write write index:36,data:0
+[   67.352657] es9038_write write index:37,data:2
+[   67.362816] es9038_write write index:32,data:70
+[   67.370550] es9038_write write index:33,data:0
+[   67.377408] es9038_write write index:34,data:0
+[   67.384834] es9038_write write index:35,data:0
+[   67.391385] es9038_write write index:36,data:0
+[   67.404869] es9038_write write index:37,data:2
+[   67.418472] es9038_write write index:32,data:71
+[   67.425533] es9038_write write index:33,data:0
+[   67.432122] es9038_write write index:34,data:0
+[   67.439196] es9038_write write index:35,data:0
+[   67.449402] es9038_write write index:36,data:0
+[   67.462175] es9038_write write index:37,data:2
+[   67.469020] es9038_write write index:32,data:72
+[   67.476100] es9038_write write index:33,data:0
+[   67.482870] es9038_write write index:34,data:0
+[   67.496435] es9038_write write index:35,data:0
+[   67.512350] es9038_write write index:36,data:0
+[   67.519304] es9038_write write index:37,data:2
+[   67.526428] es9038_write write index:32,data:73
+[   67.532760] es9038_write write index:33,data:0
+[   67.545029] es9038_write write index:34,data:0
+[   67.554726] es9038_write write index:35,data:0
+[   67.562076] es9038_write write index:36,data:0
+[   67.569059] es9038_write write index:37,data:2
+[   67.576048] es9038_write write index:32,data:74
+[   67.582905] es9038_write write index:33,data:0
+[   67.597707] es9038_write write index:34,data:0
+[   67.610285] es9038_write write index:35,data:0
+[   67.617245] es9038_write write index:36,data:0
+[   67.624386] es9038_write write index:37,data:2
+[   67.631177] es9038_write write index:32,data:75
+[   67.641621] es9038_write write index:33,data:0
+[   67.654835] es9038_write write index:34,data:0
+[   67.661235] es9038_write write index:35,data:0
+[   67.668176] es9038_write write index:36,data:0
+[   67.675159] es9038_write write index:37,data:2
+[   67.689820] es9038_write write index:32,data:76
+[   67.702533] es9038_write write index:33,data:0
+[   67.709795] es9038_write write index:34,data:0
+[   67.720039] es9038_write write index:35,data:0
+[   67.733169] es9038_write write index:36,data:0
+[   67.740311] es9038_write write index:37,data:2
+[   67.750805] es9038_write write index:32,data:77
+[   67.763718] es9038_write write index:33,data:0
+[   67.770647] es9038_write write index:34,data:0
+[   67.782638] es9038_write write index:35,data:0
+[   67.795930] es9038_write write index:36,data:0
+[   67.805889] es9038_write write index:37,data:2
+[   67.812205] es9038_write write index:32,data:78
+[   67.819225] es9038_write write index:33,data:0
+[   67.826379] es9038_write write index:34,data:0
+[   67.836694] es9038_write write index:35,data:0
+[   67.848529] es9038_write write index:36,data:0
+[   67.855513] es9038_write write index:37,data:2
+[   67.862085] es9038_write write index:32,data:79
+[   67.878394] es9038_write write index:33,data:0
+[   67.888481] es9038_write write index:34,data:0
+[   67.895203] es9038_write write index:35,data:0
+[   67.901995] es9038_write write index:36,data:0
+[   67.908917] es9038_write write index:37,data:2
+[   67.916009] es9038_write write index:32,data:7a
+[   67.926431] es9038_write write index:33,data:0
+[   67.939609] es9038_write write index:34,data:0
+[   67.946553] es9038_write write index:35,data:0
+[   67.953261] es9038_write write index:36,data:0
+[   67.970401] es9038_write write index:37,data:2
+[   67.982443] es9038_write write index:32,data:7b
+[   67.989562] es9038_write write index:33,data:0
+[   67.996543] es9038_write write index:34,data:0
+[   68.003417] es9038_write write index:35,data:0
+[   68.014691] es9038_write write index:36,data:0
+[   68.026484] es9038_write write index:37,data:2
+[   68.033005] es9038_write write index:32,data:7c
+[   68.040028] es9038_write write index:33,data:0
+[   68.047020] es9038_write write index:34,data:0
+[   68.064209] es9038_write write index:35,data:0
+[   68.074763] es9038_write write index:36,data:0
+[   68.081423] es9038_write write index:37,data:2
+[   68.088381] es9038_write write index:32,data:7d
+[   68.095319] es9038_write write index:33,data:0
+[   68.105561] es9038_write write index:34,data:0
+[   68.115737] es9038_write write index:35,data:0
+[   68.124675] es9038_write write index:36,data:0
+[   68.131196] es9038_write write index:37,data:2
+[   68.142288] es9038_write write index:32,data:7e
+[   68.158677] es9038_write write index:33,data:0
+[   68.165422] es9038_write write index:34,data:0
+[   68.175948] es9038_write write index:35,data:0
+[   68.188609] es9038_write write index:36,data:0
+[   68.195297] es9038_write write index:37,data:2
+[   68.201942] es9038_write write index:32,data:7f
+[   68.209197] es9038_write write index:33,data:0
+[   68.219739] es9038_write write index:34,data:0
+[   68.232779] es9038_write write index:35,data:0
+[   68.244823] es9038_write write index:36,data:0
+[   68.255556] es9038_write write index:37,data:2
+[   68.269363] es9038_write write index:37,data:4
+[   68.276314] es9038_write write index:32,data:80
+[   68.283159] es9038_write write index:33,data:0
+[   68.290159] es9038_write write index:34,data:0
+[   68.300538] es9038_write write index:35,data:0
+[   68.315327] es9038_write write index:36,data:0
+[   68.326003] es9038_write write index:37,data:2
+[   68.346285] es9038_write write index:32,data:81
+[   68.353779] es9038_write write index:33,data:0
+[   68.360558] es9038_write write index:34,data:0
+[   68.368266] es9038_write write index:35,data:0
+[   68.376047] es9038_write write index:36,data:0
+[   68.391837] es9038_write write index:37,data:2
+[   68.400016] es9038_write write index:32,data:82
+[   68.407412] es9038_write write index:33,data:0
+[   68.416064] es9038_write write index:34,data:0
+[   68.422723] es9038_write write index:35,data:0
+[   68.443510] es9038_write write index:36,data:0
+[   68.453323] es9038_write write index:37,data:2
+[   68.460699] es9038_write write index:32,data:83
+[   68.468574] es9038_write write index:33,data:0
+[   68.475026] es9038_write write index:34,data:0
+[   68.496040] es9038_write write index:35,data:0
+[   68.503448] es9038_write write index:36,data:0
+[   68.510624] es9038_write write index:37,data:2
+[   68.530920] es9038_write write index:32,data:84
+[   68.538895] es9038_write write index:33,data:0
+[   68.546606] es9038_write write index:34,data:0
+[   68.563794] es9038_write write index:35,data:0
+[   68.571069] es9038_write write index:36,data:0
+[   68.578489] es9038_write write index:37,data:2
+[   68.585908] es9038_write write index:32,data:85
+[   68.601002] es9038_write write index:33,data:0
+[   68.614300] es9038_write write index:34,data:0
+[   68.621618] es9038_write write index:35,data:0
+[   68.636166] es9038_write write index:36,data:0
+[   68.644611] es9038_write write index:37,data:2
+[   68.651315] es9038_write write index:32,data:86
+[   68.666823] es9038_write write index:33,data:0
+[   68.678119] es9038_write write index:34,data:0
+[   68.685942] es9038_write write index:35,data:0
+[   68.694236] es9038_write write index:36,data:0
+[   68.704384] es9038_write write index:37,data:2
+[   68.720543] es9038_write write index:32,data:87
+[   68.730140] es9038_write write index:33,data:0
+[   68.738554] es9038_write write index:34,data:0
+[   68.744966] es9038_write write index:35,data:0
+[   68.752442] es9038_write write index:36,data:0
+[   68.766370] es9038_write write index:37,data:2
+[   68.776707] es9038_write write index:32,data:88
+[   68.785277] es9038_write write index:33,data:0
+[   68.791679] es9038_write write index:34,data:0
+[   68.814523] es9038_write write index:35,data:0
+[   68.821952] es9038_write write index:36,data:0
+[   68.829764] es9038_write write index:37,data:2
+[   68.837550] es9038_write write index:32,data:89
+[   68.852203] es9038_write write index:33,data:0
+[   68.862158] es9038_write write index:34,data:0
+[   68.869997] es9038_write write index:35,data:0
+[   68.886378] es9038_write write index:36,data:0
+[   68.899994] es9038_write write index:37,data:2
+[   68.911889] es9038_write write index:32,data:8a
+[   68.925910] es9038_write write index:33,data:0
+[   68.933023] es9038_write write index:34,data:0
+[   68.940562] es9038_write write index:35,data:0
+[   68.948167] es9038_write write index:36,data:0
+[   68.964781] es9038_write write index:37,data:2
+[   68.971473] es9038_write write index:32,data:8b
+[   68.992881] es9038_write write index:33,data:0
+[   68.999736] es9038_write write index:34,data:0
+[   69.007140] es9038_write write index:35,data:0
+[   69.014400] es9038_write write index:36,data:0
+[   69.022567] es9038_write write index:37,data:2
+[   69.035982] es9038_write write index:32,data:8c
+[   69.046719] es9038_write write index:33,data:0
+[   69.054432] es9038_write write index:34,data:8d
+[   69.061429] es9038_write write index:35,data:ca
+[   69.068973] es9038_write write index:36,data:77
+[   69.088675] es9038_write write index:37,data:2
+[   69.098471] es9038_write write index:32,data:8d
+[   69.105868] es9038_write write index:33,data:0
+[   69.118503] es9038_write write index:34,data:8d
+[   69.129692] es9038_write write index:35,data:ca
+[   69.136747] es9038_write write index:36,data:77
+[   69.155930] es9038_write write index:37,data:2
+[   69.169609] es9038_write write index:32,data:8e
+[   69.176874] es9038_write write index:33,data:0
+[   69.183384] es9038_write write index:34,data:0
+[   69.194978] es9038_write write index:35,data:0
+[   69.205842] es9038_write write index:36,data:0
+[   69.212167] es9038_write write index:37,data:2
+[   69.219232] es9038_write write index:32,data:8f
+[   69.226227] es9038_write write index:33,data:0
+[   69.232967] es9038_write write index:34,data:0
+[   69.243651] es9038_write write index:35,data:0
+[   69.255867] es9038_write write index:36,data:0
+[   69.266551] es9038_write write index:37,data:2
+[   69.273442] es9038_write write index:37,data:4
+[   69.284379] es9038_write write index:37,data:5
+[   70.379277] es9038_i2c_read  index:37,data:0x5
