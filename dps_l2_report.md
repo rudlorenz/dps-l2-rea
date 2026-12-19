@@ -75,7 +75,7 @@ V1.2 image bisects them cleanly (§13.5):
 | step | what changed | reaches the analog output? |
 |---|---|---|
 | V1.1 → V1.2 | ES9038PRO `reg 7` `0x40`→`0x42` — the 8×-interpolation IIR low-pass moves **47.44 → 50 kHz** (cache + `Audio_FIR_Filter_Switch` force); codec input-select/SPDIF-in plumbing; a **dormant** userspace PEQ/pregain surface; MQA dropped. FPGA bitstream **byte-identical** to V1.1's | yes — the **IIR tap** |
-| V1.2 → V1.3 | the companion's **gateware image + command protocol**: V1.1/V1.2's directly-divided MCLK (**128·fs**, gate-level validated, §20.10) becomes an **on-chip rPLL-synthesized, dynamically divided MCLK at 256·fs** driven by a new 12-bit word protocol (§20.11) | yes — the **DAC MCLK** |
+| V1.2 → V1.3 | the companion's **gateware image + command protocol**: redesigned clock core with an **rPLL**, changed pad/DSD circuitry and a new **12-bit word protocol** (§20.9–§20.11). On all stock PCM words V1.1 and V1.3 have the **same PCLKB1-relative divider ratio**; the rPLL is not in the `F6` divider path and reaches only `R2C20_OA` on the `e6=3` mux case. Absolute MCLK source/ratio and the board endpoint remain board-level unknowns (§20.10.5) | yes — the **DAC MCLK** (endpoint-dependent) |
 
 Because the ES9038PRO runs with its **jitter eliminator/DPLL
 disabled** (`reg 13 = 0xC0`, never rewritten) in *every* version,
@@ -86,22 +86,26 @@ clock change is audible at all. No level/gain register changed, so
 **This is no longer a hypothesis — it is settled by the device-test
 rounds (§24.7–§24.9) and fixed in the shipped firmwares:**
 
-1. **The phase-noise mechanism is confirmed.** Enabling the chip's
-   DPLL at successively lower bandwidth (reg 13 → 0xE0, reg 12 →
-   serial bw 5 then 1) improves the sound monotonically, with no
-   unlock at the lowest setting: stock V1.3's harshness/thinness is
-   substantially **jitter from the synthesized (rPLL) clock domain
-   reaching a DPLL-off modulator** — a confirmed, tunable 2-byte
-   kernel patch (the "A2l" set).
+1. **The phase-noise mechanism is supported by the listening tests
+   and is endpoint-dependent.** Enabling the chip's DPLL at
+   successively lower bandwidth (reg 13 → 0xE0, reg 12 → serial bw 5
+   then 1) improves the sound monotonically, with no unlock at the
+   lowest setting: stock V1.3's harshness/thinness is substantially
+   **jitter reaching a DPLL-off modulator** — a confirmed, tunable
+   2-byte kernel patch (the "A2l" set). The gateware alone does not
+   establish that the audio MCLK is rPLL-derived: the rPLL only
+   reaches `R2C20_OA` on the `e6=3` case and is absent from the `F6`
+   divisor path; the physical board MCLK endpoint and rPLL jitter
+   still require a scope/board check (§20.9, §20.10.5).
 2. **The IIR bit is the "details" knob, not the harshness driver**:
    the zero-flash V1.2 listen showed 50 kHz reads as "tiny bit more
    details" with fine highs; the harshness tracks the clock chain.
-3. **V1.3's I2S interface itself is paced by the FPGA's divided,
-   rPLL-derived clock** (the "M-IF" model, confirmed by the B3
-   experiment): V1.1 matches the ES9038PRO datasheet's
-   synchronous-128fs design, V1.3 moved the entire audio chain into
-   the synthesized domain. The ratio alone is not reachable from
-   V1.3 software — which is why the structural fix is a **clock-chain
+3. **V1.3's I2S interface itself is paced by the FPGA's divided
+   clock** (the "M-IF" model, confirmed by the B3 experiment): V1.1
+   matches the ES9038PRO datasheet's synchronous-128fs design; the
+   "rPLL-derived domain" wording is conditional on the board MCLK
+   endpoint (§20.10.5). The ratio alone is not reachable from V1.3
+   software — which is why the structural fix is a **clock-chain
    transplant**.
 4. **The structural fix is built and device-verified**: **C1**
    (§25) = the V1.1 FPGA image + V1.1's 9-bit driver cluster ported
@@ -631,9 +635,13 @@ Resolved since the 2026-12-09 revision (evidence in the sections given):
 3. ~~What the V1.3 HBC protocol words mean~~ → fully decoded, both
    generations, including rate tables and the enable choreography
    (§20.11).
-4. ~~What the MCLK actually is~~ → V1.1/V1.2: **crystal/(code+1) =
-   128·fs**, gate-level validated; V1.3: rPLL-synthesized,
-   **256·fs codec / 512·fs spdif / 8·fs DSD** (§20.10).
+4. ~~What the MCLK divider gateware actually is~~ → V1.1/V1.2
+   `'a' = PCLKB1/(2·(code+1))`; V1.3 `F6 = PCLKB1/(4·(f7+1))`
+   (f7=4: PCLKB1/2), gate-level validated after the CE/LSR/all-ALU/
+   routing corrections (§20.10). On stock PCM both have the same
+   PCLKB1-relative ratio; the rPLL is only on the `R2C20_OA` `e6=3`
+   mux and not in the `F6` path. Absolute clock source and the board
+   MCLK endpoint remain open (§20.10.5).
 5. ~~Which kernel function carries the second reg-7 anchor~~ →
    `Audio_FIR_Filter_Switch` (the `ES9038_PRO FIR Filter` kcontrol
    put) — and in stock it is *dead wiring*; the cache anchor alone
@@ -648,14 +656,14 @@ Still open (details §31):
    firmware can't answer (the lane is unreachable in both kernels,
    §20.12); needs a board re-check or a logging firmware on the
    `JTAG_*` pins.
-2. Lane-7 (this device's actual DSD lane) pad behavior in the V1.3
-   gateware sim; the ÷12 tap (EXP-B1's 32 kHz code) at gate level;
-   full gate-level validation of the V1.3 divide law (blocked by
-   characterized apycula netlist-recovery defects, §20.10.4).
-3. Absolute confirmation of the crystal pair (45.1584/49.152 MHz) and
-   the rPLL reference pad by scope (the law is already pinned by the
-   rate tables + V1.1 gate-level precedent; a scope is now
-   confirmation only).
+2. Physical board endpoint of the audio MCLK among `R10C1_IOB`,
+   `R1C10_IOB` and `R2C20_OA`, and the physical source/frequency of
+   `R11C11_IA`; DLLDLY phase config, board use of DSD/aux pads, and
+   rPLL jitter/scope behavior (§20.10.5). Gateware-level divider and
+   pad behavior is now validated for both versions (§20.10).
+3. Absolute confirmation of the board clock source/crystal pair
+   (45.1584/49.152 MHz) by scope. The rPLL reference is gate-validated
+   as PCLKB1 (`R11C11_IA → DLLDLY`), not the dedicated `R5C20_A` pin.
 4. SPL/U-Boot boundary inside `UBOOT.BIN` (strings/CRC-table evidence
    puts U-Boot proper ≈0x45000+); the LZO block at `0x47058` is either
    U-Boot's embedded lzo magic or a small compressed payload —
@@ -759,9 +767,11 @@ true (all verified at instruction level, §20, §25):
    `spi_write(0xC00)` + `spi_write(0x400)` frames, the **bitstream
    changed** (235/274 config frames differ, §20.8), and the new
    gateware instantiates an **rPLL** where V1.1/V1.2's image has none
-   (§20.9). Net effect: MCLK generation moved from **direct division
-   of a doubled crystal (128·fs, gate-level validated)** to
-   **on-chip rPLL synthesis at 256·fs** (§20.10).
+   (§20.9). Gate-level correction (§20.10): on all stock PCM words
+   both versions have the **same PCLKB1-relative divider ratio**; the
+   rPLL reaches only `R2C20_OA` on `e6=3` and is not in the `F6`
+   path. Absolute clock source, MCLK endpoint and jitter remain
+   board-level unknowns (§20.10.5).
 5. **The SoC side is functionally identical V1.1 → V1.3** (verified by
    symbol-set diff + normalized instruction diff of every audio-path
    function): `jz_i2s_*`, `jz_aic_*`, `jz_pcm_*`,
@@ -808,8 +818,8 @@ The delta table, with evidence tiers (re-verified 2026-12-13, §25):
 | # | delta | landed | tier |
 |---|---|---|---|
 | 1 | ES9038PRO `iir_bw` 47.44 kHz → 50 kHz (reg 7 `0x40`→`0x42`; cache + `Audio_FIR_Filter_Switch` force, §16.2) | **V1.2** | instruction-verified, all three kernels disassembled |
-| 2a | MCLK generation: pure division of a doubled crystal (gate-level validated law, §20.10) → on-chip rPLL synthesis, VCO = 16× crystal, feeding the fabric (§20.9) | **V1.3** | V1.1 side gate-validated; V1.3 rPLL from netlist defparams + apicula's formula; fabric routing partly unverifiable (§20.10.4) |
-| 2b | MCLK/fs: **128·fs → 256·fs**, all ten PCM rates (§20.10) | **V1.3** | V1.1 side gate-validated; V1.3 side pinned 13/13 rates by its own tables + spdif cross-check + measured tap menu |
+| 2a | MCLK generation: V1.1 `'a' = PCLKB1/(2·(code+1))` → V1.3 redesigned clock core with an rPLL (VCO = 16× reference); rPLL output reaches only `R2C20_OA` on `e6=3` and is not in the `F6` divider path (§20.9–§20.10) | **V1.3** | both sides gate-validated after CE/LSR/all-ALU/routing fixes; board MCLK endpoint/source unknown (§20.10.5) |
+| 2b | MCLK/fs: on stock PCM both versions have the **same PCLKB1-relative divider ratio**; absolute 128·fs/256·fs labels are not gate-validated (§20.10) | **V1.3** | gate-validated ratio (V1.1 code `2·f7+1` ↔ V1.3 f7); absolute clock and board endpoint unresolved |
 | 2c | protocol/choreography: 9-bit → 12-bit words, `0xC00`/`0x400` frames, 2 → 7 rate tables (§20.11) | **V1.3** | instruction-verified |
 | — | shared, all versions: jitter eliminator/DPLL **off**, dither **off**, THD comp **off** (reg 13 = `0xC0` — three datasheet defaults disabled; §16.3) | — | cache-verified + datasheet-decoded — *not* a delta, but the reason the clock deltas reach the modulator unfiltered |
 
@@ -823,18 +833,21 @@ Ranked conclusions for the audible change — **resolved by the
 device-test rounds** (§24.7–§24.9; the original pre-round ranking is
 preserved in sota §V19.1):
 
-1. **The V1.3 clock step — confirmed as the harshness driver, via its
-   phase-noise component.** The rPLL-synthesized domain (VCO = 16×
-   reference) replaced a cleanly divided one, and with the chip's
-   jitter eliminator disabled in every version (§16.3) whatever the
-   companion produces hits the modulator unattenuated. On-device A/B
-   showed the improvement is **monotone in DPLL bandwidth** (stock
-   serial bw 15 → 5 → 1, no unlock at 1) — the confirmed, tunable
-   mitigation is the 2-byte A2l register set (reg 13 → 0xE0,
-   reg 12 → 0x1A). Round 2 additionally established that V1.3's
-   **I2S interface itself is FPGA-divider-paced** (the M-IF model):
-   the synthesized domain clocks the whole chain, not just the DAC —
-   the structural fix is the C1 transplant (§25), built and
+1. **The V1.3 clock step — confirmed observationally as the harshness
+   driver via its jitter/phase-noise component; gateware endpoint is
+   qualified.** With the chip's jitter eliminator disabled in every
+   version (§16.3), whatever clock imperfection the companion produces
+   hits the modulator unattenuated. On-device A/B showed the
+   improvement is **monotone in DPLL bandwidth** (stock serial bw
+   15 → 5 → 1, no unlock at 1) — the tunable mitigation is the 2-byte
+   A2l register set (reg 13 → 0xE0, reg 12 → 0x1A). Round 2
+   established that V1.3's **I2S interface itself is FPGA-divider-
+   paced** (the M-IF model). The gateware correction (§20.10.5)
+   shows: both versions have the same PCLKB1-relative divider ratio
+   on stock PCM, the rPLL reaches only `R2C20_OA` on `e6=3` and is
+   not in the `F6` path; whether the audio MCLK actually traverses
+   the rPLL (and its jitter) needs the board endpoint/scope check.
+   The structural fix is the C1 transplant (§25), built and
    device-verified.
 2. **The V1.2 IIR step — the "details" knob, not the harshness.** The
    zero-flash V1.2 listen: overall similar to V1.1, highs fine in both
@@ -1356,12 +1369,15 @@ are the *same lane* with the legacy names). What changed between the
 auditioned firmwares is **what the kernel loads into that one chip and
 how it commands it** (§20):
 
-- V1.1/V1.2 image: fabric dividers only, **no PLL** — MCLK =
-  crystal/(code+1) = **128·fs**, gate-level validated (§20.10);
+- V1.1/V1.2 image: fabric dividers only, **no PLL** — gate-validated
+  `'a' = PCLKB1/(2·(code+1))` (§20.10);
 - V1.3 image: an **rPLL** (VCO = 16× the reference) plus a re-timed,
-  ~3.4× larger clock core — MCLK = **256·fs** codec lane / 512·fs
-  spdif / 8×fs DSD, driven by a new 12-bit word protocol (§20.10,
-  §20.11).
+  ~3.4× larger clock core — gate-validated `F6 = PCLKB1/(4·(f7+1))`
+  (f7=4 bypass PCLKB1/2), which equals V1.1's `'a'` in PCLKB1-relative
+  frequency at every stock PCM rate; rPLL reaches only `R2C20_OA` on
+  `e6=3` and is not in the `F6` path, driven by a new 12-bit word
+  protocol (§20.10, §20.11). Absolute clock source/ratio and board
+  MCLK endpoint remain board-level unknowns (§20.10.5).
 
 Dpsmod cannot revert this by patching data — the gateware image and
 its driver cluster are one V1.3-only system — which is why §24 ships
@@ -1405,11 +1421,13 @@ firmware steps**, which the shipped V1.2 image separates:
 
 1. the ES9038PRO's IIR low-pass, widened 47.44 → 50 kHz (**V1.2**,
    DSD-motivated) — subtle for PCM, direct for DSD;
-2. the DAC's MCLK generator (**V1.3**): same GW1N-1 chip, new
-   gateware — from a cleanly divided 128·fs crystal chain to an
-   rPLL-synthesized 256·fs chain behind a new command protocol —
-   with the chip's jitter eliminator disabled in both, this is
-   unfiltered clock-chain substitution.
+2. the DAC's clock generator (**V1.3**): same GW1N-1 chip, new
+   gateware and a new 12-bit command protocol — gate-level correction
+   (§20.10) shows both versions use the **same PCLKB1-relative divider
+   ratio** on all stock PCM words; the new rPLL reaches only
+   `R2C20_OA` on `e6=3` and is not in the `F6` path. With the chip's
+   jitter eliminator disabled in both, the board MCLK endpoint and
+   clock source still determine the audible mechanism (§20.10.5).
 
 Everything else — app, EQ, PEQ, kcontrols, 23 of 24 chip registers,
 the SoC audio path, the machine driver, the board map — is identical
@@ -2825,12 +2843,12 @@ So the entire clock-chain change (image + protocol + tables) is a
 single **V1.2→V1.3 step** — exactly the firmware step where the
 owner reports the sound degrading.
 
-### 20.9 Gateware decode (apicula netlists)
+### 20.9 Gateware decode (apicula netlists, bitstream-corrected)
 
 Method: blob → `.fs` (`gowin_fs_diff.py`, header split validated
 against the stored CRC-16/ARC) → `python3 -m apicula.gowin_unpack -d
 GW1N-1`; netlists at `dps-l2/analysis/V1.*/kernel/hbc3000.v`
-(17,885 vs 50,487 lines).
+(17,885 vs 50,487 lines). The raw netlist counts are:
 
 | | V1.1 (= V1.2) | V1.3 |
 |---|---|---|
@@ -2841,6 +2859,63 @@ GW1N-1`; netlists at `dps-l2/analysis/V1.*/kernel/hbc3000.v`
 | rPLL | **0** | **1 (`PLL_0` @ R1C18)** |
 
 V1.3 is a ~3.4× larger sequential design — a redesign, not a tweak.
+The corrected simulation model (including synthetic clock/reset
+registers, decoded routing and polarity repairs) has 19,252 gates /
+601 DFFs for V1.3 and 7,280 gates / 175 DFFs for V1.1.
+
+Three apicula recovery defects had to be corrected against the
+bitstream/vendor library before gate-level statements were valid:
+
+1. **Slice CE/LSR polarity.** Apicula's `parse_attrvals()` keys rows
+   by shared FSE fuses, so `CEMUX_1='0'` aliases `CEMUX_CE='INV'` and
+   `LSR_MUX_1='0'` aliases `LSR_MUX_LSR='INV'`. Vendor `libgowin.so`
+   (`fusegenMem::setClsCemux` @0x30b57ca, `setClsLsrmux` @0x30b635e)
+   gives the intended polarity. The correction must be scanned across
+   **all slice-bearing chipdb tile types (12/13/14)**, not just type 12:
+   row-7 tiles are types 13/14 and carry the counter/DSD banks.
+2. **V1.3 ALU semantics.** All **15** named V1.3 `ALU` primitives are
+   bitstream-decoded Gowin hadders (LUT4 init `0xf000`, LUT2 G init
+   `0x0`, physical C=1; `P=D`, `G=0`, `SUM=D⊕CIN`, `COUT=D&CIN`).
+   Apicula emits mode 0 with a bogus `I0=B` local alias; all 15 are
+   repaired to `I0=0, I1=D`. V1.1's one mode-0 ALU (`R5C12_ALU_0`)
+   has LUT4 init `0x606a` and is a genuine mode-0 ALU, not a hadder;
+   it is not repaired.
+3. **Clock routing.** Apicula `clock_pips` GT00/GT10 source labels are
+   unreliable; physical taps/DCS selects/longwire edges are decoded
+   from the bitstream. Longwire activation fuses are active-low;
+   `UNK154..UNK169` are virtual clock-source IDs from historical Gowin
+   `UfbIns`, not wirenames. `DLLDLY` is modeled as a frequency-preserving
+   path in the harness (phase/delay not decoded); `prim_sim.v` DFF
+   INIT defaults are seeded in the canonical runs.
+
+**Slice CE/LSR and reset polarity (the old "frozen f7" blocker):**
+
+- **CE=INV banks.**
+  - V1.3: 3 banks (`R4C15 CLS1`, `R4C16 CLS0/1`) affect 6 DFFs
+    (`R4C15_DFFE_2/3`, `R4C16_DFFE_0..3`); effective CE is
+    `~R3C17_Q1`, where `R3C17_Q1` is the `f7==4` bypass detector.
+  - V1.1: 5 banks (`R4C11 CLS1/2`, `R4C12 CLS1`, `R4C19 CLS0`,
+    `R5C13 CLS1`) affect 10 shift/control DFFs; effective shift CE is
+    `~CS`.
+- **LSR=INV banks** (all SR nets driven from `LB11`):
+  - V1.3: **90 banks** on 41 tiles (70 ttyp12 + 9 ttyp13 + 11 ttyp14),
+    95 inserted SR-inverter LUTs. Critical row-7 banks include
+    `R7C12 CLS1/2`, `R7C13 CLS0/2`, `R7C14 CLS0/1/2`, plus
+    `R7C5..R7C10` type-14 banks. Missing them held the main counter in
+    preset after reset and produced the false narrow `R7C14_Q4` strobe.
+  - V1.1: **5 banks** on 4 tiles (1 ttyp12 + 3 ttyp13 + 1 ttyp14),
+    8 inserted SR-inverter LUTs, including `R7C10 CLS0` (ttyp14),
+    `R7C11 CLS0/1` and `R7C12 CLS0` (ttyp13), plus `R4C10 CLS0`.
+    Missing row-7 banks made the old V1.1 "DSD dormant" retraction an
+    artifact.
+- **Reset polarity and startup.** `R5C20_IA=0` asserts reset and `1`
+  releases it. With the corrected LSR inversion: `R5C20_F0` (sampled
+  on PCLKB1) rises at t≈105, `R5C18_Q0`/raw `LB11` rises at t≈113,
+  the inverted slice SR releases at t≈113, and `R4C15_Q4` rises at
+  the first `LB01` edge (t≈130). This matches the V1.3 firmware
+  choreography: `stop()` writes RESET GPIO(+0x34)=0 before the SPI
+  frame and `start()` writes 1 after. `R5C20_IA` is the reset/control
+  input in both images, **not** the rPLL reference.
 
 **The rPLL — V1.3 only** (defparams in the netlist; verified against
 apicula's own formulas — `gowin_pll.py:283-286`, enforced in
@@ -2851,251 +2926,304 @@ rPLL PLL_0:  IDIV_SEL=0 (÷1 in), FBDIV_SEL=1 (×2 fb), ODIV_SEL=8,
              DYN_SDIV_SEL=2, DUTYDA_SEL="1000", DEVICE="GW1N-1"
   CLKOUT = FCLKIN·(FBDIV_SEL+1)/(IDIV_SEL+1) = 2×FCLKIN
   VCO    = FCLKIN·(FBDIV_SEL+1)·ODIV_SEL/(IDIV_SEL+1) = 16×FCLKIN
-  RESET tied to VSS (never reset); CLKOUT → R1C18_F4 → global spine
-  R6C11_TRPLL0CLK0 → fabric; CLKOUTD dynamic (runtime divider)
 ```
 
-With FCLKIN = the family crystal (§20.10), VCO = 722.5/786.4 MHz —
-inside the GW1N rPLL band — and CLKOUT = 2× crystal is exactly the
-doubled clock V1.1 had to receive from off-chip (§20.10.2): V1.3
-synthesizes on-chip what V1.1 routed in. (An alternative formula
-circulated in one working pass — `fCLKOUT = fCLKIN/4, fVCO =
-2·fCLKIN` — is wrong; it put the VCO below the device band, its own
-anomaly flag. apicula's source is the authority and was checked
-directly.)
+The reference is **PCLKB1**, not `R5C20_A`: `R11C11_IA → IBUF →
+DLLDLY → SPINE25/tap c17 → rPLL`. The netlist ties `CLKFB=VCC`,
+`RESET=VSS`, and drives `RESET_P` from `R7C15_F2` (a LUT, not a
+constant), so the old "never reset" shortcut is not asserted. The
+`CLKOUTD`, `CLKOUTP` and `CLKOUTD3` outputs have no fabric consumers
+in the decoded netlist. `CLKOUT` reaches the fabric through the
+SPINE30 DCS path → `R8C15_LUT4_7.I3` → `R8C15_F7` input of the
+`R8C15_OF6` mux, and is selected to `R2C20_OA` only for the `e6=3`
+word case. **The rPLL output is not in the `F6` main-divider path.**
+The old claim that the rPLL "synthesizes on-chip the doubled clock
+V1.1 received from off-chip" is withdrawn: the netlist does not
+identify the absolute frequency/source of `R11C11_IA`.
 
-**Pin claims** (identical input sets, so the board wiring is fixed):
-both images use the same six clock-capable inputs and the four
-SSPI/JTAG-adjacent bidirectional pads — `R5C20_A` = IOR5A
-(`RPLL_T_IN`/`GCLKT_2`, the dedicated PLL-input/global-clock pin:
-plain clock input in V1.1, the rPLL's reference in V1.3), `R7C20_A`
-(IOR7A, `GCLKT_3`), `R11C11_A/B` (IOB11A/B, `GCLKT_4/GCLKC_4`),
-`R7C1_B` (IOL7B, `GCLKC_6`), plus the command slave interface
-(`R6C1_C` = IOL6C `SCLK`, `R6C20_F/G/H` = IOR6F/G/H `SI`/`SO`/
-`MCS_N`) and the JTAG upload pins. V1.3's I/O delta: `IOB16A
-IOR4A IOL7A` added as outputs, `IOT10B`/`IOL10A/B` become
-bidirectional — extra/return paths on exactly the pins the new clock
-generation needs.
+**Pin/pad set correction.** Both images use the same core input set
+and command pads, but the rPLL reference claim for `R5C20_A` was
+wrong. `R5C20_IA` is the reset/control input in both versions; the
+PCLKB1 input is `R11C11_IA`. Netlist pad-direction delta: V1.3 adds
+`OBUF` outputs at `R7C1_A`, `R11C16_A` and `R4C20_A`; converts
+`R10C1_A/B` to IOBUFs `R10C1_IOA/IOB` and `R1C10_B` to `R1C10_IOB`;
+keeps `R6C1_C`/`R6C20_F/G/H` as the command IOBUFs and
+`R6C20_IOG/IOH` as additional bidirectional pads. Pin-to-pad
+mapping/physical board wiring is still outside the netlist.
 
-Caveat: apicula's GW1N-1 clock-spine decode is partial (some
-GCLKT-pad→spine and LSR/enable pips are undecoded), so per-DFF
-clock-domain attribution beyond the PLL/spine level is a tooling
-limit, not a design fact.
+### 20.10 The clock laws — gate-validated dividers and board-level unknowns
 
-### 20.10 The clock laws — V1.1 = crystal/(code+1) = 128·fs (gate-level validated); V1.3 = rPLL + 256·fs
+Methods note (this subsection's credibility rests on it): the original
+hand-decoded LUT INITs were superseded by a purpose-built event
+simulator over the netlists (`dps-l2/analysis/tools/hbc_netlist.py`,
+`hbc_sim.py`), now with the bitstream/vendor corrections of §20.9:
+directional `WIRE` assigns, bitstream-decoded clock taps/DCS/longwaves,
+active-low reset, all-slice-tile `CE/LSR` inversion, all-15 V1.3 hadder
+repairs, and DFF INIT seeding. The canonical results are in
+`docs/fpga_research.md` (uncommitted lab notebook). The old
+`hbc_run.py` / `hbc_run13.py` runners are stale and non-authoritative.
 
-Methods note (this subsection's credibility rests on it): all
-primitive semantics are Yosys's Gowin `cells_sim.v`; everything was
-evaluated **programmatically** with a purpose-built event simulator
-over the netlists (`dps-l2/analysis/tools/hbc_{netlist,sim,run,run13,
-decode}.py`) — hand-decoding LUT INIT hex produced three wrong
-"decodes" before the simulator was trusted exclusively. Two simulator
-bugs (mid-settle sampling; no power-on evaluation) were found and
-fixed during validation — each had produced plausible wrong answers.
-The scenario spine assignments below were validated against the
-firmware rate tables, not assumed.
+Notation: **PCLKB1** is the gate-internal clock arriving from
+`R11C11_IA → IBUF → DLLDLY → SPINE25/tap c17`; canonical ticks use
+`T_PCLKB1 = 8`. Ratios below are relative to PCLKB1. The absolute
+physical frequency/source of `R11C11_IA` is a board-level unknown.
 
 #### 20.10.1 The V1.1 word register and bit roles
 
 The 9-bit SSPI word lands in an 8-stage shift register (bit 8 is
-sacrificial — never set in any table). Word bits (b3 MSB of the low
-nibble = divisor MSB):
+sacrificial — never set in any table). Word bits:
 
 | bit | role | evidence |
 |---|---|---|
-| 0–3 | divisor code (= divider−1, `divider = family_max/fs`) | feeds both half-comparators |
-| 4 | SPDIF lane | gates `R2C20_OA`, reroutes `R7C1_B` out `R6C1_IOC` |
-| 5 | 16×-rate lane (705.6/768k) | switches the output pad mux to 2× crystal |
-| 6 | 48k-family flag | drives output pads only (`R11C11_OB`=b6 / `R7C20_OB`=~b6) — the **crystal mux is off-FPGA** |
-| 7 | DSD | T-FF hold (`D=~Q4\|b7`), output-bank enable |
+| 0–3 | divisor code (`'a' = PCLKB1/(2·(code+1))`) | feeds the R5C11 divider comparator |
+| 4 | lane/control bit (spdif path, §20.11); 0 in all stock codec words | firmware table bit |
+| 5 | 16×-rate lane (705.6/768k) | switches `R10C1_OB`/`R1C10_OB` mux from `'a'` to PCLKB1 |
+| 6 | 48k-family flag | output pads only (`R11C11_OB`=b6 / `R7C20_OB`=~b6) |
+| 7 | DSD | selects DSD clock branch / pad enables (see §20.10.3) |
 
 #### 20.10.2 The V1.1 divider — validated law
 
-Core structure (pin-level truth from the netlist, confirmed in
-simulation): an R5C11 counter bank negedge-clocked by the `GT00`
-spine, with CE = a plain 4-bit equality comparator on the code bits
-(`CE = count == code`), a T-FF `'a'` that toggles once per counter
-wrap → **`'a' = GT00 / (2·(code+1))`**, and a resync epoch that
-resets the bank (and SETs `'a'`) every 64 `'a`-periods, gated by the
-external 2× clock sampled by a crystal-clocked DFF — the divider
-re-phases deterministically to the incoming clock after every word
-load. Simulator result across all 12 codes (crystal = 4 ticks):
-output period = `4·(code+1)` ticks **exactly**, including code 0 →
-`'a' = crystal`.
+The `R5C11` counter bank is **negedge-clocked by PCLKB1** (the same
+`R11C11_IA → IBUF → DLLDLY → SPINE25` tap, not a separate GT00
+source). Its CE is a plain 4-bit equality comparator on the code bits;
+the T-FF `'a'` (`R5C11_Q4`) toggles once per counter wrap:
 
-**V1.1 MCLK law: `MCLK = crystal / (code+1)` = 128·fs for every PCM
-rate.** The crystal pair is forced by the law + the rate tables
-alone (32 kHz's code 11 → crystal/12 = 4.096 MHz pins the 48-family
-crystal at 49.152; 44.1 kHz's code 7 → crystal/8 = 5.6448 pins
-45.1584):
+```
+'a' = PCLKB1 / (2·(code+1))
+T_a = 2·(code+1)·T_PCLKB1
+```
 
-| rate | word | code | crystal | MCLK | = |
+Canonical simulation across all 16 codec words (PCLKB1 period 8):
+`code=7 → T_a=128`, `code=3 → 64`, `code=1 → 32`, `code=0 → 16`,
+`code=11 → 192`, `code=5 → 96` ticks. The gateware therefore fixes
+the **PCLKB1-relative** law only. The old absolute statement
+`MCLK = crystal/(code+1) = 128·fs` assumed what physically drives
+`R11C11_IA` (and an off-chip ×2 source); it is not a gate-validated
+absolute frequency. If the board's `R11C11_IA` is later measured to
+be twice a family crystal, the familiar 128·fs arithmetic follows as
+a board-level consequence, not a netlist fact. No separate GT00
+input exists in the decoded V1.1 clock tree.
+
+#### 20.10.3 V1.1 per-rate pad behavior, restored DSD clocks, and the passthrough pads
+
+Canonical per-rate results for all 16 codec words:
+
+- **PCM pads:** `R10C1_OB` and `R1C10_OB` both equal `'a'` for b5=0;
+  with b5=1 (705.6k/768k) both switch to PCLKB1 (period 8; for code 0
+  this is 2×`'a'`). `R10C1_OA` and `R1C10_OA` both equal `'a'`/64
+  (period `64·T_a`). `R2C20_OA = PCLKB1` (period 8).
+  `R11C11_OB=b6`, `R7C20_OB=~b6`.
+- **External-clock router pads:** `R6C1_IOC` is an IOBUF driving
+  `R7C1_IB` gated by control state (`R6C1_A2 = LUT4_cc00(R7C1_IB,
+  R4C11_Q3)`; static 0 with `R7C1_IB=0`). `R1C11_OA` selects between
+  `R7C20_IA` and `R7C1_IB` paths (`R1C11_A0 = R4C12_Q2 ?
+  LUT4_ee22(R7C20_IA,R7C10_Q0,R7C20_F0) :
+  LUT4_0a0a(R7C1_IB,R4C11_Q3)`); with both input pads low in the
+  canonical stock stimulus it is static 0. An externally generated
+  clock can enter/exit here, but it is not the divider's own clock.
+
+**DSD behavior restored (the old "DSD retraction" is withdrawn):**
+the earlier claim that the DSD/DCK machinery was dormant/undriven was
+an artifact of omitting the row-7 LSR-inverted banks and the active-low
+reset. With all 5 LSR-inverted banks corrected:
+
+| word | DSD | `R10C1_OB` | `R1C10_OB = R7C10_Q0` | `R6C20_IOG` | `R6C20_IOH = R7C11_Q3` |
 |---|---|---|---|---|---|
-| 44.1k | `0x07` | 7 | 45.1584 | 5.6448 | 128fs |
-| 48k | `0x47` | 7 | 49.152 | 6.144 | 128fs |
-| 88.2k | `0x03` | 3 | 45.1584 | 11.2896 | 128fs |
-| 96k | `0x43` | 3 | 49.152 | 12.288 | 128fs |
-| 176.4k | `0x01` | 1 | 45.1584 | 22.5792 | 128fs |
-| 192k | `0x41` | 1 | 49.152 | 24.576 | 128fs |
-| 352.8k | `0x00` | 0 | 45.1584 | 45.1584 | 128fs |
-| 384k | `0x40` | 0 | 49.152 | 49.152 | 128fs |
-| 32k | `0x4B` | 11 | 49.152 | 4.096 | 128fs |
-| 64k | `0x45` | 5 | 49.152 | 8.192 | 128fs |
-| 705.6k/768k | `0x20`/`0x60` | — | 2× crystal | 90.3168/98.304 | 128fs |
+| `0x080` | DSD64 | static high (DC) | period 128 ticks = PCLKB1/16 | period 64 = PCLKB1/8 | period 1024 = PCLKB1/128 |
+| `0x081` | DSD128 | static high | period 64 = PCLKB1/8 | period 32 = PCLKB1/4 | period 512 = PCLKB1/64 |
+| `0x0A0` | DSD256 | static high | period 32 = PCLKB1/4 | period 16 = PCLKB1/2 | period 256 = PCLKB1/32 |
+| `0x0A1` | DSD512 | static high | period 16 = PCLKB1/2 | period 8 = PCLKB1/1 | period 128 = PCLKB1/16 |
 
-**GT00 = 2× family crystal (90.3168/98.304 MHz) is triangulated three
-ways**: it is the only rate that makes the divide law 128fs at all
-rates; the GCLKT_2 pad's fabric feeds crystal-clocked samplers
-(meaningful only for a clock asynchronous to / faster than the
-crystal); and V1.3's rPLL generates exactly ×2. In V1.1 that doubled
-clock must come from **off-chip** (a board doubler or the older
-companion generation); V1.3 brings it on-chip.
+`R6C20_IOG` toggles at twice the frequency of `R1C10_OB`; `R6C20_IOH`
+period is 8× `R1C10_OB` period. During DSD `R10C1_OA`/`R1C10_OA` are
+static 0, `R2C20_OA` remains PCLKB1, and `R11C11_OB`/`R7C20_OB` =
+b6/~b6 (`0/1` for stock DSD words). `R4C10_Q0` toggles at the
+`R7C10_Q0` period; `R4C10_Q1` is static except DSD512 observed 1.
+Periods are unchanged between `dff_init=True/False`; only static
+phase/levels can differ.
 
-#### 20.10.3 V1.1 per-rate pad behavior, the DSD retraction, and the passthrough pad
+The physical board endpoint of `R10C1_OB`/`R1C10_OB` as the
+ES9038PRO MCLK is still a board-level unknown; these are clock-output
+candidates, not a netlist proof of which pad reaches the DAC.
 
-Simulated pad table (validated scenario): MCLK pads `R10C1_OB`/
-`R1C10_OB` = `'a'` in PCM (crystal/(code+1)); the b5 lane puts 2×
-crystal on the pad (128fs at the 16× rates); code 0 leaves it at
-crystal. `R10C1_OA`/`R1C10_OA` = `'a'`/64 (a slow auxiliary output);
-`R2C20_OA` = the 2× clock. `R1C11_OA` is a pure **external-clock
-router**: in PCM it passes the clock on input pad `R7C1_B` (gated
-off in spdif mode, where the same clock reroutes out `R6C1_IOC`);
-in DSD it passes a pad-`R7C20` clock. This is the pad that made the
-2026-12-09 model read "the 3000 sits series in the MCLK path": an
-externally generated clock *can* enter and exit — but the §20.10.2
-law plus the device logs show the DAC's MCLK in V1.1 is the
-divider's own output.
-
-**DSD retraction:** the DSD/DCK machinery's enable nets are undriven
-in the recovered netlist, and with the corrected simulator **no
-polarity of those enables produces a toggling DCK**. The earlier
-"DCK = crystal/16, /8, /4, /2 for DSD64/128/256/512 ⇒ 45.1584 MHz"
-reading is **retracted** as a mid-settle artifact. Consequence: the
-crystal inference rests on the PCM law alone (it holds), and in V1.1
-the DSD clocks most plausibly come from outside this fabric (the
-image's DSD bank is dormant — its enables are board-driven).
-
-#### 20.10.4 V1.3: the rPLL and the new word — law pinned by the tables, gate path characterized
+#### 20.10.4 V1.3: the rPLL, the new word, gate-validated divider and pads
 
 V1.3's 12-bit word (fields decoded from the sender at
-`0x80353bc4..0x80353bf8`, verified): `[2:0]` lane/mode base, `[6:3]`
-= **f7 divisor code**, `[7:8]` = f6/e6 output-config bits, `[9]` =
-**f5 48k-family flag** (moved inside the word from V1.1's output
-pads), `[11:10]` = f4. Every one of the 13 active-table rates fits
-**`MCLK = crystal/(f7+1)`**, with **f7=4 selecting the raw 2× clock**
-(90.3168/98.304 MHz) — zero exceptions (device-view table in
-§20.11):
+`0x80353bc4..0x80353bf8` and verified against the capture chain):
+`[2:0]` lane/mode base, `[6:3]` **f7 divisor code**, `[8:7]` **e6
+output-config bits** (`b7=e6[0]`, `b8=e6[1]`), `[9]` **b9/e5
+48k-family flag**, `[11:10]` block-capture control. Active table A
+(`codec_type=3`, `signal_type=0`, `0x8041e204`) stock words:
 
-| rate | word | f5 | f7 | crystal/(f7+1) or 2× | = |
+| rate | word | b9 | f7 | e6 | F6 ratio (PCLKB1-relative) |
 |---|---|---|---|---|---|
-| 44.1k | `0x09D` | 0 | 3 | 11.2896 | **256fs** |
-| 48k | `0x29D` | 1 | 3 | 12.288 | 256fs |
-| 88.2k | `0x00D` | 0 | 1 | 22.5792 | 256fs |
-| 96k | `0x20D` | 1 | 1 | 24.576 | 256fs |
-| 176.4k | `0x185` | 0 | 0 | 45.1584 | 256fs |
-| 192k | `0x385` | 1 | 0 | 49.152 | 256fs |
-| 352.8k | `0x1A5` | 0 | 4 | 90.3168 (2×) | 256fs |
-| 384k | `0x3A5` | 1 | 4 | 98.304 (2×) | 256fs |
-| 32k | `0x2AD` | 1 | 5 | 8.192 | 256fs |
-| 64k | `0x215` | 1 | 2 | 16.384 | 256fs |
-| DSD64 | `0x08F` | 0 | 1 | 22.5792 | **8×fs** |
-| DSD128 | `0x007` | 0 | 0 | 45.1584 | 8×fs |
-| DSD256 | `0x1A7` | 0 | 4 | 90.3168 (2×) | 8×fs |
+| 44.1k | `0x09D` | 0 | 3 | 1 | PCLKB1/16 |
+| 48k | `0x29D` | 1 | 3 | 1 | PCLKB1/16 |
+| 88.2k | `0x00D` | 0 | 1 | 0 | PCLKB1/8 |
+| 96k | `0x20D` | 1 | 1 | 0 | PCLKB1/8 |
+| 176.4k | `0x185` | 0 | 0 | 3 | PCLKB1/4 |
+| 192k | `0x385` | 1 | 0 | 3 | PCLKB1/4 |
+| 352.8k | `0x1A5` | 0 | 4 | 3 | PCLKB1/2 (f7=4 bypass) |
+| 384k | `0x3A5` | 1 | 4 | 3 | PCLKB1/2 (f7=4 bypass) |
+| 32k | `0x2AD` | 1 | 5 | 1 | PCLKB1/24 |
+| 64k | `0x215` | 1 | 2 | 0 | PCLKB1/12 |
+| DSD64 | `0x08F` | 0 | 1 | 1 | PCLKB1/8 |
+| DSD128 | `0x007` | 0 | 0 | 0 | PCLKB1/4 |
+| DSD256 | `0x1A7` | 0 | 4 | 3 | PCLKB1/2 (f7=4 bypass) |
 
-The spdif lane's f7 codes give 512fs for the standard rates; 705.6k
-and 768k exist only there (f7=4 → still integer). V1.3's codec lane
-drops 705.6/768k and DSD512 entirely.
+The 12-stage shift chain is clocked on `R5C20_IB`; `R2C20_IB` rising
+edge latches: b0→`R7C17_Q1`, b1→`R3C13_Q0` (DSD flag),
+b2→`R5C15_Q3`, b3→`R3C16_Q4`, b4→`R3C17_Q2`, b5→`R4C17_Q0`,
+b6→`R4C16_Q4`, b7→`R7C16_Q2`, b8→`R8C15_Q3`, b9→`R8C15_Q2`.
+`stop()=RESET 0 → spi_write(word) → start()=RESET 1` is the firmware
+choreography (§20.11).
 
-Sim-validated layers (full-protocol model, all 13 words load
-correctly): the 12-stage shift register and its chain order; the
-capture architecture (f7 bits 1:1 into four DFFs, the **f7==4
-bypass detector** `R3C17_LUT4_1` → `R3C17_Q1` gating the LB01-domain
-registers — rises exactly for 352.8k/384k/DSD256); the lane decode
-(`R4C15_LUT4_1` drives the `R10C1_IOA/IOB` output-enables; lane 5
-drives the PCM pad, the simulated DSD lane tristates it); and the
-output-pad census (`R10C1_IOA` = registered `R7C14_Q4`, the
-PCM-lane MCLK output candidate — the positional counterpart of
-V1.1's `'a'` pad, which retroactively confirms V1.1's MCLK-pad
-identification; `R7C1_OA` = live word bit 0, a PCM/DSD mode flag to
-the board).
+**Capture/FSM equations:**
 
-**The recovery wall (characterized, not hand-waved):** a full
-gate-level validation of the V1.3 law is **not achievable from the
-current netlist** — 39 raw combinational SCCs reduce to 4 functional
-cycles (3 repaired with evidence: the ALU I0 addend pins aliased to
-same-tile SUMs — provably a decode artifact, since the system had two
-fixpoints; and one P-LUT I3 aliasing, repaired by tracing the
-dataflow), **370 DFFs with undecoded clocks** (including the
-modulation feedback registers), **4 never-driven segment carry-ins**
-(the machine is addend-paced, not carry-paced — driving them changes
-nothing), and the **f7 influence cone provably dead-ends** in a
-differential sim (the machine's active toggle set is bit-identical
-for different f7 words; the word-independent pad period in sim is a
-recovery artifact, not a design property). The CE-gated generator
-banks are frozen under every strap assignment tried — the ÷3/÷6 taps
-(64k/32k) are not in the live machine as recovered. What the law
-rests on instead: the 13/13-rate table pin, the spdif cross-check,
-the V1.1 gate-level precedent, and the measured tap menu
-{÷1,2,4,8,16,32 of crystal} + the 2×-raw bypass on the top carry.
-Closing it gate-level requires an apycula fix for the local-mux pip
-table (systematic I0/I1 aliasing), the lost clock pips, and the four
-lost carry drivers.
+- `R3C17_Q1 = (f7==4)` (`f7==4` bypass detector).
+- `R4C16_F3 = F7 | F6 | (Q2 xor Q4)` (general form; after startup
+  with Q2=Q4=0 this reduces to the earlier b3|b4|b6 view).
+- `R4C15_F5 = ~R3C17_Q1 & ~R4C16_F3`; effective CE of the six
+  CE-inverted prescaler DFFs is `~R3C17_Q1`.
+- `R4C15_Q0` is DFFNPE on negedge LB01, `D=~Q0`, `CE=F5`, async
+  PRESET=LB11 (inverted); `R4C15_Q4` is DFFNCE D=1, CE=1,
+  CLEAR=LB11 (inverted), and becomes 1 after reset.
+- `R4C15_LUT4_6` exact: `~Q4 ? 1 : (LB01 ? (Q1|Q0) : (~Q1 & Q0))`;
+  after Q4=1: `F6=Q0` for f7≠4, `F6=LB01` for f7=4.
+- `R3C13_LUT4_2.F = F6 & ~R3C13_Q0` = main clock `TRBDCLK0`; PCM
+  Q0=0 passes F6, DSD Q0=1 stops the main clock.
+- `R4C17_LUT4_6.F = b1 & ~F6` = DSD branch `BRBDCLK0`.
+
+**Corrected divider law** (PCLKB1 period 8; LB01 = PCLKB1/2, period
+16): `T_F6 = T_LB01` for f7=4, otherwise
+`T_F6 = 2·(f7+1)·T_LB01 = 4·(f7+1)·T_PCLKB1`; equivalently
+
+```
+F6 = PCLKB1/2             (f7=4)
+F6 = PCLKB1/(4·(f7+1))    (f7≠4)
+```
+
+Canonical stock simulation (`canon13.json/txt`, all 13 words):
+`R4C15_F6` and `R3C13_F2` periods are 192 (32k f7=5), 128 (44.1/48
+f7=3), 96 (64k f7=2), 64 (88.2/96/DSD64 f7=1), 32 (176.4/192/DSD128
+f7=0), 16 (352.8/384/DSD256 f7=4) ticks, 50% duty in PCM. The old
+table-pinned V1.3 `256·fs` / `crystal/(f7+1)` law was not
+gate-validated and is withdrawn; the corrected gateware law is
+PCLKB1-relative.
+
+**Main machine and DSD gating:** the main domain (156 DFFs, 142 live
+after full startup) starts once completion latch `R8C13_Q0` asserts
+(~t=4067 for 32k). In PCM, `R7C14_Q4 = 64·T_F6`; the six-bit high
+counter (`R7C12_Q2..Q5`, `R7C13_Q0/Q1`) and low counter
+(`R7C14_Q0..Q4`) divide as a binary chain from the main clock. In DSD
+the main clock `F6 & ~R3C13_Q0` stops, `R8C13_Q0` remains 0 and the
+main machine stays frozen; the DSD branch (`R5C15_Q0` period
+`2·T_F6`, `R5C17_Q5` period `16·T_F6`) runs separately.
+
+**Corrected V1.3 pad/OEN map** (canonical full-window results; OEN
+active high = Hi-Z):
+
+| pad | data source | PCM | DSD | OEN |
+|---|---|---|---|---|
+| `R10C1_IOA` | `R7C14_Q4` | `64·T_F6` slow aux | Hi-Z | `R4C15_F1`=`b1` |
+| `R10C1_IOB` | `R4C15_F6` | `T_F6` (main-divider clock) | Hi-Z | same (`b1`) |
+| `R1C10_IOB` | `R3C13_F3` | equals `F6` (same period/edges) | equals `R5C15_Q0` (`2·T_F6`) | `R3C13_F1=0` observed (driven) |
+| `R1C10_OA` | `R1C10_A0` | slow `64·T_F6` (phase = `R7C13_Q1` in checked cases; pad LUT depends on `R8C13_Q0`/`R7C13_Q1`) | static 0 | driven |
+| `R6C20_IOG` | `R4C15_F3=~F6` | Hi-Z | driven, period `T_F6` | `R4C19_Q3=~b1` |
+| `R6C20_IOH` | `R5C17_Q5` | Hi-Z | driven, period `16·T_F6` | `R4C19_Q2=~b1` |
+| `R2C20_OA` | `R5C15_F2=R8C15_OF6` | e6=0: LB01 (PCLKB1/2); e6=1: `R8C15_Q0` (PCLKB1/4); e6=3: rPLL CLKOUT (`2·PCLKB1` in harness); e6=2 (not stock): `R8C16_Q0` branch | same mux | driven |
+| `R11C11_OB` | `R8C15_Q2` | `b9` | `b9` | driven |
+| `R7C20_OB` | `R7C15_Q0` | `~b9` | `~b9` | driven |
+| `R7C1_OA` | `R4C19_Q0` | 1 for all stock words | 1 for all stock words | driven |
+| `R6C1_IOC` | `R6C1_A2` | 1 observed with `R7C1_IB=0` (depends on `R7C1_IB`) | same | driven |
+| `R4C20_OA` | `R7C16_F4` | 0 observed | 0 observed | driven |
+| `R1C11_OA` | `R7C16_F7` | 0 observed | 0 observed | driven |
+| `R11C16_OA` | `R8C16_F1` | 0 observed | 0 observed | driven |
+
+In particular, **`R10C1_IOA` is not MCLK**: it is the slow
+`64·T_F6` auxiliary in PCM and Hi-Z in DSD. `R10C1_IOB` is the
+main-divider clock candidate (PCM only); `R1C10_IOB` is another
+active clock output in both modes; `R2C20_OA` carries the `e6` mux
+output and reaches the rPLL only in the `e6=3` configuration. The old
+claim `R7C1_OA = live word bit 0` is corrected: it is `R4C19_Q0`,
+observed 1 for all stock words.
+
+**Table E / expB1 counterfactuals** (`canon13_cf.json/txt`): the
+firmware's internal table E PCM words use larger f7 codes (for
+example 32k f7=11, 44.1/48 f7=7, 64k f7=5, 88.2/96 f7=3,
+176.4/192 f7=1, 352.8/384 f7=0), doubling `T_F6` relative to stock:
+384 (32k), 256 (44.1/48), 192 (64k), 128 (88.2/96), 64 (176.4/192),
+32 (352.8/384) ticks. The expB1 patch (PCM e7 fields only) produces
+the same doubled `T_F6` periods while DSD words stay stock
+(64/32/16 ticks). This matches the observed expB1 half-speed playback
+and shows the f7 divider output paces the chain; it does not by itself
+establish an absolute 128fs/256fs label.
 
 #### 20.10.5 What this means for the sound question
 
-Three concrete, version-anchored deltas on the clock path, all
-feeding an ES9038PRO running **clock-direct** (reg 13 = `0xC0`,
-§16.3):
+Gate-validated clock-path facts:
 
-1. **MCLK synthesis**: V1.1's MCLK is a pure division of a doubled
-   crystal — division cannot add phase noise. V1.3's MCLK path runs
-   through the GW1N-1's rPLL with **VCO = 16×FCLKIN** — a
-   synthesized MCLK whose spectral quality is that of the FPGA's
-   analog PLL, not of the crystal. The rPLL's actual jitter is
-   unmeasured here — a strong mechanism candidate for "rougher,
-   messier highs", not a proof.
-2. **MCLK/fs ratio of the f7 output**: V1.1 codec lane = 128·fs;
-   V1.3 = 256·fs (uniformly) — a chain-level fact pinned by the rate
-   tables. **Its DAC-level interpretation is conditional** (device
-   round 1, §24.7): the expB1 experiment halved the f7 divisor and
-   playback ran at half speed — the f7 divider output paces the
-   **entire chain, the I2S interface included**, not just a DAC-side
-   MCLK/OSR knob. Under the confirmed "M-IF" model (§24.9), V1.3's
-   interface clocks are themselves FPGA-divider-paced, so the ratio
-   is not testable or changeable from V1.3 software; V1.1's `'a'`
-   128·fs output is plausibly the SoC AIC's master/reference clock,
-   and the datasheet's synchronous condition (MCLK = 128·FSR + DPLL
-   bypass) describes the V1.1 *system* design. Whether V1.1's DAC
-   itself saw 128fs or a 256fs-class MCLK needs the board netlist or
-   a scope (§31).
-3. **Both are integer dividers** — no fractional spur content in
-   either version; the difference is source quality and ratio, not
-   fractional mess.
+1. **Same PCLKB1-relative divider ratio on stock PCM.** V1.1 code and
+   V1.3 f7 correspond as `code = 2·f7+1` for f7=0,1,2,3,5
+   (f7=4 ↔ code 0 bypass). Thus V1.1
+   `'a' = PCLKB1/(2·(code+1))` and V1.3
+   `F6 = PCLKB1/(4·(f7+1))` (or PCLKB1/2 for f7=4) are **equal in
+   PCLKB1-relative frequency at every stock PCM rate** (44.1/48,
+   88.2/96, 176.4/192, 352.8/384, 32k, 64k). The old uniform V1.3
+   "256·fs vs V1.1 128·fs" claim is therefore withdrawn as a
+   gate-validated fact; both versions' divider gates have the same
+   ratio to the clock entering at `R11C11_IA`.
+2. **The rPLL is not in the F6 divider path.** V1.3's rPLL output is
+   selected only to `R2C20_OA` for the `e6=3` word case; it does not
+   feed `F6`. `R10C1_IOA` is a slow auxiliary, not MCLK. V1.3 adds
+   an active DSD branch (`R1C10_IOB`/`R6C20_IOG`/`R6C20_IOH`) and a
+   changed pad set, while both generations remain integer dividers
+   (no fractional spur generation in the gateware).
+3. **Board-level endpoint is required before claiming audio MCLK.**
+   The netlist does not say which of `R10C1_IOB`, `R1C10_IOB`, or
+   `R2C20_OA` physically reaches the ES9038PRO MCLK pin, nor what
+   drives `R11C11_IA` (crystal vs 2× oscillator vs board mux), nor the
+   DLLDLY phase setting, nor rPLL jitter/scope behavior, nor the board
+   use of the DSD/aux pads and reset mapping. Consequently:
+   - if the audio MCLK endpoint is the PCM divider output
+     (`R10C1_IOB` or `R1C10_IOB`), both versions are direct PCLKB1
+     divider paths and the rPLL is not in the MCLK path;
+   - if the endpoint is `R2C20_OA`, the rPLL is selected only for the
+     `e6=3` words (176.4/192, 352.8/384, DSD256), not uniformly for
+     every rate;
+   - no claim that V1.3's audio clock is uniformly "rPLL-synthesized"
+     or has a uniform different fs ratio can be made from the
+     gateware alone.
 
-**The device-test verdict (§24.7–§24.9)**: the audible harshness is
-the **phase noise of the synthesized domain** reaching a clock-direct
-modulator — confirmed by the monotone DPLL-bandwidth response — and
-the broadband exposure is worse than "MCLK synthesis" alone, because
-V1.3's *entire* audio chain (interface clocks included) runs in that
-domain. The structural fix is the V1.1 image + driver-cluster
-transplant (§25), device-verified; the register-level mitigation is
-the A2l set (§24.9), shipped as the default on the settings firmwares
-(§29).
-
-The pad-level routing also changed wholesale (V1.3: `R10C1_OA/OB`
-and `R1C10_OB` became IOBUFs, the `R7C1_B` input path is gone,
-`R1C11_OA` no longer a passthrough) — V1.3 *generates* where V1.1
-*routed*.
+The device-test observations (§24.7–§24.9) remain the listening
+record, but their causal attribution is qualified by these
+board-level unknowns. In particular, expB1's half-speed result is
+consistent with the gate-validated doubling of `T_F6` in table E/expB1
+and confirms that the f7 divider output paces the whole chain (the
+M-IF effect); attributing the V1.3 harshness specifically to rPLL
+phase noise or to a uniform fs-ratio change requires the actual board
+MCLK endpoint and a scope/jitter measurement. The pad-level routing
+also changed (V1.3 adds IOBUFs and extra outputs; V1.1's external
+passthrough pads are not preserved identically), so V1.3 generates
+where V1.1 also routed external clocks.
 
 #### 20.10.6 Reproduction
 
+The canonical corrected harness lives in the uncommitted lab notebook
+(`docs/fpga_research.md`) and `/tmp/opencode/`:
+
 ```sh
-python3 dps-l2/analysis/tools/hbc_decode.py V1.1 /tmp/v11.txt   # semantic dump
-python3 dps-l2/analysis/tools/hbc_run.py     # V1.1 scenario runner (validated law)
-python3 dps-l2/analysis/tools/hbc_run13.py   # V1.3 protocol/capture model
-# validated scenario: GB10 spines = crystal (4 ticks), GT00 = 2x crystal,
-#   R5C20_F0 = const1, CIN0 = crystal
+# scan all slice-bearing chipdb tile types (12/13/14) for CE/LSR inversion
+nix develop --accept-flake-config /tmp/opencode/dpsl2-hbc/apycula-dev \
+  -c python3 /tmp/opencode/scan_banks_all.py
+python3 /tmp/opencode/canon13.py       # V1.3 13 stock words
+python3 /tmp/opencode/canon13_cf.py    # V1.3 table E / expB1
+python3 /tmp/opencode/canon11.py       # V1.1 16 codec words
 ```
+
+`dps-l2/analysis/tools/hbc_run.py` and `hbc_run13.py` are retained as
+historical scripts but are **not** authoritative after the
+CE/LSR/all-ALU/bitstream-routing corrections.
 
 ### 20.11 The command protocols (both generations, fully decoded)
 
@@ -3153,23 +3281,25 @@ records, G carries 11 + 2 string bytes):
 | B (ct1) | `0x8041e26c` | `328` | `118` | `318` | `290` | `088` | `288` | `000` | `200` | `020` | `220` | `088` | `000` | `020` |
 | C (ct2) | `0x8041e2d4` | byte-identical to B, all 13 records |  |  |  |  |  |  |  |  |  |  |  |  |
 | D (ct4) | `0x8041e33c` | `228` | `018` | `218` | `210` | `008` | `208` | `000` | `200` | `020` | `220` | `008` | `000` | `020` |
-| **E (ct5) — firmware-internal 128·fs variant** | `0x8041e3a4` | `258` | `038` | `238` | `228` | `018` | `218` | `008` | `208` | `180` | `380` | `018` | `188` | `180` |
+| **E (ct5) — internal alternate (old "128·fs" label; doubles `T_F6` vs stock, §20.10.4)** | `0x8041e3a4` | `258` | `038` | `238` | `228` | `018` | `218` | `008` | `208` | `180` | `380` | `018` | `188` | `180` |
 | F (ct6) | `0x8041e40c` | `2d8` | `0b8` | `2b8` | `2a8` | `098` | `298` | `088` | `288` | `080` | `280` | `088` | `080` | `080` |
 | G (spdif, 11 entries) | `0x8041e474` | `210` | `008` | `208` | — | `000` | `200` | `020` | `220` | `020` | `220` | (+705.6k `020`, 768k `220`) |  |  |
 
 The **e7 (MCLK divisor) columns are IDENTICAL in A/B/C/D** for all
 shared rates — PCM {5,3,3,2,1,1,0,0,4,4}, DSD {1,0,4} — the tables
 differ only in the e6 output-config bits and which DSD entries
-exist. **Table E is the 128·fs table** (e7 = {11,7,7,5,3,3,1,1,0,0}
-for 32k→384k) — the source of experiment B1's values (§24.4). G's
-705.6k/768k entries **alias** 352.8k/384k (identical data bytes) —
-the command cannot distinguish them; latent, unreachable unless
-something records 16×-rate spdif.
+exist. **Table E is the internal alternate divisor table** (e7 =
+{11,7,7,5,3,3,1,1,0,0} for 32k→384k), historically called the
+"128·fs" table; corrected gateware shows its PCM f7 codes double
+`T_F6` relative to stock A (§20.10.4) — the source of experiment
+B1's values (§24.4). G's 705.6k/768k entries **alias** 352.8k/384k
+(identical data bytes) — the command cannot distinguish them; latent,
+unreachable unless something records 16×-rate spdif.
 
 **Words actually transmitted, stock V1.3 (codec lane, in-range mode
 5, DSD mode 7)** — and what the experiment images send (§24):
 
-| rate | stock word | expB1 word (128·fs) |
+| rate | stock word | expB1 word (table-E f7; doubles `T_F6`) |
 |---|---|---|
 | 32k | `0x2AD` | `0x2DD` |
 | 44.1k | `0x09D` | `0x0BD` |
@@ -3715,6 +3845,16 @@ work. §24.1–§24.6 are the design and build record as executed;
 the confirmed model that §25 (the transplant) and §29 (the settings
 layer) then act on.
 
+> **Reader note (2026-12-19 gateware correction, §20.9–§20.10.5).**
+> The listening observations in §24.7–§24.10 are preserved as recorded.
+> The absolute `128·fs`/`256·fs` labels and the claim that the audio
+> clock uniformly traverses the rPLL were later found not to be
+> gate-validated: on stock PCM both versions have the same
+> PCLKB1-relative divider ratio, and the rPLL reaches only `R2C20_OA`
+> on `e6=3` and is not in the `F6` path. Causal attribution of the
+> observed harshness to rPLL phase noise is therefore conditional on
+> the physical board MCLK endpoint and a scope check.
+
 ### 24.1 The two testable mechanisms
 
 - **A — re-enable the ES9038PRO jitter eliminator** (reg 13 →
@@ -3724,11 +3864,13 @@ layer) then act on.
   phase noise reaching a clock-direct modulator, this filters it.
   Cheap and decisive either way: smoothing ⇒ phase-noise mechanism
   confirmed; no change ⇒ the MCLK/fs ratio is the suspect (→ B1).
-- **B1 — move the codec lane to 128·fs** (the V1.1 ratio), keeping
-  the rPLL: a 10-byte kernel-data patch of the active table's PCM
-  `e7` bytes to the firmware's own sanctioned 128·fs divisor codes
-  (from its internal table E, §20.11). MCLK = crystal/(e7+1) = 128·fs
-  for all PCM rates; DSD and spdif untouched.
+- **B1 — move the codec lane to the table-E f7 codes** (the design
+  was called "128·fs" before the gateware correction): a 10-byte
+  kernel-data patch of the active table's PCM `e7` bytes to the
+  firmware's internal table E codes (§20.11). Corrected gateware
+  (§20.10.4) shows these values double `T_F6` relative to stock for
+  all PCM rates, explaining the observed half-speed pacing; DSD and
+  spdif untouched.
 - (B2 — flipping the table-case load immediate to select table E —
   is **disqualified**: a full A→E swap also changes the DSD e7 codes
   (E's {3,1,0} vs A's {1,0,4} → DSD DCK 4·fs regression). C — the
@@ -4132,9 +4274,10 @@ a builder invariant.
    `set_samplerate`; table A left intact anyway; the only other
    reference in the span — the spdif setter's printk string
    @`0x8041e4cc` — lies outside the hosted range and is preserved).
-   The V1.1 table's own e7-codes confirm the chain law at a glance:
-   e.g. 352.8 kHz carries divisor code 0 (xtal/1 ≈ 128·fs) where
-   V1.3's table A carries 4 (2× bypass = 256·fs).
+   The V1.1 table's own divisor codes match the corrected
+   PCLKB1-relative law at a glance: e.g. 352.8 kHz carries code 0
+   (`'a' = PCLKB1/2`) where V1.3's table A carries f7=4
+   (`F6 = PCLKB1/2`), the same ratio (§20.10.2/§20.10.4).
 
 ### 25.3 The patch manifest (all verify-then-write)
 
@@ -6627,8 +6770,12 @@ fact directly):
 - §TL;DR and §13.5: the "leading suspect" ranking replaced by the
   device-confirmed model (phase noise confirmed, IIR = details knob,
   M-IF, C1, the two-firmware answer).
-- §20.10.5: the 128→256·fs "modulator OSR" reading replaced by the
-  chain-pacing fact + the M-IF interpretation.
+- §20.9/§20.10: gate-level corrections folded in (all-tile CE/LSR
+  inversion, all-15 V1.3 hadder ALUs, bitstream clock routing, restored
+  V1.1 DSD clocks, corrected V1.3 divider law and pad map); old
+  recovery-wall / uniform 128→256·fs / rPLL-in-MCLK claims replaced by
+  the PCLKB1-relative law + chain-pacing fact, with board endpoint and
+  jitter left explicitly unknown (§20.10.5).
 - §15.3/§15.5: the NOS stage-1/stage-2 table claims replaced by the
   §26.2 FIR-table truth (the mod's 2-tap unity pulse over stock's
   designed 8-phase pulse; stage-2 = the +0.9359 pair).
@@ -6846,16 +6993,15 @@ Open:
 - [ ] **Board**: settle whether any SA2000/MAX V CPLD is populated
       (re-check around the DAC / under shields, or probe the
       `JTAG_*` pins with a logging firmware) — §20.12.
-- [ ] **Low-priority gate/scope confirmations** (static work done;
-      these close the last inference chains): lane-7 (this device's
-      actual DSD lane) pad behavior in the V1.3 gateware sim; the
-      ÷12 tap at gate level (frozen banks); an apycula fix for the
-      local-mux pip table / lost clock pips / lost carry drivers —
-      the single prerequisite for a V1.3 sim as strong as V1.1's
-      (§20.10.4); a scope capture of the SPI words + MCLK **and
-      BCLK/LRCK** pins on V1.1 vs V1.3 (now also the direct
-      M-256/M-IF discriminator and the definitive C1 before/after
-      record); the crystal pair confirmation.
+- [ ] **Board/scope confirmations** (gateware divider/pad behavior
+      is now validated after the CE/LSR/all-ALU/routing corrections,
+      §20.10): physical board endpoint of the audio MCLK among
+      `R10C1_IOB`/`R1C10_IOB`/`R2C20_OA`; physical source/frequency
+      and DLLDLY phase config of `R11C11_IA`; a scope capture of the
+      SPI words + MCLK **and BCLK/LRCK** pins on V1.1 vs V1.3 (the
+      definitive M-256/M-IF and rPLL-in-path discriminator); rPLL
+      jitter/scope behavior; board use of DSD/aux pads and reset
+      mapping; crystal pair confirmation (§20.10.5).
 - [X] ~~**Future features, in rough order**: custom-FIR personalities
       — **designed** (§26.4): eight kernels in
       `mod/gen_fir_personalities.py`, the userspace-push route
