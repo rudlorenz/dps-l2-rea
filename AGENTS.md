@@ -15,7 +15,11 @@ images, extracted artifacts, mod sources and device log mirrors.
 - **Never commit without explicit approval.** Ask first, every time,
   including for files under `dps-l2/`.
 - New firmware images go in `dps-l2/firmware/custom/` (e.g.
-  `update_<version>.upt`).
+  `update_<version>.upt`). Tracked there: the current pair, the 205
+  pair (the campaign lineage base the audit's rootfs delta is
+  measured against + the C1 chain's output), and the vendor 204
+  base (the C1 builder's input) — superseded pairs are untracked
+  once their round ships (the report is the record).
 - `dps-l2/` is mostly untracked by design, with tracked exceptions:
   `dps-l2/firmware/` (Git LFS for `.upt` images) and `dps-l2/mod/`
   (the dpsmod sources and build flow); `dps-l2/analysis/` is
@@ -32,10 +36,14 @@ images, extracted artifacts, mod sources and device log mirrors.
   `modules/tests.nix`): the scale-dialog regression harness **with
   the fake-ES9038PRO model** (the mod's `sh()` scripts execute in
   full and their chip-level end state is asserted — report §29.9/
-  §29.10 — plus the keymap read() translation + SD-recheck runtime
+  §29.10; the readback model uses the DEVICE-captured no-padding
+  format since §29.12, plus the boot-reapply step scenarios:
+  adopt-a-pick / cancel-on-Standard / the bounded retry budget —
+  and the keymap read() translation + SD-recheck runtime
   scenario, §29.11), the init-script battery (`tests/init_scripts.sh` —
-  S92/S93/S89adb/S95/hiby_player.sh unmodified in a rebased sandbox
-  root), the generator golden check (`tests/fir_gen_check.py`,
+  S38/S92/S93/S89adb/S95/hiby_player.sh unmodified in a rebased sandbox
+  root; the battery derives S92's VER from the script itself), the
+  generator golden check (`tests/fir_gen_check.py`,
   including the dB response model vs the spec table), the
   **real-shell fir.sh gate** (`tests/fir_shell_check.py`,
   `checks.fir-shell`: the emitted scripts run under real dash against
@@ -46,7 +54,8 @@ images, extracted artifacts, mod sources and device log mirrors.
   `libdpsmod_trace.c`'s settings block **or its FIR emit** (a
   slot-call bug of the 2026-12-16 crash class fails the check; the
   §29.10 byte-register class is caught by the fake chip + the
-  golden check).
+  golden check; the §29.12 readback-literal class is caught by the
+  fake chip's device-format strings).
 - **Firmware images are LFS content — invisible to nix**: the
   shipped-pair audit is a LOCAL script,
   `nix develop -c bash tests/firmware_audit.sh` (ISO integrity,

@@ -14,7 +14,7 @@ through a real dash, with $T pointed at a FIFO node, and asserts:
     (second dump built without the TESTNODE seam: the scripts differ
     ONLY in that line)
   - the closing volume restore arrives at the amixer stub exactly as
-    `cset name='ES9038_PRO Digital Filter' 9` (word-splitting intact)
+    `cset name='ES9038_PRO Digital Filter' 10` (word-splitting intact; the absent-state IIR default is 50 kHz since §29.12)
   - the script header carries the build marker
 
 The expected stream is computed from the tables embedded in
@@ -145,7 +145,7 @@ print("== the script text ==")
 for i in range(7):
     st = open(os.path.join(mod1, f"fir_{i}.sh")).read()
     sp = open(os.path.join(mod2, f"fir_{i}.sh")).read()
-    if st.startswith("#!/bin/sh\n# libdpsmod build 206r2: FIR personality apply"):
+    if st.startswith("#!/bin/sh\n# libdpsmod build 206r3: FIR personality apply"):
         ok(f"{NAMES[i]}: the script header carries the build marker") if i == 0 else None
     else:
         fail(f"{NAMES[i]}: script header wrong")
@@ -184,8 +184,10 @@ for i in range(7):
     # Filter' are SHELL syntax - the stub receives the name as ONE argv
     # word, which is exactly what the real amixer cset parses
     lines = open(amixer_log).read().splitlines()
-    if lines == ["-q cset name=ES9038_PRO Digital Filter 9"]:
-        ok(f"{NAMES[i]}: the closing cset reaches amixer as one name word + value 9")
+    # 206r3 (§29.12): with no iir state file the cset is 9 + the stock
+    # default IIR 50 kHz (idx 1) = 10 (206r2's absent default was 47.44 -> 9)
+    if lines == ["-q cset name=ES9038_PRO Digital Filter 10"]:
+        ok(f"{NAMES[i]}: the closing cset reaches amixer as one name word + value 10 (the 206r3 stock-default IIR)")
     else:
         fail(f"{NAMES[i]}: amixer invocation wrong: {lines!r}")
 

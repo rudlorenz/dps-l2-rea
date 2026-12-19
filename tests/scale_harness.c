@@ -190,7 +190,12 @@ static void fake_test_write(int reg, int val)
 static void fake_test_read(int reg)
 {
     if (fake_rails)
-        fake_printk("es9038_i2c_read  index:%d,data:0x%02X", reg, chip[reg]);
+        /* 206r3 (§29.12): the device-captured format - the kernel prints the
+         * value %X-style with NO zero padding ("data:0x5" engaged, "data:0x0"
+         * clear).  The 206r2 model's %02X and the mod's literal "data:0x05"
+         * matched EACH OTHER but not the silicon - the shared assumption the
+         * 206r2 flash session caught. */
+        fake_printk("es9038_i2c_read  index:%d,data:0x%X", reg, chip[reg]);
     else
         fake_printk("es9038_i2c_read  index:%d i2c transfer error (NACK)", reg);
 }
@@ -543,6 +548,7 @@ static int stub_data_set(int key, int val)         { LOG("lg_system_data_set(%d,
 
 /* ---------------- event helper ---------------- */
 struct ev { int pad; int phase; int code; };
+static void write_state(const char *name, const char *val);  /* defined with the scenarios; main seeds state too */
 static void press(int phase, int code)
 {
     struct ev e = { 0, phase, code };
@@ -612,6 +618,7 @@ int main(void)
     put_trampoline(T_TV_7C,    stub_tv_7c);
 
     printf("== scale_open(9) IIR ==\n");
+    write_state("iir", "0");   /* 206r3: absent now means the stock 50 (idx 1) - seed 47.44 so the full-range walk stays 0->1->2->3 */
     CHECK(scale_open(9) == 1, "scale_open(9) must report opened");
     CHECK(scale_active == 1, "scale_active after open");
     CHECK(build_cb_was_called == 1, "the open must run the build callback exactly once");
@@ -1135,11 +1142,11 @@ static void fake_chip_scenario(void)
     chip[13] = dcache[13] = 0;
     reg13_apply();
     fake_drain_testnode();
-    CHECK(chip[13] == 0xE0, "reg13: the defaults (jit on, dither off, thd off) = 0xE0");
+    CHECK(chip[13] == 0xC0, "reg13: the 206r3 absent-state defaults (jit/dith/thd all off) = 0xC0, the stock value");
     write_state("dith", "1");
     reg13_apply();
     fake_drain_testnode();
-    CHECK(chip[13] == 0x60, "reg13: dither on clears bit 7 (active-low)");
+    CHECK(chip[13] == 0x40, "reg13: dither on clears bit 7 (jit stays off - the 206r3 stock default)");
     unlink(MODDIR "/dith");
     write_state("iir", "2");
     iir_apply(2);
@@ -1172,7 +1179,7 @@ static void reapply_scenario(void)
     CHECK(n_i2c_tries == 0, "nothing was even attempted on the chip");
 
     /* a stale readback must never confirm: poison fir37 first */
-    write_state("fir37", "es9038_i2c_read  index:37,data:0x05 (STALE LINE)");
+    write_state("fir37", "es9038_i2c_read  index:37,data:0x5 (STALE LINE)");
     irq_fixture(120);                            /* the first stream starts */
     CHECK(fir_reapply_tick(3, &base) == 0, "rails still down: apply NACKs, verify fails");
     CHECK(chip[37] == 0x00, "the engagement did not land");
@@ -1180,7 +1187,7 @@ static void reapply_scenario(void)
         char b[256] = {0};
         FILE *f = fopen(MODDIR "/fir37", "r");
         if (f) { size_t n = fread(b, 1, sizeof b - 1, f); (void)n; fclose(f); }
-        CHECK(!strstr(b, "data:0x05"), "the stale fir37 line was overwritten by the fresh readback");
+        CHECK(!strstr(b, "STALE"), "the stale fir37 line was overwritten by the fresh readback");
         CHECK(strstr(b, "error") || !b[0], "the fresh readback shows the NACK (no false confirm)");
     }
 
@@ -1194,6 +1201,51 @@ static void reapply_scenario(void)
     CHECK(fir_reapply_tick(3, &base) == 0, "no further edge: no re-apply (the loop's exit)");
     CHECK(firchar_state() == 3, "the firchar state survives the reapply");
 
+    printf("== 206r3: the step - a mid-wait pick is adopted, never stomped ==\n");
+    fake_chip_reset(1);
+    fake_set_ch1(0x30); fake_set_ch2(0x2A);
+    irq_fixture(200);
+    unsigned long b2 = audio_irq_sum();
+    int cur = 3, fails2 = 0;               /* the loop's adopted value: the boot state */
+    firchar_write(5);                      /* the user picks ZOH in the menu mid-wait */
+    irq_fixture(210);                      /* an audio edge */
+    CHECK(fir_reapply_step(&cur, &b2, &fails2) == 0, "the adopt tick skips the in-flight edge (the pick's own apply stands)");
+    irq_fixture(220);                      /* the next audio edge */
+    CHECK(fir_reapply_step(&cur, &b2, &fails2) == 1, "the next edge applies + verifies the adopted pick");
+    CHECK(cur == 5, "the loop's character follows the state file (not the boot snapshot)");
+    CHECK(fake_ram_is(5), "the ADOPTED personality was uploaded");
+    CHECK(firchar_state() == 5, "the apply never rewrote the state file (the 206r2 pick-revert bug)");
+
+    printf("== 206r3: the step - Standard cancels the boot apply (the DF-pick race) ==\n");
+    fake_chip_reset(1);
+    irq_fixture(300);
+    unsigned long b3 = audio_irq_sum();
+    firchar_write(3);                      /* boot: Deep Soft pending, rails not up yet */
+    int cur3 = 3, fails3 = 0;
+    firchar_write(0);                      /* a Digital Filter pick resets firchar (filt_apply) */
+    irq_fixture(310);                      /* playback starts: the edge the 206r2 loop applied at */
+    CHECK(fir_reapply_step(&cur3, &b3, &fails3) == -1, "Standard cancels the boot apply");
+    CHECK(n_i2c_writes == 0, "no upload happened at the edge (the stale value never applies)");
+    CHECK(firchar_state() == 0, "the state stays Standard - chip, file and rows agree");
+
+    printf("== 206r3: the step - a never-verifying session is BOUNDED ==\n");
+    fake_chip_reset(0);                    /* the rails never come up: every apply NACKs */
+    irq_fixture(400);
+    unsigned long b4 = audio_irq_sum();
+    firchar_write(2);                      /* NOS Mild pending */
+    int cur4 = 2, fails4 = 0, rc4 = 0, steps4 = 0;
+    while (steps4++ < 30) {                /* the 206r2 loop would spin for 24 h here */
+        irq_fixture(400 + steps4 * 10);    /* an audio edge every second */
+        rc4 = fir_reapply_step(&cur4, &b4, &fails4);
+        if (rc4) break;
+    }
+    CHECK(rc4 == -1, "the never-verifying session ends");
+    CHECK(fails4 == FIR_REAPPLY_MAX, "exactly FIR_REAPPLY_MAX unverified applies");
+    CHECK(steps4 <= FIR_REAPPLY_MAX + 1, "the loop gave up after the budget, not 24 h");
+    CHECK(firchar_state() == 2, "the state file untouched through the give-up");
+    firchar_write(0);                      /* leave the state clean */
+    fake_rails = 1;                        /* 206r3: this scenario used to end rails-down and NACK every later chip write */
+
     printf("== malformed state files clamp (no OOB label reads) ==\n");
     write_state("firchar", "abc");
     CHECK(firchar_state() == 0, "garbage firchar clamps to Standard");
@@ -1204,10 +1256,10 @@ static void reapply_scenario(void)
     CHECK(row_label(14) == firchar_row_lbl[0], "row 14's label safe with a garbage state");
     unlink(MODDIR "/firchar");
     write_state("dpll", "999");
-    CHECK(row_label(10) == dpll_row_lbl[3], "out-of-range dpll falls back to the default entry");
+    CHECK(row_label(10) == dpll_row_lbl[0], "out-of-range dpll clamps to the stock default 15");
     unlink(MODDIR "/dpll");
     write_state("iir", "42");
-    CHECK(row_label(9) == iir_lbl[0], "out-of-range iir clamps");
+    CHECK(row_label(9) == iir_lbl[1], "out-of-range iir clamps to the stock default 50");
     unlink(MODDIR "/iir");
 }
 
@@ -1578,13 +1630,13 @@ static void scrobble_cmd_scenario(void)
     chip[13] = dcache[13] = 0;
     row_enter_dispatch(11);
     fake_drain_testnode();
-    CHECK(chip[13] == 0xC0, "row 11: jit off (bit 5 clear) = 0xC0");
+    CHECK(chip[13] == 0xE0, "row 11: the first tap turns jit ON (absent = Off, the 206r3 stock default) = 0xE0");
     row_enter_dispatch(12);
     fake_drain_testnode();
-    CHECK(chip[13] == 0x40, "row 12: dither on (bit 7 clear) = 0x40");
+    CHECK(chip[13] == 0x60, "row 12: dither on (bit 7 clear) = 0x60");
     row_enter_dispatch(13);
     fake_drain_testnode();
-    CHECK(chip[13] == 0x00, "row 13: thd on (bit 6 clear) = 0x00");
+    CHECK(chip[13] == 0x20, "row 13: thd on (bit 6 clear) = 0x20");
     row_enter_dispatch(13);                       /* rapid repeat tap */
     CHECK(flag_state(MOD13_THD, 0) == 1, "the 300 ms debounce: one action per tap");
     unlink(MOD13_JIT); unlink(MOD13_DITH); unlink(MOD13_THD);
@@ -1593,8 +1645,8 @@ static void scrobble_cmd_scenario(void)
     stub_fail_images = 1;
     usleep(450 * 1000);                           /* clear scale_open's 400 ms debounce */
     row_enter_dispatch(9);
-    CHECK(iir_state() == 1, "row 9 fallback: the IIR cycle ran (0 -> 1)");
-    CHECK((dcache[7] & 0x06) == (1 << 1), "the IIR cave folded 50 kHz into reg 7");
+    CHECK(iir_state() == 2, "row 9 fallback: the IIR cycle ran (50 -> 60, the 206r3 default)");
+    CHECK((dcache[7] & 0x06) == (2 << 1), "the IIR cave folded 60 kHz into reg 7");
 
     /* row 10's fallback: the DPLL sub-list */
     row_enter_dispatch(10);

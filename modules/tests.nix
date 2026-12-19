@@ -278,6 +278,7 @@
         }
         ''
           ${pkgs.shellcheck}/bin/shellcheck -s sh \
+            ${../dps-l2/mod/overlay/etc/init.d/S38_00_dpsmod_reset} \
             ${../dps-l2/mod/overlay/etc/init.d/S89adb} \
             ${../dps-l2/mod/overlay/etc/init.d/S92_00_dpsmod} \
             ${../dps-l2/mod/overlay/etc/init.d/S93_scrobbled} \

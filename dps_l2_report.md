@@ -1432,8 +1432,13 @@ sysfs attributes on its i2c device (attr table at `0x804ee670`;
 names `debug` and `es9038_test`, mode 0x80 — handlers disassembled):
 
 - `echo N > <dir>/es9038_test` (N decimal) → **live chip register
-  read-back**; prints `es9038_i2c_read  index:N,data:0xNN` to dmesg
+  read-back**; prints `es9038_i2c_read  index:N,data:0xN` to dmesg
   unconditionally (read path `0x8034b51c` → i2c read `0x802e5144`).
+  ➠ **Corrected in place (§29.12, the 206r2 device session)**: the
+  value prints `%x`-style with NO zero padding (`index:37,data:0x5`
+  engaged, `data:0x0` clear) - the "0xNN" two-digit reading here was
+  the assumption the 206r2 verify literal was built on, and the chip
+  answered `0x5` forever unconfirmed.
 - `echo N VV > <dir>/es9038_test` → raw hex register write,
   bypassing the driver's cache (avoid unless deliberate).
 - `echo on > <dir>/debug` → sets the driver debug flag
@@ -2497,8 +2502,8 @@ not reach `lv+0x6c`.
   forward) for screen-level decisions; the `+0x8c` tail for
   row-level ones (the event words are at `+4`/`+8`).
 - **Verify a register change**: `echo N > es9038_test` (a
-  live read, printks `es9038_i2c_read index:N,data:0xNN` to
-  dmesg); harvest with `dmesg | tail >> /data/mod/dpsmod.log`
+  live read, printks `es9038_i2c_read  index:N,data:0xN` to
+  dmesg - no zero padding, §29.12's correction); harvest with `dmesg | tail >> /data/mod/dpsmod.log`
   between marker lines (debug builds ship this in both
   workers).
 - **Decompile more**: the reusable Ghidra project lives at
@@ -5903,9 +5908,15 @@ the reapply now watches `/proc/interrupts` for the first audio DMA
 activity (the same `pdma_desc`/`jz-asoc-aic` signal scrobbled's
 playback detector rides, 1 s proc reads, ≤ 24 h budget), lets the
 stream-start re-sync land, applies, and **verifies** through the
-single-field reg-37 readback (`es9038_i2c_read index:37,data:0x05`
-parsed from dmesg via a state file), retrying at the next activity
-edge if the chip was not reachable yet. The engagement is now
+single-field reg-37 readback (the dmesg line parsed via a state
+file), retrying at the next activity edge if the chip was not
+reachable yet. ➠ **Corrected in place (§29.12)**: this build's
+verify required the literal substring `data:0x05`, but the kernel
+prints `%x` without zero padding - the chip answers `index:37,
+data:0x5`, the literal never matched, and the loop re-applied the
+boot-time character at every audio edge for its full 24 h budget
+(the "~10 s hiby_ref stomping" of the first 206r2 flash). 206r3
+value-parses the hex after `data:0x` instead. The engagement is now
 audible *on the first track of every boot* — inherent to a
 RAM-volatile FIR with a userspace-only apply route (the kernel-NOS
 reapply at t+6 always had the same property) — but reliable.
@@ -6100,7 +6111,7 @@ passed three consecutive standalone runs on the fixed binary.
   pattern and the reg-7 merge cave; the NACK window (rails down =
   nothing lands); the **boot-reapply state machine** driven tick by
   tick through `fir_reapply_tick()`/`fir_verify_engaged()` (no
-  activity → no apply; first edge → apply + `data:0x05` confirm;
+  activity → no apply; first edge → apply + the readback confirm;
   rails-down edge → no false confirm, a stale `fir37` never
   confirms; success → no re-apply; malformed `firchar`/`dpll`/
   `iir` state files clamp); **picker edges** (wrap both ways,
@@ -6351,6 +6362,133 @@ assessment): the true thread races (click vs reapply) stay
 device-only, and on-chip/audio behavior needs the device.
 Everything else on that gap list is now gated host-side.
 
+### 29.12 The 206r2 flash session catches the wall's own blind spot — 206r3 (2026-12-19, third session)
+
+The first 206r2 flash (with `adbon` on the card, both clocks listened
+to) validated the round-5 fixes — scrobbler (row 15 → the alive line,
+the 30 s rule), row 1's NOS marker while a character is engaged, the
+PREV wrap — and delivered the first *correctly-uploaded* character
+auditions ever (206's uploads were the §29.10 scramble). It also
+caught two defects no host gate could have caught, plus confirmed the
+factory-reset behavior:
+
+**A. The ~10 s reapply loop.** Every ~10 s of playback the sound went
+silent for a moment and returned with a slight on-ramp, and whatever
+character was picked in the row-14 menu was reverted to the boot-time
+one (hiby_ref). Root cause, three layers deep in the 206r2 boot
+reapply:
+
+1. **The verify literal.** The kernel's one-field read prints the
+   value `%x`-style with no zero padding: `es9038_i2c_read
+   index:37,data:0x5`. The 206r2 verify required the literal
+   substring `data:0x05` — never matchable, so the loop retried at
+   every audio edge for its full 24 h budget. The §16.6-documented
+   format (`0xNN`, two digits) was the shared assumption, and the
+   harness's fake chip **modeled the same wrong string**, which is
+   exactly why the wall stayed green: the fake and the verify agreed
+   with each other and not with the silicon. On-device diagnosis was
+   one `cat /data/.dpsmod/fir37` (the verify's readback scratch) plus
+   a live `echo 37 > $T; dmesg | tail` — and a `/dev/kmsg` injection
+   (a fake `index:37,data:0x05` line winning the verify's
+   `tail -n 1` race) proved the mechanism by stopping the loop cold.
+2. **The boot-time snapshot.** The loop read `firchar_state()` once
+   at boot and applied that value forever — menu picks (and the
+   Digital Filter pick's firchar reset, `filt_apply`) were stomped at
+   the next audio edge. The owner's stress scenario — pick a
+   character, reboot, change the Digital Filter before the first
+   track — is the sharpest form: the loop applies the stale value
+   at the first stream, leaving chip and both rows disagreeing for
+   the whole session.
+3. **The state rewrite.** Worse, the loop's `fir_apply(fv)` call
+   re-wrote the boot-time value *into the state file* on every
+   cycle, actively reverting the user's pick in the file too.
+
+**B. Factory reset does not reset the homebrew settings** — and the
+reason is a shell quirk. HiBy's reset is flag-driven (app menu →
+`/data/recovery_all` → next boot's `S39_recovery` →
+`/usr/bin/recovery_all.sh` → wipe → reboot), but both of the vendor
+wipe's removal passes skip dotfiles (`rm -rf /data/*` and the
+`ls /data/` loop), and the 206 rename `/data/mod` → `/data/.dpsmod`
+made the state dir reset-proof *by accident* — the pre-206 plain
+`/data/mod` **would** have been wiped. Confirmed on-device: the
+recovery boot's reapply thread was still applying the pre-reset
+character (`grep -c "mod version 50 installed" boot.log` = 1 — the
+S92 fresh-install branch never re-ran across the reset).
+
+**C. Volume observations were the characters themselves.** "Standard
+sounds a bit louder than hiby_ref" and "Deep Soft is considerably
+quieter" match the modeled responses (hiby_ref −0.57 dB @ 20 kHz,
+Deep Soft −0.69/−1.60/−3.00 dB @ 10/15/20 kHz) — and the
+volume registers read back clean and uniform (`20..23 =
+data:0x16`, no mute residue). The mute-plus-onramp of an apply is
+the script's own discipline; the 2–3 s pre-mute pause is UI
+close/rebuild + shell spawn latency (`usleep` exists on-device).
+
+**Build 206r3** (one delta from 206r2; kernels byte-identical to
+the device-proven pair as always):
+
+- `.so` VER 50 (md5 `629645f65ee0fec46ec4bb6b7308bf1c`): the verify
+  value-parses the hex after `data:0x` (== 5, padding-independent);
+  the loop's per-second decision is extracted as
+  `fir_reapply_step()` — re-reads the state every call (adopts
+  mid-wait picks, cancels on Standard), bounds failed-verify applies
+  at `FIR_REAPPLY_MAX` = 5 (was 24 h); the tick applies through the
+  new `fir_apply_only()` and never touches the state file.
+- Absent-state defaults align to the **stock image** (the owner's
+  call): the IIR row shows and boot-applies **50 kHz**
+  (`iir_state()` absent-default 0 → 1; the kernel patch-0 cache
+  default stays 0x40 and the boot reg-7 merge moves it to 0x42),
+  the DPLL row displays **15** (the A2l-era "1" default retired),
+  the JET row displays **Off** (stock reg 13 = 0xC0), and every
+  Digital Filter pick re-asserts the saved IIR through the merge
+  (the kernel's NOS-exit path writes reg 7 with the patch-0 ori 0x40
+  regardless of the row state — a latent 206-era inconsistency now
+  closed .so-side).
+- **New `S38_00_dpsmod_reset`**: runs before S39, watches the same
+  `recovery_all` flag, and wipes the state dir — factory reset now
+  resets the homebrew settings on every reset path, with zero vendor
+  files touched (the SD mirrors keep the logs and scrobble history).
+- S92 VER 51 (`dpsmod 2.0.6`), `scrobbled` 1.5 **unchanged**
+  (`feca0105…`).
+
+Images: `update_13_206r3.upt` md5 `7ad4267176b6d49bf0b90fc2461ce311`,
+`update_11_206r3.upt` md5 `915e9a63fff55340a06bf88ea58ec40a`,
+rootfs `a94fbcfe4de1eb92bda44ed4d7871311`. The rootfs delta vs the
+flashed 206 = the 6 changed files of 206r2 (the `.so` hardlink pair,
+`scrobbled`, S92, S93, S89adb, S95) **plus the new S38** (7 members
+changed + 1 new, audited).
+
+The wall grew with it: the fake chip's readback now emits the
+device-captured no-padding strings (the shared-assumption fix), and
+the harness drives `fir_reapply_step` through four new scenarios —
+adopt-a-mid-wait-pick (and never rewrite the state), Standard
+cancels at the edge (the owner's DF-pick race, no stale apply),
+the never-verifying session bounded at exactly `FIR_REAPPLY_MAX`
+applies, and the absent/out-of-range default clamps re-anchored to
+the stock values. The init battery gained the S38 section (flag
+wipe, flag preserved for S39, fresh no-op, stop no-op, rcS
+ordering) and became version-agnostic (`S92VER` derived from the
+script). All 14 flake checks + both audit modes green.
+
+Postponed with the owner's blessing: the `zoh8`/`apod_long` silicon
+probes (the ready-made scripts sit ready; a 208-or-later candidate),
+the scrobbler work, and the BT stack (the 207 round per the
+agreed plan).
+
+**Image cleanup (the owner's call, same session)**: the superseded
+custom images — the early experiments (`update_1`/`update_2`, the
+§24 pairs, reproducible from the tracked `build_exp_upt.py`) and the
+206/206r2 pairs — were untracked from git; the repo now carries the
+205 pair (the campaign lineage base + the C1 chain's output), the
+vendor 204 base (the C1 builder's input), and the 206r3 pair only.
+The audit re-anchored with it: the rootfs delta is now measured
+against the shipped 205 pair (the cumulative 206-campaign delta =
+exactly the 9 campaign files, every one reproducible from tracked
+overlay/build sources, plus the new S38), and the `--rebuild` gate
+rebuilds the WHOLE campaign delta from source onto the 205 base
+(the overlay's `keymap-example.txt` was restored to its shipped
+CRLF form so the rebuild is byte-faithful).
+
 ## 30. Verification ledger
 
 ### 30.1 Carried from revision 3 (the 2026-12-13 merge)
@@ -6577,6 +6715,21 @@ byte-unchanged, and the full audit incl. `--rebuild` and all 14
 flake checks are green. §5's tool inventory rows and the §24/
 §25/§29.5 tool paths corrected in place per the convention.
 
+**Third session (2026-12-19, §29.12)**: the 206r2 flash validated
+round 5 and caught the wall's own blind spot — the fake chip and
+the verify shared the same wrong readback format (`data:0x05`,
+two digits; the kernel prints `data:0x5`), so the boot reapply
+looped for its 24 h budget stomping picks, and the factory reset
+turned out not to touch dotfile state dirs at all. 206r3 shipped
+the same day: the verify value-parses, the loop re-reads/adopts/
+cancels with a 5-apply budget and never rewrites the state file,
+the absent-state defaults align to the stock image, and the new
+S38 wipes mod state on the vendor reset flag. `.so` VER 50
+(`629645f6…`), S92 VER 51, `scrobbled` unchanged; the pair
+`7ad42671…`/`915e9a63…`, rootfs `a94fbcfe…`. §16.6/§25
+readback-format claims and the §29.9 verify description corrected
+in place per the convention.
+
 ### 30.3 Repository layout and state at this revision
 
 The campaign is committed as a **single commit on top of `master`**
@@ -6646,39 +6799,33 @@ Open:
       flash happens before v2's dialog validation, that item
       collapses into the 206 checklist (206 contains v2's entire
       rootfs plus everything else).~~
-- [ ] **User: flash + validate build 206r2** (§29.9/§29.10 — the
-      rebuilt pair, `.so` VER 49 / S92 50 / `scrobbled` 1.5
-      (md5 `feca0105…`),
-      `update_13_206r2.upt` md5 `d47f0f5b…` /
-      `update_11_206r2.upt` md5 `c5ab853d…`; supersedes the
-      flashed 206 pair cleanly — kernels identical; the v2 scale
-      dialogs fold in here if not yet done): step 0 is `adbon` on
-      the SD card (adb is default-off, `BUILD_206_DEBUG.md`); then
-      the round-5 fixes specifically — **the FIR pick during
-      playback** (must apply with a ~1 s mute and *keep playing*;
-      no stuck mute until track change), **the first-track
-      engagement** (the character becomes audible ~1-2 s into the
-      first track after every boot — expected by design, the
-      reg-37 readback confirms `0x05`), **the scrobbler** (row 15
-      toggle → `boot.log`'s `scrobbled alive after start` line, the
-      30 s rule, `<SD>/.dpsmod/scrobbled.log`'s v1.5 start line,
-      and — if the device fs's inotify is dead — the `watchdog
-      caught a DB change the watch missed` line), and **row 1's
-      "NOS" marker** while a character is engaged (re-pulled on the
-      FIR picker close). **§29.10's byte-register fix means the
-      characters are heard as designed for the FIRST time** — the
-      206 build's uploads landed scrambled, so a listen across the
-      safe six (NOS Pulse / Mild / Soft / ZOH / Deep Soft / HiBy
-      Ref) is now a meaningful check, not a repeat of the earlier
-      auditions. Then the carried items: the §29.7 wrap
-      (row 0 → the Scrobbler row 15, window 9..15, every re-entry),
-      the scale dialogs, the rename migration (`boot.log` lines,
-      keymap survives; the old SD `dpsmod` folder is a known
-      leftover, left in place by decision), and the adb gate
-      (`adbon`/`adboff`). The owner's pre-r2
-      `<SD>/.dpsmod/boot.log` + `scrobbled.log` from the flashed 206
-      are still wanted — they pin which scrobbler branch round 5
-      hit.
+- [X] **User: flash + validate build 206r2** (§29.9/§29.10) — done
+      2026-12-19: round 5 validated (scrobbler, NOS marker, PREV
+      wrap; the first correct character auditions) and the session
+      caught the §29.12 defects (the ~10 s reapply loop, the
+      factory-reset non-wipe). Superseded by 206r3 below.
+- [ ] **User: flash + validate build 206r3** (§29.12 — `.so`
+      VER 50 (`629645f6…`), S92 VER 51, `scrobbled` 1.5
+      (`feca0105…`, unchanged), `update_13_206r3.upt` md5
+      `7ad4267176b6d49bf0b90fc2461ce311` / `update_11_206r3.upt`
+      md5 `915e9a63fff55340a06bf88ea58ec40a`; kernels identical
+      to the device-proven pair): step 0 `adbon` on the card; then
+      the round-6 fixes specifically — **a FIR pick during
+      playback must stick** (no ~10 s revert, the loop is bounded
+      and state-following), **the first-track engagement** with the
+      verify now confirming (reg 37 readback `data:0x5` — the
+      loop should apply ONCE and exit; no repeat mutes), **the
+      DF-pick race** (pick a character, reboot, change the Digital
+      Filter before the first track → nothing applies at the first
+      stream, row 14 shows Standard), **factory reset resets the
+      homebrew settings** (rows land on stock: DF Fast Min-Phase,
+      IIR 50, DPLL 15, JET/Dither/THD Off, FIR Standard, Scrobbler
+      Off, stock keymap — and the SD mirrors keep the logs), and
+      the **absent-state displays** on a fresh boot (IIR 50, DPLL
+      15, JET Off). The `zoh8`/`apod_long` probes and the §32.5 BT
+      captures ride along whenever convenient (postponed to 208+
+      and 207 respectively).
+
 - [ ] **Suspend/resume + rate-change coherence** with settings
       applied (44.1 ↔ 48 ↔ DSD) — expected to pass (the resume burst
       re-writes the cache); the zero-build NOS-suspend/resume

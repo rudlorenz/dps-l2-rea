@@ -1,0 +1,31 @@
+#!/bin/sh
+# DPS-L2 mod (build 206r3, report §29.12): factory-reset coherence.
+# The vendor factory reset is flag-driven: the app menu writes
+# /data/recovery_all, and the NEXT boot's S39_recovery runs
+# /usr/bin/recovery_all.sh (wiping /data - keeping usrlocal_media.db in
+# its mode-1 arg - then rebooting).  Our /data/.dpsmod survived that
+# wipe BY ACCIDENT: both of the vendor script's removal passes skip
+# dotfiles (the /data/ glob and the `ls /data/` loop), and the 206
+# rename /data/mod -> /data/.dpsmod is what made the homebrew settings
+# reset-proof (pre-206, the plain /data/mod dir WAS wiped - the
+# 206r2 device session proved the dotdir survival on silicon).
+# This script runs BEFORE S39 (S30 mounts /data first) and consumes the
+# same flag: wipe the mod state so a factory reset also resets the
+# homebrew settings.  The flag file itself is left for S39 - the
+# vendor path is untouched.  The SD mirror dirs keep the logs and the
+# scrobble history (user data, not settings).  After the wipe the next
+# boot's S92 fresh-install branch recreates the state dir, exactly
+# like a fresh flash.
+# NOTE: rcS stops running init scripts at the first one that exits
+# non-zero - this script must always exit 0.
+M=/data/.dpsmod
+case "$1" in
+  start)
+	if [ -f /data/recovery_all ] && [ -d "$M" ]; then
+		rm -rf "$M"
+	fi
+	;;
+  stop|restart|reload)
+	;;
+esac
+exit 0

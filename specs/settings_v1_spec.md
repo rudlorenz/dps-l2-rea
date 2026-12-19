@@ -8,11 +8,18 @@ Appendix B. Companion summary: `docs/sota_report.md` §V26.
 
 | Setting | Surface | Values | Image default |
 |---|---|---|---|
-| IIR bandwidth | **scale dialog** (DSD-Gain style, settings v1.1) | 47.44 / 50 / 60 / 70 kHz → Digital Filter values 9/10/11/12 | 47.44 (reg7 0x40) |
-| DPLL bandwidth | **scale dialog** (DSD-Gain style, settings v1.1) | 15 / 10 / 5 / 1 / Off → `Set Dpll` 15/10/5/1/0 | 1 (reg12 0x1A) |
-| Jitter Eliminator | cycle row, On/Off | reg13 bit5 (1 = on) | On (reg13 0xE0) |
+| IIR bandwidth | **scale dialog** (DSD-Gain style, settings v1.1) | 47.44 / 50 / 60 / 70 kHz → Digital Filter values 9/10/11/12 | **50 (reg7 0x42)** — the stock V1.3 image value since 206r3 (was the forced 47.44, the mod author's "V1.1 sound"; the kernel patch-0 cache default stays 0x40 and the boot reg-7 merge moves it to 0x42 when no pick exists) |
+| DPLL bandwidth | **scale dialog** (DSD-Gain style, settings v1.1) | 15 / 10 / 5 / 1 / Off → `Set Dpll` 15/10/5/1/0 | **15 (reg12 0xFA, the stock cache)** — displayed since 206r3 (the row previously displayed the A2l-era 1; the boot apply was always conditional and stays so) |
+| Jitter Eliminator | cycle row, On/Off | reg13 bit5 (1 = on) | **Off (reg13 0xC0, stock)** — since 206r3 (previously displayed On) |
 | Dither | cycle row, On/Off | reg13 bit7 (**0 = on**, active-low) | Off |
 | THD Compensation | cycle row, On/Off | reg13 bit6 (**0 = on**, active-low) | Off |
+
+⚠ **206r3 (§29.12)**: the absent-state defaults above were aligned
+to the **stock image** by the owner's decision — a factory reset and
+a fresh flash both land on stock now, and every Digital Filter pick
+re-asserts the saved IIR through the reg-7 merge (the kernel's
+NOS-exit path writes reg 7 with the patch-0 ori 0x40 regardless of
+the row state).
 | `Set Dpll` readback | kernel get patch (default on) | `amixer cget` returns the true last-set value | — |
 
 ⚠ **Polarity correction** (datasheet reg13, verified §V26): bits [7]
@@ -447,9 +454,9 @@ callback, `cur()` (initial highlight), `apply(i)`:
   → `amixer -q cset name='ES9038_PRO Set Dpll' 15|10|5|1|0`.
   (Drop the filter instance's `TR_DATA_SET(33, i)` for this one —
   DPLL has no sysdata key; its persistence is the state file.)
-- state: `/data/mod/dpll` (decimal 0..15; **absent = 1**, the A2l
-  image default — write it only when the user picks), `cur()` reads
-  it; optionally cross-check `amixer cget` (true value after H4).
+- state: `/data/mod/dpll` (decimal 0..15; **absent = 15**, the stock
+  V1.3 cache since 206r3 — write it only when the user picks), `cur()`
+  reads it; optionally cross-check `amixer cget` (true value after H4).
 - everything else (adapter swap, row-bound 0 poke, cache clear,
   router wrap, `picker_show` repaint, v12.3 opening-release
   swallow, close/restore sequence) is instance-agnostic — reuse as-is.
@@ -461,14 +468,14 @@ Clone `iir_case_worker`'s shape (300 ms debounce, title update via
 (reg 13 has no kcontrol — that's what H2 is for):
 
 - state files `/data/mod/jit`, `/data/mod/dith`, `/data/mod/thd`
-  (`0`/`1` = the **displayed** On/Off; absent = image defaults:
-  jit On, dith Off, thd Off).
+  (`0`/`1` = the **displayed** On/Off; absent = the stock image
+  defaults since 206r3: jit Off, dith Off, thd Off — reg 13 = 0xC0).
 - any of the three writes the **full** [7:5] pattern (the MERGE13
   fold takes the byte's [7:5] verbatim, preserves [4:0]):
 
 ```c
 int b = (dith == 0 ? 0x80 : 0) | (thd == 0 ? 0x40 : 0) | (jit ? 0x20 : 0);
-/* defaults compose to 0xE0 = the A2l image default */
+/* 206r3 absent defaults compose to 0xC0 = the stock image value */
 FILE *f = fopen(TESTNODE, "w");
 if (f) { fprintf(f, "13 0x%X", b); fclose(f); }
 ```

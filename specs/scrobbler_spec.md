@@ -2,7 +2,9 @@
 
 Status: **shipped in build 206, hardened in build 206r2** (report
 §29.8 + the round-5 root-cause §29.9 — `.so` VER 49 / S92 VER 50
-together with the FIR feature, `update_13_206r2`/`update_11_206r2`;
+together with the FIR feature (`update_13_206r3`/`update_11_206r3` is
+the current pair, §29.12; the superseded 206/206r2 image pairs were
+untracked from git at the owner's call);
 `scrobbled` 1.3 → 1.4 → **1.5**). Part A and Part B both landed in
 the 206 delta; the host semantic battery is
 `dps-l2/mod/scrobbler/host_test.sh` (wired as `nix flake check`'s

@@ -1,15 +1,5 @@
 # Build 206r2 — field debug guide (for a remote agent with adb access)
 
-> The companion record: `dps_l2_report.md` §29.8 (the build), §29.6/§29.7
-> (the two previous device-round root causes), `specs/fir_personality_spec.md`,
-> `specs/scrobbler_spec.md`, `specs/settings_v1_spec.md`. This file is the
-> *practical* debugging aid: expected states, the failure hypotheses in
-> priority order, and the adb commands to decide between them. It assumes
-> the repo is available (for `nix flake check` and source reading) but
-> nothing else.
-
-# Build 206r2 — field debug guide (for a remote agent with adb access)
-
 > The companion record: `dps_l2_report.md` §29.8 (the 206 build) and
 > **§29.9 (device round 5 — the stuck-mute/scrobbler/reapply root
 > causes this build fixes)**, `specs/fir_personality_spec.md`,
@@ -23,10 +13,10 @@
 
 | item | value |
 |---|---|
-| `update_13_206r2.upt` | md5 `d47f0f5b893e24821db85c0c0cc1aef1` (1.3-clock kernel `80012db2…`, device-proven since 205) |
-| `update_11_206r2.upt` | md5 `c5ab853dd44e03e6c4949400fdd40708` (C1 1.1-clock kernel `032fdad1…`, device-proven since 205) |
+| `update_13_206r3.upt` | md5 `7ad4267176b6d49bf0b90fc2461ce311` (1.3-clock kernel `80012db2…`, device-proven since 205) |
+| `update_11_206r3.upt` | md5 `915e9a63fff55340a06bf88ea58ec40a` (C1 1.1-clock kernel `032fdad1…`, device-proven since 205) |
 | kernels | **byte-identical to the shipped v2/206 pair** — any boot-level failure is not this build's kernel |
-| rootfs delta vs the flashed 206 | `.so` (VER 49, both hardlinked copies), `scrobbled` 1.5, `S92_00_dpsmod` (VER 50), `S93_scrobbled`, + the shellcheck touch-ups to `S89adb`/`S95_dpsmark` (report §29.11) — nothing else (audited) |
+| rootfs delta vs the flashed 206 | the 206r2 set — `.so` (VER 50), `scrobbled` 1.5, `S92_00_dpsmod` (VER 51), `S93_scrobbled`, `S89adb`/`S95_dpsmark` — **plus the new `S38_00_dpsmod_reset`** (report §29.12) — nothing else (audited) |
 | state dir | **`/data/.dpsmod`** (SD mirror `<SD>/.dpsmod`; the old `<SD>/dpsmod` is a harmless leftover, deliberately left in place — nothing has written it since 206) |
 | adb | **OFF by default** (see below) |
 
@@ -51,6 +41,40 @@ regs 33–36 LSB-first = the kernel's own loader sequence; **the
 characters are heard as designed for the first time on this
 build** — a listen across the safe six is a meaningful check, not
 a repeat of the earlier (scrambled) auditions.
+
+## What 206r3 fixes over the flashed 206r2 (report §29.12)
+
+Found by the 206r2 flash session:
+
+- **The ~10 s reapply loop** — the reg-37 verify required the
+  literal `data:0x05` but the kernel prints `data:0x5` (no zero
+  padding), so the boot loop re-applied the boot-time character at
+  every audio edge for up to 24 h, stomping menu picks. 206r3
+  value-parses the readback, re-reads the picked state every
+  second (picks and the Digital Filter pick's reset always win),
+  cancels on Standard, bounds failed verifies at 5 applies, and
+  never rewrites the state file. Expect: **one** apply ~1–2 s into
+  the first track, confirmed via `data:0x5`, then silence from the
+  loop.
+- **Factory reset now resets the homebrew settings** — the new
+  `S38_00_dpsmod_reset` watches the vendor `recovery_all` flag
+  before S39 and wipes `/data/.dpsmod` (the vendor wipe's glob and
+  `ls` both skip dotfiles, which is how the state survived resets
+  at all). After a reset the rows land on the stock defaults:
+  DF Fast Min-Phase, IIR 50 kHz, DPLL 15, JET/Dither/THD Off,
+  FIR Standard, Scrobbler Off. The SD mirrors keep the logs.
+- **Absent-state defaults = the stock image** on every fresh boot:
+  the IIR row shows and applies 50 kHz (was forced 47.44), the
+  DPLL row displays 15 (was 1), the JET row displays Off (was On).
+  Every Digital Filter pick re-asserts the saved IIR (the kernel's
+  NOS-exit path used to stomp it to 47.44 regardless of the row).
+
+Quick round-6 checks: FIR pick during playback must *stick* (no
+revert within ~10 s); pick a character → reboot → change the
+Digital Filter before the first track → nothing applies at the
+first stream and row 14 shows Standard; factory reset → all rows
+at stock; `cat /data/.dpsmod/fir37` reads `data:0x5` while a
+character is engaged.
 
 ## Step 0 — turning adb on (do this BEFORE the first 206 boot)
 

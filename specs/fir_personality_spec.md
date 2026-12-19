@@ -3,7 +3,9 @@
 Status: **shipped in build 206, fixed in build 206r2** (report
 §29.8 + the round-5 root-cause §29.9 + the §29.10 rebuild — `.so`
 VER 49 / S92 VER 50 /
-`update_13_206r2`/`update_11_206r2`, md5s `d47f0f5b…`/`c5ab853d…`;
+`update_13_206r3`/`update_11_206r3` (the current pair; the 206/206r2
+builds are superseded, §29.12; the old image pairs were untracked from
+git at the owner's call after the 206r3 flash card was cut);
 the first 206r2 candidate, VER 48/49 with the §29.10 byte-register
 bug, was never flashed).
 The owner decided straight-to-build: the §4 probe round was skipped
@@ -182,7 +184,14 @@ device-confirmation of each new gap at first use, and no benefit the
 userspace route doesn't already deliver. Revisit only if a
 boot-time-native lineup or a kernel-side resume hook is ever wanted.
 
-## 4. The probe (adb-only — now folded into the 206 validation session)
+## 4. The probe (adb-only — steps 4–5 POSTPONED to a later round by the owner, 2026-12-19)
+
+The owner postponed the `zoh8`/`apod_long` probes (steps 4–5) to a
+future round (208+); ready-made wrapped scripts for both exist from
+the 206r2 session. Steps 1–3 are answered: the readback format is
+`data:0xN` (no padding, captured on-device), reg 37 answers `0x5`
+engaged / `0x0` clear, and the route equivalence held on the
+device (the picker and the hand upload sound identical).
 
 All steps use `T=/sys/devices/platform/jz-i2c.1/i2c-1/1-0048/es9038_test`,
 the §29.3 instruments, and `dmesg`. Run with playback idle where
@@ -289,8 +298,16 @@ the generator at build time):
   unless playback had already started: the round-5 "sometimes it
   applies seconds into the track" lottery), lets the stream-start
   re-sync land, re-runs the upload + engage, and **verifies** via
-  the reg-37 readback (`data:0x05`), retrying at the next activity
-  edge. The engagement is audible on the first track of every boot
+  the reg-37 readback, retrying at the next activity edge.
+  ➠ **Corrected/extended in place (206r3, §29.12)**: the kernel
+  prints the readback value with NO zero padding (`data:0x5`), so
+  the 206r2 literal `data:0x05` never matched and the loop stomped
+  picks for its full 24 h budget. The verify now value-parses the
+  hex after `data:0x`; the loop (`fir_reapply_step`) re-reads the
+  state every second (menu picks and the Digital Filter pick's
+  firchar reset always win over the boot snapshot), cancels on
+  Standard, bounds failed verifies at `FIR_REAPPLY_MAX` = 5
+  applies, and the tick itself never rewrites the state file. The engagement is audible on the first track of every boot
   — inherent to a RAM-volatile FIR with a userspace-only apply
   route. The driver never touches reg 37 on its own except
   through the FIR Filter kcontrol (nobody drives it), so a Standard
@@ -321,7 +338,8 @@ against a FIFO node — and the independent dB response model in
 `fir_gen_check.py`: the droop/image numbers of §2's table are now
 machine-gated against the embedded Q31 tables, so this spec's numbers
 and the shipped coefficients cannot drift apart) → flash → adb:
-reg 37 readback `0x05` when engaged / `0x00` at Standard, the dmesg
+reg 37 readback `0x5` when engaged / `0x0` at Standard (the kernel
+prints `%x`, no zero padding — the §29.12 lesson), the dmesg
 upload-line audit, the stuck-muted recovery check, reg-7 iir bits
 intact, picker round-trips → listening
 rounds vs the picker NOS and the shape filters.

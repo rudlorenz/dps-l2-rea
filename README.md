@@ -166,7 +166,7 @@ Design, measured droop/image numbers and the upload protocol:
 
 ### version 206
 
-Current build: **206r2** (`.so` VER 49 / S92 VER 50 / `scrobbled` 1.5).
+Current build: **206r3** (`.so` VER 50 / S92 VER 51 / `scrobbled` 1.5).
 
 New in 206: the FIR **Filter Character** picker (six personalities
 incl. NOS), the **Scrobbler** row with the event-driven `scrobbled`
@@ -182,3 +182,18 @@ marker on the Digital Filter row, the FIR data-byte register bug
 (§29.10 — 206's personality uploads landed scrambled), and two
 scrobbler edge fixes (automatic retry after a mounted SD write
 failure; detection of same-change-counter DB replacements).
+
+Fixed in the 206r3 rebuild (found by the 206r2 flash session): the FIR
+boot-reapply loop re-applying the boot-time character every ~10 s of
+playback (the reg-37 verify now parses the kernel's real no-padding
+readback, the loop follows menu picks, cancels on Standard and bounds
+its retries), factory reset now also resets the homebrew settings (the
+new S38; the vendor wipe never saw dotfile state dirs), and the
+absent-state defaults align to the stock image (IIR 50 kHz, DPLL 15,
+Jitter Eliminator Off; every Digital Filter pick re-asserts the saved
+IIR).
+
+Firmware: `dps-l2/firmware/custom/update_13_206r3.upt` (md5
+`7ad4267176b6d49bf0b90fc2461ce311`, 1.3 clock) and
+`update_11_206r3.upt` (md5 `915e9a63fff55340a06bf88ea58ec40a`,
+1.1 clock) — kernels byte-identical to the device-proven 205 pair.

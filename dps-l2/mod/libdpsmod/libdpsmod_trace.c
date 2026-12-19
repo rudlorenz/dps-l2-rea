@@ -84,6 +84,7 @@
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <stdarg.h>
@@ -95,7 +96,7 @@
 #include <sys/syscall.h>
 #include <time.h>
 
-#define VER 49   /* build 206r2 (report §29.9/§29.10): the round-5 fixes, rebuilt
+#define VER 50   /* build 206r3 (report §29.12): the device-round-6 fixes on top of the
                   * before the first flash - the FIR boot reapply waits for the
                   * codec rails and verifies via the reg-37 readback, the
                   * upload script mutes the register set the kernel cave's own
@@ -111,9 +112,30 @@
                   * them to regs 31-34, so byte1 overwrote the RAM address and
                   * every personality's table landed scrambled (engaged, but
                   * not the designed filter).
-                  * Supersedes VER 48 (the first 206r2 candidate, staged but
-                  * never flashed) and VER 47 (build 206, report §29.8).
-                  * S92 -> 50 */
+                  Supersedes VER 48 (the first 206r2 candidate, staged but
+                  never flashed) and VER 47 (build 206, report §29.8).
+                  VER 50 = build 206r3 (report §29.12), the first flashed-
+                  round fixes - all caught by the 206r2 device session:
+                  (1) the reg-37 verify now VALUE-parses the readback
+                  ("data:0x5" - the kernel printk does not zero-pad, so the
+                  206r2 literal "data:0x05" never matched and the boot reapply
+                  looped for its full 24 h budget, re-uploading the boot-time
+                  character at every audio edge and stomping menu picks);
+                  (2) the reapply loop re-reads firchar_state() every tick (a
+                  pick or the Digital Filter pick's firchar reset always wins
+                  over the boot snapshot) and bounds its failed-verify retries
+                  (FIR_REAPPLY_MAX) instead of retrying for 24 h; (3) absent-
+                  state defaults align to the STOCK image: IIR 50 kHz (iir_state
+                  dflt 0->1; the kernel patch-0 cache default stays 0x40, the
+                  boot reg-7 merge moves it to 0x42), the DPLL row displays 15,
+                  the JET row displays Off (reg 13 = 0xC0), and every Digital
+                  Filter pick re-asserts the saved IIR (the kernel's NOS-exit
+                  path writes reg 7 with ori 0x40 = 47.44 regardless of the row
+                  state). Factory reset itself is handled by the new S38 (the
+                  recovery_all flag -> wipe the state dir; the vendor
+                  recovery_all.sh glob over /data/ and its ls loop both skip dotfiles,
+                  which is how .dpsmod survived resets at all).
+                  Supersedes VER 49 (206r2). S92 -> 51 */
 #define GP 0x772060u
 
 /* build 206: the state directory moved /data/mod -> /data/.dpsmod (hidden from
@@ -305,6 +327,15 @@ static int sh(const char *cmd)
 #define IRQFILE "/proc/interrupts"
 #endif
 
+/* 206r3 (§29.12): the boot reapply's failed-verify retry budget - the
+ * 206r2 loop retried for 24 h (and, with the zero-padding verify bug,
+ * actually did).  Each retry costs one upload cycle (~2-6 s of mute)
+ * at an audio edge, so 5 bounds a broken-verify session to ~1 min of
+ * annoyance instead of a day of it.  A test seam for the harness. */
+#ifndef FIR_REAPPLY_MAX
+#define FIR_REAPPLY_MAX 5
+#endif
+
 /* ---------------- dps-l2-rea settings v1 (spec §2.3/§2.4/§2.5) ----------------
  * Rows 10..13 state helpers.  All state files live in /data/.dpsmod and hold the
  * DISPLAYED value; an absent file means "image default" (dpll 1 = the A2l
@@ -324,10 +355,15 @@ static int flag_state(const char *path, int dflt)
 /* /data/.dpsmod/dpll: decimal 0..15, absent = 1 (A2l image default) */
 static int dpll_state(void)
 {
-    int v = 1;
+    /* 206r3 (§29.12): absent-file default 1 -> 15 (the stock V1.3 cache,
+     * reg 12 = 0xFA).  1 was the A2l mitigation era's default; the row
+     * must DISPLAY what the un-touched chip actually is when no pick
+     * exists (the boot reapply stays conditional - absent = nothing
+     * applied = the image default lives). */
+    int v = 15;
     FILE *f = fopen(MODDIR "/dpll", "r");
-    if (f) { if (fscanf(f, "%d", &v) != 1) v = 1; fclose(f); }
-    if (v < 0 || v > 15) v = 1;
+    if (f) { if (fscanf(f, "%d", &v) != 1) v = 15; fclose(f); }
+    if (v < 0 || v > 15) v = 15;
     return v;
 }
 
@@ -340,7 +376,10 @@ static int dpll_state(void)
 #define MOD13_THD  MODDIR "/thd"
 static void reg13_apply(void)
 {
-    int jit  = flag_state(MOD13_JIT, 1);
+    /* 206r3 (§29.12): the jit absent-file default 1 -> 0 - the stock reg 13
+     * is 0xC0 (all three off); the row must display Off and the recipe must
+     * not set the 0x20 bit when the user has never touched the row. */
+    int jit  = flag_state(MOD13_JIT, 0);
     int dith = flag_state(MOD13_DITH, 0);
     int thd  = flag_state(MOD13_THD, 0);
     int b = (dith ? 0 : 0x80) | (thd ? 0 : 0x40) | (jit ? 0x20 : 0);
@@ -353,6 +392,7 @@ static void dpll_picker_case_worker(void);    /* idem */
 static int  iir_state(void);
 static void iir_apply(int v);
 static int  firchar_state(void);               /* build 206: defined with the FIR block */
+static int  fir_apply_only(int v);             /* 206r3: the apply without the state write */
 static void fir_apply(int v);
 /* 206r2: any audio DMA activity?  /proc/interrupts lines carrying
  * the codec/AIC action names (the same device-proven signal scrobbled's
@@ -379,17 +419,26 @@ static unsigned long audio_irq_sum(void)
 }
 
 /* 206r2: verify a FIR engagement through the single-field readback
- * (§16.6): reg 37 must answer data:0x05.  sh() cannot capture stdout,
- * so the dmesg line lands in a state file.  The command always REWRITES
- * the file - a stale readback can never confirm (a NACK read produces
- * an empty/garbage line and the grep comes up empty). */
+ * (§16.6): reg 37 must answer with the engaged value 0x05.  sh() cannot
+ * capture stdout, so the dmesg line lands in a state file.  The command
+ * always REWRITES the file - a stale readback can never confirm (a NACK
+ * read produces an empty/garbage line and the parse comes up empty).
+ * 206r3 (§29.12, the 206r2 device session): the kernel prints the value
+ * %x-style with NO zero padding ("es9038_i2c_read  index:37,data:0x5" -
+ * 0x0 when disengaged), so the 206r2 literal-substring "data:0x05"
+ * could never match and the boot reapply retried forever.  Parse the
+ * hex value after "data:0x" instead - padding-independent. */
 static int fir_verify_engaged(void)
 {
     sh("echo 37 > " TESTNODE "; dmesg | grep -a 'index:37' | tail -n 1 > " MODDIR "/fir37");
     char rb[128] = {0};
     FILE *rf = fopen(MODDIR "/fir37", "r");
     if (rf) { size_t rn = fread(rb, 1, sizeof rb - 1, rf); (void)rn; fclose(rf); }
-    if (strstr(rb, "data:0x05")) return 1;
+    const char *dv = strstr(rb, "data:0x");
+    if (dv) {
+        long val = strtol(dv + 7, NULL, 16);   /* "data:0x" is 7 chars */
+        if (val == 0x05) return 1;
+    }
     L("reapply: firchar apply not confirmed yet (%.40s) - retry at the next edge", rb);
     return 0;
 }
@@ -398,15 +447,47 @@ static int fir_verify_engaged(void)
  * base = the last-seen audio irq sum; returns 1 when the engagement is
  * verified, 0 = keep waiting.  Extracted from reapply() so the harness
  * can drive the state machine tick by tick against fixture irq tables
- * and the fake es9038 driver. */
+ * and the fake es9038 driver.
+ * 206r3 (§29.12): the tick applies through fir_apply_only - the 206r2
+ * loop called the full fir_apply, whose firchar_write() re-wrote the
+ * BOOT-TIME value into the state file on every cycle, actively
+ * reverting the user's in-menu picks mid-playback.  The tick must
+ * never touch the state file; the loop's own re-read is the single
+ * source of truth. */
 static int fir_reapply_tick(int fv, unsigned long *base)
 {
     unsigned long s = audio_irq_sum();
     if (s == *base) return 0;                   /* no new activity */
     *base = s;
     usleep(500 * 1000);        /* let resume_es9038_pro_status's re-sync land */
-    fir_apply(fv);
+    fir_apply_only(fv);
     return fir_verify_engaged();
+}
+
+/* 206r3 (§29.12): the reapply loop's per-second decision, extracted so the
+ * harness can drive the wait/adopt/cancel/budget state machine tick by tick
+ * (the same reason fir_reapply_tick exists).  *cur is the loop's adopted
+ * character - re-read from the state file on EVERY call, so a FIR pick
+ * mid-wait or the Digital Filter pick's firchar reset (filt_apply) always
+ * wins over the boot-time value.  *fails counts unverified applies (quiet
+ * seconds cost nothing).  Returns 1 = engaged (done), 0 = keep waiting,
+ * -1 = stop (Standard was picked, or the retry budget is spent). */
+static int fir_reapply_step(int *cur, unsigned long *base, int *fails)
+{
+    int st = firchar_state();
+    if (st == 0) { L("reapply: firchar -> Standard - the boot apply is cancelled"); return -1; }
+    if (st != *cur) {
+        L("reapply: firchar state -> %d (adopting)", st);
+        *cur = st;
+        *base = audio_irq_sum();      /* skip the in-flight edge */
+    }
+    unsigned long b0 = *base;
+    if (fir_reapply_tick(*cur, base)) return 1;
+    if (*base != b0 && ++*fails >= FIR_REAPPLY_MAX) {
+        L("reapply: firchar %d - %d unverified applies, giving up (picks still apply normally)", *cur, *fails);
+        return -1;
+    }
+    return 0;
 }
 
 static void *reapply(void *arg)
@@ -468,6 +549,16 @@ static void *reapply(void *arg)
      * mutes included - harmless at boot (no audio yet).  Suspend/resume
      * volatility is unprobed: after a resume the chip falls back to the
      * built-in shape until the next cold boot or re-pick. */
+    /* 206r3 (§29.12, the 206r2 device session): the loop now (a) re-reads
+     * firchar_state() EVERY second (the 206r2 loop held its boot-time
+     * snapshot, so a FIR pick mid-wait or the Digital Filter pick's
+     * firchar reset was stomped at the next audio edge - Standard cancels
+     * the boot apply outright); (b) bounds its failed-verify retries at
+     * FIR_REAPPLY_MAX - the 206r2 zero-padding verify bug meant the loop
+     * re-applied the stale character every ~10 s of playback for the full
+     * 24 h budget.  On give-up the last apply stays engaged and coherent -
+     * only the confirmation is missing.  Both live in fir_reapply_step so
+     * the harness drives them tick by tick. */
     {
         int fv = firchar_state();
         if (fv > 0) {
@@ -487,11 +578,13 @@ static void *reapply(void *arg)
              * kernel-NOS reapply at t+6 has the same property), but it
              * is now reliable on every boot. */
             unsigned long base = audio_irq_sum();
-            int engaged = 0;
+            int engaged = 0, fails = 0;
             L("reapply: firchar %d - waiting for the codec rails (audio DMA irq sum %lu)", fv, base);
-            for (long t = 0; !engaged && t < 24L * 3600; t++) {  /* <= 24 h of 1 s proc reads */
+            for (long t = 0; !engaged && t < 24L * 3600; t++) {  /* <= 24 h of 1 s polls */
                 sleep(1);
-                engaged = fir_reapply_tick(fv, &base);
+                int rc = fir_reapply_step(&fv, &base, &fails);
+                if (rc > 0) engaged = 1;
+                else if (rc < 0) break;
             }
             if (engaged) L("reapply: firchar %d engaged (reg37 readback ok)", fv);
         }
@@ -697,9 +790,15 @@ __asm__(
 
 static int iir_state(void)
 {
-    int v = 0;
+    /* 206r3 (§29.12): absent-file default 0 -> 1 (50 kHz, the STOCK V1.3
+     * image value, reg 7 = 0x42).  206r2 defaulted the row to 47.44 and
+     * the boot reapply forced it - the mod author's "V1.1 sound" - so a
+     * factory reset or a fresh flash landed OFF the stock default.  With
+     * dflt 1 the unconditional boot reg-7 merge moves the kernel's
+     * patch-0 cache (0x40) to 0x42 exactly when no user pick exists. */
+    int v = 1;
     FILE *f = fopen(MODDIR "/iir", "r");
-    if (f) { if (fscanf(f, "%d", &v) != 1) v = 0; fclose(f); if ((unsigned)v > 3) v = 0; }
+    if (f) { if (fscanf(f, "%d", &v) != 1) v = 1; fclose(f); if ((unsigned)v > 3) v = 1; }
     return v;   /* settings v1 §2.1: 0..3; old 0/1 state files stay valid */
 }
 
@@ -862,7 +961,7 @@ static const char16_t *row_label(int row)
     switch (row) {
     case 9:  return iir_lbl[iir_state()];
     case 10: return dpll_row_lbl[dpll_cur()];
-    case 11: return jit_lbl[flag_state(MOD13_JIT, 1)];
+    case 11: return jit_lbl[flag_state(MOD13_JIT, 0)];
     case 12: return dith_lbl[flag_state(MOD13_DITH, 0)];
     case 13: return thd_lbl[flag_state(MOD13_THD, 0)];
     case 14: return firchar_row_lbl[firchar_state()];
@@ -881,7 +980,7 @@ static void reg13_case_worker(int which)     /* 0 = jit, 1 = dith, 2 = thd */
     if (now - last_t[which] < 300) return;
     last_t[which] = now;
     static const char *const path[3] = { MOD13_JIT, MOD13_DITH, MOD13_THD };
-    static const int dflt[3] = { 1, 0, 0 };
+    static const int dflt[3] = { 0, 0, 0 };   /* 206r3: absent = Off for all three (stock 0xC0) */
     int v = flag_state(path[which], dflt[which]) ^ 1;
     FILE *f = fopen(path[which], "w");
     if (f) { fprintf(f, "%d\n", v); fclose(f); }
@@ -1195,6 +1294,14 @@ static void filt_apply(int i)
         firchar_write(0);
         L("206: firchar -> Standard (Digital Filter pick re-routed oversampling)");
     }
+    /* 206r3 (§29.12): re-assert the saved IIR after every Digital Filter
+     * pick.  The kernel's NOS-exit / FIR-disable path writes reg 7 with
+     * the patch-0 ori 0x40 (iir bits = 47.44) regardless of the row
+     * state, so leaving kernel-NOS silently moved the IIR to 47.44
+     * while the row kept showing the user's value - until the next IIR
+     * interaction.  The es9038_test reg-7 merge (kernel patch 0b) puts
+     * the row's value back into both the driver cache and the live chip. */
+    iir_apply(iir_state());
     /* v12.12: silicon proof, the IIR row's instrument: the driver's
      * es9038_test single-arg read printks the live reg 7 (§16.6) - the
      * filter_shape bits [7:5] should now read the mixer value (NOS rides
@@ -1420,7 +1527,7 @@ static int fir_write_script(int which)
     };
     FILE *f = fopen(MODDIR "/fir.sh", "w");
     if (!f) { L("firchar: cannot write " MODDIR "/fir.sh - apply aborted"); return -1; }
-    fprintf(f, "#!/bin/sh\n# libdpsmod build 206r2: FIR personality apply (regenerated per pick)\n");
+    fprintf(f, "#!/bin/sh\n# libdpsmod build 206r3: FIR personality apply (regenerated per pick)\n");
     fprintf(f, "T=%s\n", TESTNODE);
     /* v48 (report §29.9): mute EXACTLY the register set the kernel cave's own
      * volume setters write - regs 20-23 (volume5-8; setter 0x8034b96c writes
@@ -1457,15 +1564,25 @@ static int fir_write_script(int which)
     return 0;
 }
 
+/* 206r3 (§29.12): the apply without the state write.  The boot reapply
+ * tick applies the CURRENT state and must not touch the file - the
+ * 206r2 loop's fir_apply(fv) rewrote the boot-time value on every
+ * cycle, actively reverting the user's in-menu picks. */
+static int fir_apply_only(int i)
+{
+    if (i < 0 || i >= FIRCHARN) return -1;
+    if (fir_write_script(i) != 0) return -1;
+    uint32_t t0 = now_ms();
+    int st = sh("sh " MODDIR "/fir.sh");
+    L("firchar: -> %s (script status %d, %u ms)", firchar_name[i], st, now_ms() - t0);
+    return 0;
+}
+
 static void fir_apply(int i)
 {
     if (i < 0 || i >= FIRCHARN) return;
     firchar_write(i);                          /* the state file: the row title + boot reapply read it */
-    if (fir_write_script(i) == 0) {
-        uint32_t t0 = now_ms();
-        int st = sh("sh " MODDIR "/fir.sh");
-        L("firchar: -> %s (script status %d, %u ms)", firchar_name[i], st, now_ms() - t0);
-    }
+    (void)fir_apply_only(i);
 }
 
 static const char16_t *firchar_entry_lbl(int i)

@@ -119,13 +119,18 @@ rebase() { # rebase <src-rel> <prefixes...>
     fi
 }
 
+rebase etc/init.d/S38_00_dpsmod_reset /data
 rebase etc/init.d/S92_00_dpsmod /data /mnt/sd_0 /sbin/adbserver.sh /proc/sys/vm/min_free_kbytes
 rebase etc/init.d/S93_scrobbled /data /usr/bin/scrobbled
 rebase etc/init.d/S89adb /data /sys/class/android_usb /sbin/adbserver.sh
 rebase etc/init.d/S95_dpsmark /data /mnt/sd_0
 rebase usr/bin/hiby_player.sh /data /mnt/sd_0 /usr/bin/hiby_player /usr/bin/batd /usr/lib/libdpsmod.so /usr/share/dpsmod
 
+S38="$OVR/etc/init.d/S38_00_dpsmod_reset"
 S92="$OVR/etc/init.d/S92_00_dpsmod"
+# the S92 version gate's expectations follow the script's own VER (206r3
+# made the battery version-agnostic instead of re-pinning it each round)
+S92VER="$(sed -n 's/^VER=//p' "$S92" | head -1)"
 S93="$OVR/etc/init.d/S93_scrobbled"
 S89="$OVR/etc/init.d/S89adb"
 S95="$OVR/etc/init.d/S95_dpsmark"
@@ -140,7 +145,7 @@ run() { # run <script> [arg] - always under dash; the exit code lands in $D/last
 rebooted() { grep -q reboot "$MLOG/reboot.log"; }
 
 printf '== dash -n (every script parses) ==\n'
-for s in "$S92" "$S93" "$S89" "$S95" "$PLAYER"; do
+for s in "$S38" "$S92" "$S93" "$S89" "$S95" "$PLAYER"; do
     check "dash -n $(basename "$s")" dash -n "$s"
 done
 
@@ -212,10 +217,45 @@ killall scrobbled
 run "$S93" start
 check_file "$MLOG/scrobbled.log" "the toggle re-start sequence reaches the daemon"
 
+# ---------------- S38: the factory-reset wipe (206r3, §29.12) ----------------
+printf '== S38: no flag - the state dir survives ==\n'
+rm -rf "$BIN/data"; mkdir -p "$M" "$SD"
+for f in firchar iir dpll scrobble keymap.txt; do echo keep > "$M/$f"; done
+run "$S38" start
+check_eq "S38 no flag: exit 0" "$(last_rc)" 0
+for f in firchar iir dpll scrobble keymap.txt; do
+    check_file "$M/$f" "S38 no flag: $f preserved"
+done
+
+printf '== S38: the recovery_all flag - the state dir is wiped, the flag kept ==\n'
+rm -rf "$BIN/data"; mkdir -p "$M" "$SD"
+for f in firchar iir dpll scrobble keymap.txt ver mode; do echo keep > "$M/$f"; done
+echo recovery_all > "$BIN/data/recovery_all"
+run "$S38" start
+check_eq "S38 flag: exit 0" "$(last_rc)" 0
+check_nofile "$M" "S38 flag: the whole state dir is wiped"
+check_file "$BIN/data/recovery_all" "S38 flag: the vendor flag file kept (S39 consumes it)"
+
+printf '== S38: the flag with no state dir (fresh) - a clean no-op ==\n'
+rm -rf "$BIN/data"; mkdir -p "$BIN/data"
+echo x > "$BIN/data/recovery_all"
+run "$S38" start
+check_eq "S38 fresh: exit 0" "$(last_rc)" 0
+check_file "$BIN/data/recovery_all" "S38 fresh: flag still kept"
+
+printf '== S38: stop / bad arg - no-op, exit 0 ==\n'
+rm -rf "$BIN/data"; mkdir -p "$M" "$SD"; echo keep > "$M/firchar"
+run "$S38" stop
+check_eq "S38 stop: exit 0" "$(last_rc)" 0
+check_file "$M/firchar" "S38 stop: nothing touched"
+
+printf '== S38: rcS ordering - sorts before S39_recovery ==\n'
+if [ "$(basename "$S38")" \< "S39_recovery" ]; then ok "S38: runs before S39_recovery"; else fail "S38: must sort before S39_recovery"; fi
+
 # ---------------- S92: the version gate ----------------
 printf '== S92: version match - user settings survive, no reset ==\n'
 rm -rf "$BIN/data"; mkdir -p "$M" "$SD" "$BIN/proc/sys/vm"; echo 630 > "$BIN/proc/sys/vm/min_free_kbytes"
-echo 50 > "$M/ver"
+echo "$S92VER" > "$M/ver"
 for f in scrobble iir dpll jit dith thd fps keymap.txt; do echo keep > "$M/$f"; done
 echo keep > "$M/scrobbler.log"; echo old > "$M/disable"; echo 3 > "$M/crashcount"; echo r > "$M/results"; echo junk > "$M/other.log"
 run "$S92" start
@@ -237,7 +277,7 @@ echo keep > "$M/scrobbler.log"; echo pend > "$M/scrobbler.pending"; echo tpend >
 echo old > "$M/disable"; echo 3 > "$M/crashcount"; echo r > "$M/results"; echo diag > "$M/diag.txt"; echo 1 > "$M/stage"; echo junk > "$M/dpsmod.log"
 run "$S92" start
 check_eq "S92 ver mismatch: exit 0" "$(last_rc)" 0
-check_eq "S92: ver bumped to 50" "$(cat "$M/ver")" 50
+check_eq "S92: ver bumped to $S92VER" "$(cat "$M/ver")" "$S92VER"
 check_eq "S92: mode set to 7" "$(cat "$M/mode")" 7
 check_eq "S92: stage set to done" "$(cat "$M/stage")" done
 for f in disable crashcount results diag.txt dpsmod.log; do
@@ -249,17 +289,17 @@ check_file "$M/scrobbler-timeless.pending" "S92 reset: timeless pending queue ke
 for f in scrobble iir dpll jit dith thd fps keymap.txt; do
     check_file "$M/$f" "S92 reset: user setting $f kept"
 done
-if bootlog | grep -q "mod version 50 installed"; then ok "S92 reset: the version-install boot line"; else fail "S92 reset: the version-install boot line"; fi
+if bootlog | grep -q "mod version $S92VER installed"; then ok "S92 reset: the version-install boot line"; else fail "S92 reset: the version-install boot line"; fi
 
 printf '== S92: nosysctl skips the sysctl write ==\n'
 rm -rf "$BIN/data"; mkdir -p "$M" "$SD" "$BIN/proc/sys/vm"; echo 630 > "$BIN/proc/sys/vm/min_free_kbytes"
-echo 50 > "$M/ver"; echo 1 > "$M/nosysctl"
+echo "$S92VER" > "$M/ver"; echo 1 > "$M/nosysctl"
 run "$S92" start
 check_eq "S92 nosysctl: min_free_kbytes untouched" "$(cat "$BIN/proc/sys/vm/min_free_kbytes")" 630
 
 printf '== S92: the /data/mod migration ==\n'
 rm -rf "$BIN/data"; mkdir -p "$BIN/data/mod" "$M" "$SD"
-echo 50 > "$M/ver"      # version match: no reset, so the migration line survives
+echo "$S92VER" > "$M/ver"      # version match: no reset, so the migration line survives
 echo legacy > "$BIN/data/mod/keymap.txt"; echo v > "$BIN/data/mod/iir"; echo s > "$BIN/data/mod/scrobbler.log"
 echo p > "$BIN/data/mod/scrobbler.pending"; echo t > "$BIN/data/mod/scrobbler-timeless.pending"
 run "$S92" start
@@ -274,7 +314,7 @@ if bootlog | grep -q "migrated"; then ok "the migration boot line"; else fail "t
 
 printf '== S92: the adbon / adboff SD flags ==\n'
 rm -rf "$BIN/data"; mkdir -p "$M" "$SD"
-echo 50 > "$M/ver"; : > "$MLOG/adbserver.log"
+echo "$S92VER" > "$M/ver"; : > "$MLOG/adbserver.log"
 touch "$SD/adbon"
 run "$S92" start
 check_eq "S92 adbon: exit 0" "$(last_rc)" 0
@@ -284,7 +324,7 @@ check_file "$MLOG/adbserver.log" "S92 adbon: adbserver.sh started"
 if bootlog | grep -q "adb enabled"; then ok "S92 adbon: the boot line"; else fail "S92 adbon: the boot line"; fi
 
 rm -rf "$BIN/data"; mkdir -p "$M" "$SD"
-echo 50 > "$M/ver"; echo 1 > "$M/adb"; : > "$MLOG/killall.log"
+echo "$S92VER" > "$M/ver"; echo 1 > "$M/adb"; : > "$MLOG/killall.log"
 touch "$SD/adboff"
 run "$S92" start
 check_nofile "$M/adb" "S92 adboff: the adb flag cleared"
@@ -294,7 +334,7 @@ if bootlog | grep -q "adb disabled"; then ok "S92 adboff: the boot line"; else f
 
 printf '== S92: the SD keymap migration (old dpsmod/ left in place) ==\n'
 rm -rf "$BIN/data" "$SD"; mkdir -p "$M" "$SD/dpsmod"
-echo 50 > "$M/ver"      # version match: no reset, so the migration line survives
+echo "$S92VER" > "$M/ver"      # version match: no reset, so the migration line survives
 echo oldmap > "$SD/dpsmod/keymap.txt"; echo also > "$SD/dpsmod/other.txt"
 run "$S92" start
 check_file "$SD/.dpsmod/keymap.txt" "the SD keymap migrated to .dpsmod/"

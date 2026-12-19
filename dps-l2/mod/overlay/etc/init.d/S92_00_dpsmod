@@ -31,13 +31,28 @@
 # in place untouched (owner's call, round 5) - nothing writes it since
 # 206.
 #
+# v51 = build 206r3 (report §29.12, the 206r2 device session): .so VER 50
+# (the reg-37 verify value-parses the real no-padding kernel readback -
+# the 206r2 literal "data:0x05" never matched "data:0x5" and the boot
+# reapply stomped picks every ~10 s of playback; the reapply loop re-reads
+# the firchar state each tick, adopts mid-wait picks, cancels on Standard
+# and bounds failed verifies; absent-state defaults align to the stock
+# image - IIR row 50 kHz, DPLL row 15, JET row Off; every Digital Filter
+# pick re-asserts the saved IIR).  NEW S38_00_dpsmod_reset: the factory
+# reset (app menu -> /data/recovery_all flag -> S39_recovery ->
+# recovery_all.sh) never wiped our state because both the vendor wipe's
+# glob and its ls loop skip dotfiles - the 206 rename /data/mod ->
+# /data/.dpsmod made the dir reset-proof by accident.  S38 runs before
+# S39, sees the same flag, and wipes the state dir so a factory reset
+# also resets the homebrew settings (the SD mirrors keep the logs).
+#
 # Every boot: memory reserve for atomic allocations (audio DMA, SD/USB, BT) on
 # this 32 MB box; stock /etc/sysctl.conf leaves the generic 630 KB.  Revert:
 # touch /data/.dpsmod/nosysctl
 # NOTE: rcS stops running init scripts at the first one that exits non-zero, and
 # the last one (S99__99__end) clears the reset watchdog - this script must
 # always exit 0.
-VER=50
+VER=51
 case "$1" in
   start)
 	M=/data/.dpsmod
@@ -83,7 +98,7 @@ case "$1" in
 		echo 7 > $M/mode
 		echo "done" > $M/stage
 		echo $VER > $M/ver
-		echo "$(date) mod version $VER installed (dpsmod 2.0.5 final; adb default-off)" >> $M/boot.log
+		echo "$(date) mod version $VER installed (dpsmod 2.0.6; adb default-off)" >> $M/boot.log
 		sync
 	fi
 	if [ ! -f $M/nosysctl ]; then
