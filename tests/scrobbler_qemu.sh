@@ -85,7 +85,7 @@ new_env core
 start_bumper 0
 "$QEMU" "$BIN" -d "$T" -m "$S" -i "$IRQ" -a "$E/no-alsa" -o "$SDLOG" -f > "$E/out" 2>&1 &
 D=$!
-waitfor "scrobbled 1.5 start" 10 "$S/scrobbled.log"
+waitfor "scrobbled 1.7 start" 10 "$S/scrobbled.log"
 waitfor "db watch: inotify" 10 "$S/scrobbled.log"
 insert "Mips Artist" "Mips Title"
 waitfor "now playing: Mips Artist - Mips Title" 10 "$S/scrobbled.log"

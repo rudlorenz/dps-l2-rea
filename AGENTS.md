@@ -37,25 +37,83 @@ images, extracted artifacts, mod sources and device log mirrors.
   the fake-ES9038PRO model** (the mod's `sh()` scripts execute in
   full and their chip-level end state is asserted — report §29.9/
   §29.10; the readback model uses the DEVICE-captured no-padding
-  format since §29.12, plus the boot-reapply step scenarios:
-  adopt-a-pick / cancel-on-Standard / the bounded retry budget —
-  and the keymap read() translation + SD-recheck runtime
-  scenario, §29.11), the init-script battery (`tests/init_scripts.sh` —
+  format since §29.12; since §29.13 the model also carries the
+  completed all-eight-reg setter/cave decode, the reg-13 MERGE13
+  cache fold, **per-write sysfs semantics** (fopen/fclose
+  interposers around the mod include — a scratch file models only
+  ONE pending write; the real node processes every write at close),
+  and the **kernel-table route end to end** — the `/dev/mem` seam
+  file seeded with the unity pulse at phys offset `0x41d5a4`, the
+  identity preflight, the fake NOS cave uploading from it, the
+  unity-pulse restore, the `KM_TEST` partial-write seam, the
+  dead-route latch — plus the flipped round-7 negative proof, the
+  fallback scenario, the mid-tick pick, Standard's saved-shape
+  reconciliation, the fresh-boot contract vs the A2l cache
+  defaults, and the boot-reapply step scenarios: adopt-a-pick /
+  cancel-on-Standard / the bounded retry budget — and the keymap
+  read() translation + SD-recheck runtime scenario, §29.11; since the
+  §29.13 SECOND review round it also carries the stock-table
+  refusal (the real `fir_hiby_ref` fixture — the personality IS the
+  stock V1.3 table, so the allow-list is the identity hole), the
+  failure paths through a real per-command `waitpid` status seam
+  (a forced cave-cset/script/Standard failure → rollback +
+  reconcile), the boot give-up reconcile, the gated-table NOS
+  routing (a latched dirty kernel table must never feed the NOS
+  cave), the dead-route self-heal, the F8 early-pick guard, and the
+  lock-window tick variant; since the §29.13 THIRD review round it
+  also carries `review54_scenario`: the state-aware failed-pick
+  reconcile (a kept engaged character asserts state == prev AND
+  chip[37] == 5 AND the shape bits at 000 — the disengaging
+  reconcile's fingerprint; a verified disengage commits Standard),
+  the per-failed-edge tick reconcile, the give-up handoff to a
+  mid-window pick + the adopt-time budget reset (a mid-pick
+  committed from inside the fake shell), the persistent two-cause
+  kernel-table gate (armed on identity refusal/read failure,
+  re-armed from `/data/.dpsmod/kmemgate` after a simulated
+  restart, never blind-repaired in the untrusted arm, cleared by
+  the read-only re-check, self-healed in the dirty arm), the
+  read-verified post-cset restore (the stale-bytes seam
+  `km_test_stale_repair` latches where a write() return saw
+  success), the t+6 `data33` re-read, the gated raw-NOS failure
+  volume restore, and the IIR/DPLL/reg-13/scale commit-on-success
+  gates; the scrobbler STALL issue was ACCEPTED AS-IS at the
+  owner's call (documented in §29.13 + the spec), the
+  init-script battery (`tests/init_scripts.sh` —
   S38/S92/S93/S89adb/S95/hiby_player.sh unmodified in a rebased sandbox
   root; the battery derives S92's VER from the script itself), the
   generator golden check (`tests/fir_gen_check.py`,
-  including the dB response model vs the spec table), the
+  including the dB response model vs the spec table and the
+  Standard-reconciliation tokens), the
   **real-shell fir.sh gate** (`tests/fir_shell_check.py`,
   `checks.fir-shell`: the emitted scripts run under real dash against
-  a FIFO node), the **repack_upt.py unit battery**
-  (`checks.repack-upt`), the scrobbler host/unit battery, and the
-  MIPS/qemu scrobbler gate (`tests/scrobbler_qemu.sh`,
-  `checks.scrobbler-mips`). Run it after touching
-  `libdpsmod_trace.c`'s settings block **or its FIR emit** (a
-  slot-call bug of the 2026-12-16 crash class fails the check; the
+  a FIFO node, incl. Standard's saved-shape close), the
+  **repack_upt.py unit battery**
+  (`checks.repack-upt`), the scrobbler host/unit battery (**incl.
+  the CPU-budget scenario M: production-consistent ratios, ~0
+  ticks while pending-paused/stalled/playing, the stall → resume
+  → scrobble chain — the 1.5 busy-spin reproduced at ~300**,
+  plus the live-form "removed machinery" greps on a
+  comment-stripped preprocess), the
+  scrobbler ASan battery, and the MIPS/qemu scrobbler gate
+  (`tests/scrobbler_qemu.sh`, `checks.scrobbler-mips`). Run it after
+  touching `libdpsmod_trace.c`'s settings block **or its FIR
+  emit/kernel-table route** (a slot-call bug of the 2026-12-16 crash class fails the check; the
   §29.10 byte-register class is caught by the fake chip + the
   golden check; the §29.12 readback-literal class is caught by the
-  fake chip's device-format strings).
+  fake chip's device-format strings; the §29.13 mute-set/route
+  classes are caught by the fake chip's cave model + the kmem-seam
+  scenario; the §29.13 busy-spin class is caught by the scrobbler
+  CPU-budget scenario; the §29.13 round-2 classes — the
+  stock-table admission, the non-transactional apply, the failed
+  pick state, the dirty-table NOS routing, the `fir.sh` masking —
+  are caught by the `review53_scenario` + the status seam, and the
+  scrobbler STALL residuals by the rebuilt scenario M; the §29.13
+  round-3 classes — the disengaging failed-pick reconcile, the
+  delayed per-edge reconcile, the un-armed/un-persistent gate, the
+  stale restore, the give-up stomp, the t+6 data33 stomp, the
+  worker state-committed-on-failure — are caught by
+  `review54_scenario` + the stale-bytes, mid-pick, and
+  test-node-failure seams).
 - **Firmware images are LFS content — invisible to nix**: the
   shipped-pair audit is a LOCAL script,
   `nix develop -c bash tests/firmware_audit.sh` (ISO integrity,

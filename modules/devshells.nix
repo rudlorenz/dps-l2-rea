@@ -52,6 +52,10 @@
         pkgs.rizin
         pkgs.yara
 
+        # Fast content search over the report/specs/sources (grep is
+        # painfully slow on this tree)
+        pkgs.ripgrep
+
         pwntoolsPython
 
         # Nix

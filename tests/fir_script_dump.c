@@ -24,8 +24,16 @@
 #include <stdio.h>
 #include <sys/stat.h>
 
+/* VER 52: fir_write_script now reads the SAVED Digital Filter shape
+ * (data 33) for Standard's closing reconciliation cset - the raw player
+ * address default is unmapped in this binary, so provide a stub: the
+ * saved shape = 4 (Apodizing -> mixer 4).  The shell check asserts the
+ * emitted close sequence (cset 4, then the IIR cave cset 10). */
+static int dump_get(int key) { (void)key; return 4; }
+
 int main(void)
 {
+    orig_get = dump_get;
     mkdir(MODDIR, 0755);
     for (int i = 0; i < FIRCHARN; i++) {
         if (fir_write_script(i) != 0) {

@@ -200,7 +200,7 @@ for name in NAMES:
 print("== the upload protocol (generator --sh vs the .so's emit) ==")
 
 # the .so's script shape, as emitted by fir_write_script/fir_emit_word:
-# mutes (20-23), disengage/upload, endings, cset.  The upload CORE that
+# mutes (16-23), disengage/upload, endings, cset.  The upload CORE that
 # both paths must agree on: reg 32 = addr, regs 33..36 = LSB-first bytes,
 # reg 37 = 0x02 per word, 0x04 at both loop ends, 0x05 engage.
 def so_upload_core(idx, w):
@@ -266,21 +266,40 @@ if not ws:
     fail("fir_write_script not found")
 else:
     body = ws.group(1)
-    # the script's protocol tokens, structurally (spacing/comments vary):
-    check_eq("fir_write_script: both loop endings write reg 37 = 0x04",
-             body.count('echo \\"37 0x04\\" > $T'), 2)
-    check_eq("fir_write_script: exactly one engage (reg 37 = 0x05)",
-             body.count('echo \\"37 0x05\\" > $T'), 1)
-    check_eq("fir_write_script: the stage-2 upload loop (0x80|idx addresses)",
-             body.count("fir_emit_word(f, 0x80 | i, fir_stage2[i])"), 1)
+    # the script's protocol tokens, structurally (spacing/comments vary).
+    # VER 53 (the second review round): the counts are PER EMIT BRANCH -
+    # Standard-with-saved-NOS-while-the-kernel-table-is-gated emits its own
+    # raw upload (the unity pulse IS the NOS kernel; the gated cave must
+    # never fire), so the 0x04 endings, the engage and the stage-2 loop
+    # appear TWICE (once per branch); the disengage stays single.
+    check_eq("fir_write_script: both loop endings write reg 37 = 0x04 (per upload branch)",
+             body.count('echo \\"37 0x04\\" > $T'), 4)
+    check_eq("fir_write_script: exactly one engage (0x05) per upload branch",
+             body.count('echo \\"37 0x05\\" > $T'), 2)
+    check_eq("fir_write_script: the stage-2 upload loop (0x80|idx, per branch)",
+             body.count("fir_emit_word(f, 0x80 | i, fir_stage2[i])"), 2)
     check_eq("fir_write_script: Standard's muted reg37 disengage (0x00)",
              body.count('echo \\"37 0x00\\" > $T'), 1)
-    check_eq("fir_write_script: the mute set is regs 20-23 (the round-5 fix)",
-             all(f'echo \\"{r} 0xFF\\"' in body for r in (20, 21, 22, 23)), True)
-    if 'echo \\"16 0xFF' in body or 'echo \\"17 0xFF' in body:
-        fail("fir_write_script: the round-5 regs 16/17 raw mute is back (S29.9)")
+    check_eq("fir_write_script: fail-fast (set -e: a failed raw write is no longer masked by the close)",
+             'set -e' in body, True)
+    # 206r4 (§29.13): ALL EIGHT volume regs - the round-7 device probe + the
+    # completed setter decode (0x8034b96c's post-epilogue 0x10/0x12 calls)
+    # settled the round-5 truncation: the cave's closing cset mutes and
+    # restores all eight from the driver cache, so the full raw mute is
+    # exactly invertible.
+    check_eq("fir_write_script: the mute set is ALL EIGHT regs 16-23 (the round-7 fix)",
+             all(f'echo \\"{r} 0xFF\\"' in body for r in range(16, 24)), True)
+    if 'echo \\"16 0xFF' not in body:
+        fail("fir_write_script: the round-5 20-23-only mute is back (S29.13)")
     else:
-        ok("fir_write_script: no regs 16/17 raw mutes (the round-5 fix holds)")
+        ok("fir_write_script: the all-eight mute holds (the S29.13 fix)")
+    # VER 52 (the pre-flash review, §29.13): Standard's reconciliation close.
+    # VER 53: the saved-NOS close carries the `|| cset 9+iir` volume-restore
+    # fallback (a failed cave cset must not leave the raw mute standing).
+    check_eq("fir_write_script: Standard reconciles the SAVED DF shape (mixer_of[data33])",
+             "mixer_of[saved]" in body, True)
+    check_eq("fir_write_script: the saved-NOS close re-engages the kernel cave with a volume-restore fallback",
+             '" MIXER " 8 || amixer -q cset " MIXER " %d' in body, True)
 
 # ---------------- the verdict ----------------
 if fails == 0:

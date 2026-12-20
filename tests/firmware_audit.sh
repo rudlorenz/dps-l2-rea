@@ -5,7 +5,7 @@
 #
 #   nix develop -c bash tests/firmware_audit.sh
 #
-# What it verifies on the built 206r3 pair (and its 206 base):
+# What it verifies on the built 206r4 pair (and its 205 base):
 #   A. ISO integrity: every UPDATE.TXT md5= line matches the actual member
 #   B. the kernel pair is byte-identical to the device-proven 206 pair
 #   C. the rootfs delta vs flashed 206 is EXACTLY the four delta files,
@@ -26,7 +26,7 @@
 #      from-source reproducibility: the .so and scrobbled rebuilt with the
 #      production zig commands must equal the md5 ledger BYTE-FOR-BYTE,
 #      and the full rootfs rebuilt from the flashed-206 extraction + the
-#      rebuilt binaries must be TREE-IDENTICAL to the shipped 206r3
+#      rebuilt binaries must be TREE-IDENTICAL to the shipped 206r4
 #      rootfs (content, modes, owners).  SYSTEM.UBI bytes are NOT
 #      compared: mkfs.ubifs embeds a build-time-derived superblock
 #      sequence number (~7.7 KB of SB/LPT drift between two builds from
@@ -44,11 +44,11 @@ ISO="$HERE/upt_iso.py"
 WORK="${AUDIT_DIR:-$(mktemp -d)}"
 
 # the ledger
-EXPECT_SO_MD5=629645f65ee0fec46ec4bb6b7308bf1c        # libdpsmod VER 50 (§29.12 rebuild)
-EXPECT_SCROB_MD5=feca0105d238bd0e9b6b9f989985ad2f    # scrobbled 1.5 (edge-fix rebuild: retry + cookie fold)
+EXPECT_SO_MD5=c8b81b19fbfc112c1ca9efffed3a6ffb        # libdpsmod VER 54 (§29.13 round 3: the state-aware failed-pick reconcile, the per-edge tick reconcile, the persistent two-cause kernel-table gate, the give-up/F8/worker coherence fixes)
+EXPECT_SCROB_MD5=b359f8d98d063b254d90b2b4b9edba3c    # scrobbled 1.7 (§29.13 round 2: the near-threshold storm + probe refresh + stalled idle cadence; round 3: the STALL issue ACCEPTED AS-IS, unchanged)
 EXPECT_UIMAGE_13=80012db241480898974524bef4d71b83     # the device-proven 1.3-clock kernel
 EXPECT_UIMAGE_11=032fdad108d622ffe736e6cd4323324d     # the device-proven C1 1.1-clock kernel
-EXPECT_SYSTEM_R2=a94fbcfe4de1eb92bda44ed4d7871311     # the 206r3 rootfs (§29.12: verify/loop/defaults/S38)
+EXPECT_SYSTEM_R2=a9c76cbe2f294cc456ffa7bbe60de514     # the 206r4 rootfs (§29.13 round 3: kernel-table route + all three review rounds)
 
 FAILS=0
 ok()   { printf '  ok   %s\n' "$*"; }
@@ -58,8 +58,8 @@ check_eq() { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1 (got '$2', want '$3
 need() { command -v "$1" >/dev/null 2>&1 || { echo "missing tool: $1 (run in: nix develop -c)"; exit 2; }; }
 need python3; need ubireader_extract_files; need fakeroot; need md5sum; need gunzip
 
-img13r3="$FW/custom/update_13_206r3.upt"
-img11r3="$FW/custom/update_11_206r3.upt"
+img13r3="$FW/custom/update_13_206r4.upt"     # 206r4 (§29.13): the current pair
+img11r3="$FW/custom/update_11_206r4.upt"
 img13="$FW/custom/update_13_205.upt"     # the 206 campaign's lineage base: the
 img11="$FW/custom/update_11_205.upt"     # shipped 205 pair (the superseded
                                          # 206/206r2 images were untracked,
@@ -84,11 +84,11 @@ for img in "$img13r3" "$img11r3"; do
         check_eq "$u: UPDATE.TXT $1 md5 matches the $2 member" "$got" "$want"
     done
 done
-check_eq "both 206r3 images carry the same SYSTEM.UBI" \
-    "$(awk '$3=="SYSTEM.UBI"{print $1}' members_update_13_206r3.upt.txt)" \
-    "$(awk '$3=="SYSTEM.UBI"{print $1}' members_update_11_206r3.upt.txt)"
-check_eq "the 206r3 rootfs md5 (the ledger)" \
-    "$(awk '$3=="SYSTEM.UBI"{print $1}' members_update_13_206r3.upt.txt)" "$EXPECT_SYSTEM_R2"
+check_eq "both 206r4 images carry the same SYSTEM.UBI" \
+    "$(awk '$3=="SYSTEM.UBI"{print $1}' members_update_13_206r4.upt.txt)" \
+    "$(awk '$3=="SYSTEM.UBI"{print $1}' members_update_11_206r4.upt.txt)"
+check_eq "the 206r4 rootfs md5 (the ledger)" \
+    "$(awk '$3=="SYSTEM.UBI"{print $1}' members_update_13_206r4.upt.txt)" "$EXPECT_SYSTEM_R2"
 
 # ---- B. the kernel pair: byte-identical to the flashed 206 pair ----------
 printf 'B. the kernel pair\n'
@@ -163,7 +163,7 @@ else
 fi
 grep -q "alive after start" rt_r3/etc/init.d/S93_scrobbled \
     && ok "S93: the post-start liveness line" || fail "S93: the liveness line missing"
-check_eq "S92: VER=51" "$(sed -n 's/^VER=//p' rt_r3/etc/init.d/S92_00_dpsmod)" "51"
+check_eq "S92: VER=55" "$(sed -n 's/^VER=//p' rt_r3/etc/init.d/S92_00_dpsmod)" "55"
 # 206r3 (§29.12): the S38 factory-reset wipe - present, executable, and
 # wired to the vendor recovery_all flag
 if [ -x rt_r3/etc/init.d/S38_00_dpsmod_reset ] \
@@ -173,10 +173,10 @@ if [ -x rt_r3/etc/init.d/S38_00_dpsmod_reset ] \
 else
     fail "S38: the factory-reset wipe script missing or malformed"
 fi
-if strings rt_r3/usr/lib/libdpsmod.so | grep -q "libdpsmod build 206r3"; then
-    ok "the .so carries the 206r3 script header"
+if strings rt_r3/usr/lib/libdpsmod.so | grep -q "libdpsmod build 206r4"; then
+    ok "the .so carries the 206r4 script header"
 else
-    fail "the .so's 206r3 script header string missing"
+    fail "the .so's 206r4 script header string missing"
 fi
 if strings rt_r3/usr/lib/libdpsmod.so | grep -q '3%d 0x%02X'; then
     fail "the .so carries the §29.10 buggy data-byte format (regs 31-34!)"
@@ -308,14 +308,14 @@ else
     else
         fail "the rootfs rebuild produced no image"
     fi
-    # G4. tree compare: the rebuilt rootfs vs the shipped 206r3 extraction.
+    # G4. tree compare: the rebuilt rootfs vs the shipped 206r4 extraction.
     #     NOTE: bytes are NOT compared - mkfs.ubifs embeds a build-time-derived
     #     superblock sequence number (SB/LPT drift between identical-input
     #     builds); the tree is the gate.
     rm -rf rt_rbx
     fakeroot -s fk_rbx.state -- ubireader_extract_files -k "$WORK/rb_SYSTEM.UBI" -o rt_rbx >/dev/null 2>&1
     if diff -rq --no-dereference rt_rbx rt_r3 >"$WORK/rb_tree.diff" 2>&1; then
-        ok "the rebuilt rootfs tree == the shipped 206r3 tree (content)"
+        ok "the rebuilt rootfs tree == the shipped 206r4 tree (content)"
     else
         fail "the rebuilt tree differs from the shipped one:"; head -5 "$WORK/rb_tree.diff"
     fi

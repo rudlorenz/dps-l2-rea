@@ -72,7 +72,7 @@
           grep -q "ALL CHECKS PASSED" $out
         '';
 
-      # scrobbled 1.5 (build 206r2) semantic + unit gate: the daemon run
+      # scrobbled 1.7 (build 206r4) semantic + unit gate: the daemon run
       # on the host with fast constants against a real SQLite DB + fake
       # interrupt/SD-marker files, plus unit_fixtures.py -> host_unit
       # (tags/length/minisql formats and malformed inputs).  Covers the
@@ -172,9 +172,9 @@
       # is MIPS-only by design; the dump runs under qemu and only writes the
       # scripts), then dash executes them natively against a FIFO node with
       # stub usleep/amixer.  Gated: the full node-write stream per
-      # personality (871 writes: mutes 20-23, reg-32 address + regs 33-36
-      # LSB-first data + reg-37 prog_we pulses, 0x04/0x04/0x05 endings) and
-      # Standard's 5-write disengage, the production T= line (real /sys
+      # personality (875 writes: mutes = ALL EIGHT volume regs 16-23 (§29.13),
+      # reg-32 address + regs 33-36 LSB-first data + reg-37 prog_we pulses,
+      # 0x04/0x04/0x05 endings) and Standard's 9-write disengage, the production T= line (real /sys
       # node path; the seam build differs only in that line), and the
       # closing cset word-splitting (name='...' quotes are shell syntax -
       # amixer receives one name word).  This is the shell layer the

@@ -102,12 +102,12 @@ defaults.
 
 | Setting                    | Values                                                                        | What it is                                                                                                                                                  | How it may affect the sound                                                                                                                                                                                                                                                                 |
 | -------------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **IIR Bandwidth**          | **(47.44)** / 50 / 60 / 70 kHz                                                | cutoff of the 8×-oversampling IIR low-pass that follows the digital filter (ES9038PRO reg 7; fs-scaled — e.g. 51.6/54.4/65.6/76.2 kHz at 48 kHz), 18 dB/oct | the last filter before the modulator. Lower = less energy above the audible band and less imaging — 47.44 is the "V1.1 sound"; widening to 50 kHz was V1.2's *entire* reg-level sound delta (report §1); 60/70 keep more ultrasonic content                                                 |
-| **DPLL Bandwidth**         | 15 / 10 / 5 / **(1)** / Off                                                   | lock bandwidth of the serial-audio input DPLL (reg 12; PCM only — DSD keeps its forced bandwidths)                                                          | lower = a narrower tracking loop = stronger rejection of incoming interface jitter, but it needs a cleaner transport to stay locked. 15 is the stock V1.3 value; **Off disables the DPLL — PCM goes silent while playback continues** (a deliberate diagnostic entry; DSD is unaffected)    |
-| **Jitter Eliminator**      | **(On)** / Off                                                                | the ES9038PRO's serial-input jitter-elimination stage (reg 13 bit 5)                                                                                        | On adds the chip's jitter cleanup after the DPLL; Off passes interface jitter straight through to the modulator                                                                                                                                                                             |
+| **IIR Bandwidth**          | **(50)** / 47.44 / 60 / 70 kHz                                                | cutoff of the 8×-oversampling IIR low-pass that follows the digital filter (ES9038PRO reg 7; fs-scaled — e.g. 51.6/54.4/65.6/76.2 kHz at 48 kHz), 18 dB/oct | the last filter before the modulator. Lower = less energy above the audible band and less imaging — 47.44 is the "V1.1 sound"; widening to 50 kHz was V1.2's *entire* reg-level sound delta (report §1); 60/70 keep more ultrasonic content                                                 |
+| **DPLL Bandwidth**         | **(15)** / 10 / 5 / 1 / Off                                                   | lock bandwidth of the serial-audio input DPLL (reg 12; PCM only — DSD keeps its forced bandwidths)                                                          | lower = a narrower tracking loop = stronger rejection of incoming interface jitter, but it needs a cleaner transport to stay locked. 15 is the stock V1.3 value; **Off disables the DPLL — PCM goes silent while playback continues** (a deliberate diagnostic entry; DSD is unaffected)    |
+| **Jitter Eliminator**      | On / **(Off)**                                                                | the ES9038PRO's serial-input jitter-elimination stage (reg 13 bit 5)                                                                                        | On adds the chip's jitter cleanup after the DPLL; Off passes interface jitter straight through to the modulator                                                                                                                                                                             |
 | **Dither**                 | On / **(Off)**                                                                | delta-sigma modulator dither (reg 13 bit 7, active-low)                                                                                                     | On adds noise-shaped dither: a hair of noise for improved low-level linearity; Off is the chip default                                                                                                                                                                                      |
 | **THD Compensation**       | On / **(Off)**                                                                | the chip's THD-compensation engine (reg 13 bit 6, active-low)                                                                                               | On reduces certain low-level modulator distortion components (ESS's THD+N measure); often heard as a slightly drier tonal character                                                                                                                                                         |
-| **Filter Character** (206) | **(Standard)** / NOS Pulse / NOS Mild / NOS Soft / ZOH / Deep Soft / HiBy Ref | the ES9038PRO's programmable oversampling FIR with designed kernels (reg 37 route, userspace push; spec `fir_personality_spec.md`)                          | the leaky-hold family interpolates NOS (a narrow pulse, maximum imaging) toward ZOH (a smooth hold): Mild/Soft add one-pole smoothing of the NOS character, Deep Soft is the deepest safe-class kernel, HiBy Ref restores HiBy's own designed pulse. DSD bypasses the FIR — no effect there |
+| **Filter Character** (206) | **(Standard)** / NOS Pulse / NOS Mild / NOS Soft / ZOH / Deep Soft / HiBy Ref | the ES9038PRO's programmable oversampling FIR with designed kernels (reg 37 route — the 206r4 kernel-table swap rides the stock NOS cave, §29.13; spec `fir_personality_spec.md`)                          | the leaky-hold family interpolates NOS (a narrow pulse, maximum imaging) toward ZOH (a smooth hold): Mild/Soft add one-pole smoothing of the NOS character, Deep Soft is the deepest safe-class kernel, HiBy Ref restores HiBy's own designed pulse. DSD bypasses the FIR — no effect there |
 | **Scrobbler** (206)        | **(Off)** / On                                                                | the offline scrobbler's live toggle (daemon default-off, event-driven since 1.4)                                                                            | no audio effect; Off means no daemon, zero wakeups                                                                                                                                                                                                                                          |
 
 The reg-13 rows write one composed byte and never mute — audio
@@ -166,7 +166,7 @@ Design, measured droop/image numbers and the upload protocol:
 
 ### version 206
 
-Current build: **206r3** (`.so` VER 50 / S92 VER 51 / `scrobbled` 1.5).
+Current build: **206r4** (`.so` VER 54 / S92 VER 55 / `scrobbled` 1.7).
 
 New in 206: the FIR **Filter Character** picker (six personalities
 incl. NOS), the **Scrobbler** row with the event-driven `scrobbled`
@@ -193,7 +193,62 @@ absent-state defaults align to the stock image (IIR 50 kHz, DPLL 15,
 Jitter Eliminator Off; every Digital Filter pick re-asserts the saved
 IIR).
 
-Firmware: `dps-l2/firmware/custom/update_13_206r3.upt` (md5
-`7ad4267176b6d49bf0b90fc2461ce311`, 1.3 clock) and
-`update_11_206r3.upt` (md5 `915e9a63fff55340a06bf88ea58ec40a`,
+Fixed in the 206r4 rebuild (found by the 206r3 flash session, report
+§29.13): the FIR personality apply now rides the kernel's own NOS
+cave — the `.so` swaps its coefficient table into the kernel's rodata
+via `/dev/mem` and fires `amixer cset …Digital Filter 8`, so a pick
+applies in ~0.5–1 s with the kernel's full all-eight-reg volume mute
+(the ~9 s test-node upload and its partial mute are gone); the
+round-5 volume decode is corrected (every cave mutes and restores
+all eight volume regs; the old 206 silence was the scrambled emit),
+and the fallback script now mutes all eight regs. The stock DF→NOS
+entry stays honest (the unity pulse is restored after each apply),
+and the cache's reg-7 shape bits now sit at 000 while a character
+is engaged (the true programmable-FIR position).
+
+Re-rolled before the first flash after an external review (also
+§29.13): FIR applies are serialized and the kernel-table swap is a
+checked transaction (identity preflight, partial-write repair, a
+dead-route latch); applies return real statuses and a menu pick
+verifies the engagement (the saved Digital Filter shape is re-asserted
+so the chip never silently sits at Fast Linear); Standard reconciles
+the saved DF shape instead of leaving shape 000; the boot reapply
+asserts the displayed DPLL 15 / reg-13 all-off defaults on every
+fresh boot (the shipped kernels' cache defaults were the A2l set —
+the rows used to lie until the first pick); `filt_apply` gained its
+bounds guard and the DPLL scale dialog stopped leaking a bitmap per
+open.
+
+Re-rolled again after a SECOND review round (§29.13): the identity
+check now refuses the exact STOCK kernel table (the HiBy Ref
+personality is that table verbatim, so the round-1 allow-list
+admitted an unpatched stock kernel); the FIR locking is fully
+transactional and a failed pick rolls the firchar row back to what
+actually plays; Standard's disengage is verified; a dirty kernel
+table is a persistent self-healing state that gates every NOS-cave
+path to the raw script; the boot give-up reconciles the saved shape
+and an early FIR pick survives the t+6 boot cset; `fir.sh` is
+fail-fast (`set -e`); `scrobbled` 1.7 fixes a reproduced ~100% CPU
+busy-spin while a track was pending (indefinite after a pause), the
+near-threshold 1 ms poll storm, the probe window blocked while
+stalled, and the stalled active-cadence.
+
+Re-rolled once more after a THIRD review round (§29.13): a failed
+pick is state-aware — the reconcile re-reads reg 37 and an
+engaged previous character is KEPT (the old stock-shape reconcile
+disengaged it); a failed boot apply reconciles at the first failed
+edge, not only at give-up; the kernel-table gate arms on identity
+refusal/read failure too, persists to `/data/.dpsmod/kmemgate`
+across player restarts, never blind-writes an untrusted table,
+and the restore/repair loops are read-back-verified; the boot
+give-up hands the chip to a mid-window pick, the t+6 guard also
+protects an early Digital Filter pick, and the IIR/DPLL/reg-13/
+scale rows commit their state only after a successful apply. The
+scrobbler's STALL resume-discard was accepted as-is (the owner's
+call — a resumed interval inside the 30 s idle-tick window is
+lost; `scrobbled` stays 1.7).
+
+Firmware: `dps-l2/firmware/custom/update_13_206r4.upt` (md5
+`2e4eabcaf59f9e658ec47003340d2dbd`, 1.3 clock) and
+`update_11_206r4.upt` (md5 `b06850bda0bf6e4a86d3373e117b24b8`,
 1.1 clock) — kernels byte-identical to the device-proven 205 pair.

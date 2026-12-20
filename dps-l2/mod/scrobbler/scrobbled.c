@@ -1,11 +1,48 @@
 /*
- * scrobbled 1.5 - offline scrobbler for the Oriolus DPS-L2 (HiBy x30 platform)
+ * scrobbled 1.7 - offline scrobbler for the Oriolus DPS-L2 (HiBy x30 platform)
  *
  * No player patching: hiby_player writes every track it opens into
  * HISTORY_TABLE of /data/usrlocal_media.db synchronously at track start
  * (lg_music_player_update_history_record -> lg_update_music_db_history_table
  * -> DELETE old row + INSERT, so a (re)started track always gets a new max
  * rowid).
+ *
+ * 1.7 (report §29.13, the second review round): 1.6's absolute deadlines
+ * fixed the 1.5 busy-spin but left three residuals, all found by the
+ * review.  (a) NEAR-THRESHRESHOLD STORM: a paused (or DMA-quiet) pending
+ * track one sample short of the 30 s rule was re-armed at
+ * now+sample_gap() = now+remaining - a 1 ms poll loop with a
+ * playing_now() /proc read every millisecond until the stall deadline.
+ * A not-counting sample now re-arms at the full SAMPLE_MS (only a
+ * COUNTING sample fires at the threshold crossing).  (b) PROBE EXPIRY
+ * BLOCKED BY THE STALL: probe_expired was refreshed only inside the
+ * sample path, so a stalled candidate-mode track never entered the 60 s
+ * wall-clock fallback - it is refreshed in the housekeeping path too
+ * now (the resume check rides the same tick).  (c) ACTIVE CADENCE: a
+ * stalled track no longer holds the 5 s active housekeeping cadence
+ * forever - the stall rides the 30 s idle tick (resume noticed within
+ * one idle tick; the counting restarts at the resume either way, and
+ * the wall-clock fallback keeps the worst case bounded).  Resume
+ * accounting stays CONSERVATIVE by design: the stall and the
+ * resume-to-tick interval are never counted (an undercount only - a
+ * 5 s-granularity daemon cannot know the resume instant).
+ *
+ * 1.6 (report §29.13, the pre-flash review): the 1.5 scheduler busy-spun
+ * at ~100% CPU for the ENTIRE pending period of a track - the poll
+ * timeout's "wake early for the threshold" condition (now + want >=
+ * t_sample, with want = min(remaining, SAMPLE_MS)) is a tautology
+ * whenever remaining >= SAMPLE_MS, so poll() returned immediately in a
+ * tight loop between samples; after a pause/stop before the 30 s rule the
+ * same arithmetic spun INDEFINITELY (reproduced on host: ~100% CPU
+ * playing and paused, 0% idle; the host battery masked it by compiling
+ * with -DSAMPLE_MS=500).  1.6 arms the next sample at
+ * last_sample + min(SAMPLE_MS, remaining) - a plain absolute deadline,
+ * no "wake early" special case - and adds a STALL state: a pending
+ * track with no playback progress for STALL_MS (default 15 s) stops
+ * being sampled entirely (no per-remaining wakeups near the threshold
+ * while paused); the housekeeping tick (5 s while active) watches for
+ * the resume and restarts counting from the resume moment (the pause
+ * is not counted, same as the sample path).
  *
  * 1.5 (report §29.9, device round 5): the 1.4 daemon ran but never noticed
  * tracks on the device.  The shipped MIPS binary passes the full pipeline
@@ -26,9 +63,10 @@
  *     when inotify is unavailable) a 5 s/30 s poll tick.  No per-second
  *     wakeups, no per-second DB stats.
  *   - the scrobble rule is the fixed "a track played for 30 s is logged"
- *     (SCROBBLE_S): no min(length/2, 240 s) heuristic, no <30 s length
- *     pre-rejection (short tracks simply never get there), no `S` skip
- *     lines - a track abandoned early produces no entry at all.
+ *     (SCROBBLE_S): no half-length or four-minute cap heuristic, no <30 s
+ *     length pre-rejection (short tracks simply never get there), no
+ *     skip-line machinery - a track abandoned early produces no entry at
+ *     all.
  *   - playback accounting is coarse: one 5 s sample (SAMPLE_MS) while a
  *     track is pending - the audio IRQ counter delta over the interval
  *     decides whether the whole interval counted.  The scrobble fires
@@ -36,11 +74,12 @@
  *     only real playback time.
  *   - TIMELESS ONLY: every line is written with timestamp 0 and the
  *     #TZ/UNKNOWN header to <SD>/.scrobbler-timeless.log (queued through
- *     the pending file first).  The 1.3 clock subsystem (settime.txt, the
- *     RTC writes, /data/.dpsmod/clock, clock_ok, -n clock-only mode) is
- *     removed - the stock player owns system time (system_if_set_system_time
- *     + hwclock -w --utc, kernel rtc hctosys at boot) and this daemon no
- *     longer touches the clock at all.  Legacy 1.3 scrobbler.pending /
+ *     the pending file first).  The 1.3 clock subsystem (the
+ *     set-RTC-at-boot scheme, the trusted-clock flag, the clock-only
+ *     run mode) is removed - the stock player owns system time
+ *     (system_if_set_system_time + hwclock -w --utc, kernel rtc hctosys
+ *     at boot) and this daemon no longer touches the clock at all.
+ *     Legacy 1.3 scrobbler.pending /
  *     .scrobbler.log queues are still delivered, unchanged.
  *   - durability: the internal log is write+flush (no fsync per entry);
  *     the SD log keeps fsync; the pending queue is fsynced only when an
@@ -117,6 +156,20 @@ static const char *alsa_glob = "/proc/asound/card*/pcm*p/sub*/status";
 #ifndef PROBE_MS
 #define PROBE_MS     60000       /* wall-clock detection probe window          */
 #endif
+#ifndef STALL_MS
+#define STALL_MS     15000       /* v1.6: pending-but-silent track -> stalled  */
+#endif
+
+/* v1.6: the next-sample gap.  min(SAMPLE_MS, remaining): while far from
+ * the threshold the samples run at the coarse 5 s cadence; once within one
+ * sample of the 30 s rule the next sample fires exactly at the crossing
+ * (an absolute deadline - the 1.5 "wake early" arithmetic here was the
+ * busy-spin). */
+static uint64_t sample_gap(uint64_t played)
+{
+    uint64_t remaining = played >= SCROBBLE_MS ? 0 : SCROBBLE_MS - played;
+    return remaining < (uint64_t)SAMPLE_MS ? remaining : (uint64_t)SAMPLE_MS;
+}
 
 /* ------------------------------------------------------------------ length */
 
@@ -719,7 +772,7 @@ int main(int argc, char **argv)
     /* v1.5: the start line goes BEFORE the watch setup - round 5 (§29.9)
      * needed proof the daemon got past daemon(), and the first slog is
      * that proof even if everything after it dies. */
-    slog("scrobbled 1.5 start: db %s, SD %s (%s), timestamps: timeless (0)",
+    slog("scrobbled 1.7 start: db %s, SD %s (%s), timestamps: timeless (0)",
          db_path, sd_dir, sd_present ? "mounted" : "no card yet");
 
     /* the DB watch: inotify, or the polling fallback (host tests can force it
@@ -776,6 +829,8 @@ int main(int argc, char **argv)
 
     uint64_t now = mono_ms();
     uint64_t t_sample = now;         /* next playback sample */
+    int      stalled = 0;            /* v1.6: pending track went silent - not sampled until it resumes */
+    uint64_t last_progress = now;    /* v1.6: last sample that counted playback */
     uint64_t t_house  = now;         /* next housekeeping tick */
     uint64_t t_dbpoll = now;         /* fallback mode only: next DB poll tick */
     uint64_t t_wdog   = now;        /* v1.5: next watchdog DB poll tick (inotify mode) */
@@ -788,24 +843,30 @@ int main(int argc, char **argv)
 
         /* ---- the poll timeout: the earliest deadline */
         int timeout = HOUSE_IDLE_MS;
-        int active = (have && !cur.done) || pending_dirty;   /* status_dirty does not
-                                              drive the tick rate: with no card it can
-                                              never be cleared, and the mirror has its
-                                              own deadline */
+        int active = (have && !cur.done && !stalled) || pending_dirty;
+        /* v1.7 (the second review round): a STALLED track no longer holds
+         * the 5 s active housekeeping cadence - it rides the 30 s idle
+         * tick (the resume check runs on every tick either way; the
+         * counting restarts at the resume moment, so the lag costs
+         * nothing but detection latency).  status_dirty does not drive
+         * the tick rate either: with no card it can never be cleared,
+         * and the mirror has its own deadline. */
         if (now >= t_house) timeout = 0;
         else {
             timeout = (int)(t_house - now);
             if (timeout > (active ? HOUSE_MS : HOUSE_IDLE_MS)) timeout = active ? HOUSE_MS : HOUSE_IDLE_MS;
         }
-        if (have && !cur.done) {
-            uint64_t remaining = cur.played_ms >= SCROBBLE_MS ? 0 : SCROBBLE_MS - cur.played_ms;
-            uint64_t want = remaining < SAMPLE_MS ? remaining : SAMPLE_MS;   /* fire at the threshold */
-            if (now >= t_sample || now + want >= t_sample) timeout = 0;
-            else {
-                int to = (int)(t_sample - now);
-                if (to > (int)want) to = (int)want;
-                if (to < timeout) timeout = to;
-            }
+        if (have && !cur.done && !stalled) {
+            /* v1.6: a plain absolute deadline.  The 1.5 "wake early for the
+             * threshold" condition (now + want >= t_sample, want =
+             * min(remaining, SAMPLE_MS)) was a tautology whenever
+             * remaining >= SAMPLE_MS - poll(…, 0) in a tight loop, ~100% CPU
+             * for the whole pending period, indefinitely after a pause
+             * (the pre-flash review's reproduced critical).  t_sample itself
+             * is now armed AT the crossing (sample_gap), so nothing here
+             * needs to wake early. */
+            if (now >= t_sample) timeout = 0;
+            else { int to = (int)(t_sample - now); if (to < timeout) timeout = to; }
         }
         if (t_busy && now >= t_busy) timeout = 0;
         else if (t_busy) { int to = (int)(t_busy - now); if (to < timeout) timeout = to; }
@@ -856,7 +917,9 @@ int main(int argc, char **argv)
                 cur = nt; have = 1;
                 cur.played_ms = 0;
                 cur.last_sample_ms = now;
-                t_sample = now + SAMPLE_MS;
+                stalled = 0;                       /* v1.6: a fresh track always samples */
+                last_progress = now;
+                t_sample = now + sample_gap(0);
                 probe_until = (det_mode == -1) ? now + PROBE_MS : 0;
                 clean(cur.artist); clean(cur.album); clean(cur.title);
                 slog("now playing: %s - %s [%s] #%d len=%ds (from %s; %s)", cur.artist, cur.title, cur.album,
@@ -868,8 +931,10 @@ int main(int argc, char **argv)
             }
         }
 
-        /* ---- the playback sample (5 s while a track is pending) */
-        if (have && !cur.done && now >= t_sample) {
+        /* ---- the playback sample (5 s while a track is pending; v1.6:
+         *      skipped while the track is STALLED - see the housekeeping
+         *      resume check below) */
+        if (have && !cur.done && !stalled && now >= t_sample) {
             uint64_t elapsed = now - cur.last_sample_ms;
             probe_expired = probe_until && now >= probe_until;
             int run = playing_now();
@@ -881,14 +946,32 @@ int main(int argc, char **argv)
                 last_run = run;
                 probe_until = (run && det_mode == -1) ? now + PROBE_MS : probe_until;
             }
-            if (run) cur.played_ms += elapsed;        /* the whole interval counted (coarse, spec 3.2) */
+            if (run) { cur.played_ms += elapsed; last_progress = now; }   /* the whole interval counted (coarse, spec 3.2) */
             cur.last_sample_ms = now;
-            t_sample = now + SAMPLE_MS;
             if (cur.played_ms >= SCROBBLE_MS) {
                 write_entry(cur.artist, cur.album, cur.title, cur.trk,
                             cur.length > 0 ? cur.length : (int)(cur.played_ms / 1000));
                 cur.done = 1;
                 probe_until = 0;
+            } else {
+                /* v1.7 (the second review round): only a COUNTING sample
+                 * fires at the threshold crossing (sample_gap).  A
+                 * not-counting one re-arms at the FULL SAMPLE_MS: the 1.6
+                 * code armed at now+remaining, so a paused track one
+                 * sample short of the rule polled every 1 ms (a
+                 * playing_now() /proc read per millisecond) until the
+                 * stall deadline - the near-threshold storm. */
+                t_sample = now + (run ? sample_gap(cur.played_ms) : (uint64_t)SAMPLE_MS);
+                /* v1.6: no playback progress for STALL_MS -> stop sampling
+                 * this track (a paused track must not hold the daemon at
+                 * per-sample wakeups - and near the threshold the 1.5 code
+                 * would have spun forever).  The housekeeping tick watches
+                 * for the resume. */
+                if (now - last_progress >= (uint64_t)STALL_MS) {
+                    stalled = 1;
+                    slog("track stalled (no playback for %d ms, %llu s counted) - idle until it resumes or a new track arrives",
+                         STALL_MS, (unsigned long long)(cur.played_ms / 1000));
+                }
             }
         }
 
@@ -902,6 +985,28 @@ int main(int argc, char **argv)
                 if (pending_dirty) t_retry = now + RETRY_MS;
             }
             if (!m && sd_present) slog("SD card removed");
+            /* v1.7: a stalled track that starts playing again resumes
+             * sampling from THIS moment (the pause is not counted, exactly
+             * like the sample path's not-counted intervals - conservative
+             * by design: the resume instant is unknowable at tick
+             * granularity, so it is never OVER-counted).  Riding the
+             * housekeeping tick (idle cadence while stalled): the resume
+             * is noticed within one tick.  The 60 s wall-clock probe
+             * window is refreshed HERE too (the sample path is skipped
+             * while stalled - 1.6 left probe_expired stale, so a stalled
+             * candidate-mode track sat at "paused" forever instead of
+             * falling back to wall-clock counting at the deadline). */
+            if (stalled && have && !cur.done) {
+                probe_expired = probe_until && now >= probe_until;
+                if (playing_now()) {
+                    stalled = 0;
+                    cur.last_sample_ms = now;         /* the stall itself is not counted */
+                    last_progress = now;
+                    t_sample = now + sample_gap(cur.played_ms);
+                    slog("playback resumed after a stall - counting again (at %llu s of the 30 s rule)",
+                         (unsigned long long)(cur.played_ms / 1000));
+                }
+            }
             sd_present = m;
             t_house = now + (active ? HOUSE_MS : HOUSE_IDLE_MS);
         }

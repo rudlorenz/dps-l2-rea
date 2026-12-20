@@ -46,13 +46,111 @@
 # S39, sees the same flag, and wipes the state dir so a factory reset
 # also resets the homebrew settings (the SD mirrors keep the logs).
 #
+# v55 = build 206r4 (report §29.13, the THIRD review round): .so VER 54
+# - a FAILED PICK is STATE-AWARE: the reconcile re-reads reg 37 under
+#   the lock - the previous character still verified-engaged is KEPT
+#   (the old unconditional stock-shape reconcile disengaged it and
+#   left the row claiming a character the chip stopped playing), a
+#   verified-disengaged chip commits the row to Standard, and the
+#   failed boot tick reconciles the same way PER FAILED EDGE (not
+#   only at give-up - a one-edge-then-pause session no longer stays
+#   raw-muted/shape-cleared for 24 h).
+# - the kernel-table gate is PERSISTENT and armed on REFUSAL: an
+#   identity refusal or a /dev/mem read failure gates every cset-8
+#   path too (a stock/junk/crashed table is never uploaded as NOS),
+#   the gate persists to /data/.dpsmod/kmemgate across player
+#   restarts, the UNTRUSTED arm is never repaired (never blind-write
+#   a stock kernel's rodata), and the post-cset restore + partial
+#   repair are read-verified (stale bytes latch the gate).
+# - the give-up re-reads the firchar state under the lock (a newer
+#   pick owns the chip; the retry budget resets on adopt), the t+6
+#   saved-filter guard re-reads data33 under the lock (a Digital
+#   Filter pick at t+5.9 is no longer overwritten), a failed gated
+#   raw-NOS pick runs the volume/iir restore cset, and the IIR /
+#   DPLL / reg-13 / scale rows commit their state files only after
+#   a successful apply.
+# - scrobbled stays 1.7: the STALL resume-discard issue is ACCEPTED
+#   AS-IS (the owner's call - a known 30 s cadence tradeoff,
+#   documented in §29.13).
+#
+# v54 = build 206r4 (report §29.13, the SECOND review round): .so VER 53
+# - the kernel-table identity check now REFUSES the stock table: the HiBy
+#   Ref personality IS the stock V1.3 table verbatim (by design), so the
+#   allow-list that admitted it also admitted an unpatched stock kernel
+#   whose rodata the route would corrupt - it is excluded, and a crashed
+#   HiBy-Ref swap self-heals through the script route instead.
+# - FIR locking is TRANSACTIONAL: the pick holds the mutex across the
+#   state read + write + apply + verify + the failure reconcile (no
+#   unlock window), the boot tick locks before its state re-check and
+#   honors the apply return, and the Digital Filter pick commits its
+#   state only after a successful cset.
+# - a failed pick ROLLS BACK the state to the previous character (the
+#   row claims what plays); Standard failures are handled and the
+#   disengage is verified (reg37==0; saved-NOS Standard re-engages the
+#   kernel NOS and verifies reg37==5, with a volume-restore fallback).
+# - a dirty kernel table is a persistent, SELF-HEALING state: the unity
+#   restore is retried and read-verified, the dead latch re-attempts a
+#   verified repair before every refusal, and while gated every NOS
+#   cave path is redirected to the raw script engage (never upload an
+#   unknown table as NOS).
+# - the boot give-up re-asserts the saved DF shape and drops the row
+#   back to Standard; the t+6 saved-filter cset re-checks the firchar
+#   state under the mutex (an early FIR pick wins, F8); fir.sh is
+#   fail-fast (set -e - a failed raw write can no longer be masked by
+#   the closing amixer cset).
+# - scrobbled 1.7: the near-threshold 1 ms poll storm is fixed (a
+#   not-counting sample re-arms at the full 5 s), the 60 s wall-clock
+#   probe window is refreshed while a track is stalled (no more
+#   permanently-paused candidate mode), and a stalled track rides the
+#   30 s idle tick instead of the 5 s active cadence forever.
+#
+# v53 = build 206r4 (report §29.13, the PRE-FLASH review round): .so VER 52
+# - FIR applies are SERIALIZED (a process-wide mutex covers the kernel-
+# table swap -> cave cset -> unity restore, the Digital Filter pick's
+# cset, and the boot reapply's saved-filter cset; the boot tick re-reads
+# the state after its resume wait), the table swap is a checked
+# transaction (identity preflight against the unity pulse + our own
+# tables - a wrong address or a foreign kernel is refused, never
+# blind-written; a partial write always attempts the unity repair; a
+# failed repair kills the route for the session), applies return REAL
+# status (sh() decodes the exit code, a failed cave cset fails the
+# apply), a menu pick VERIFIES the engagement and re-asserts the saved
+# Digital Filter shape when it did not land (the cave clears the cache
+# shape bits even on a NACK), and Standard's script reconciles the SAVED
+# filter shape instead of leaving the chip at Fast Linear.
+# - THE FRESH-BOOT CONTRACT: the boot reapply asserts DPLL + the reg-13
+# pattern on EVERY boot with the displayed defaults (DPLL 15 / all-off)
+# when no pick exists - the shipped kernels' cache defaults are the A2l
+# set (DPLL 1, jitter ON), so a fresh boot used to run the chip at A2l
+# values while the rows claimed stock.  An out-of-range saved filter
+# skips only the filter cset now (the whole reapply no longer aborts).
+# - scrobbled 1.6: the scheduler busy-spin is fixed (poll timeouts are
+# absolute deadlines now; a track paused before its 30 s no longer
+# holds the daemon at 100% CPU forever) - found by the pre-flash
+# review, reproduced on host, gated by the new CPU-budget scenario.
+#
+# v52 = build 206r4 (report §29.13, the round-7 device probe): .so VER 51
+# - the FIR personality apply routes through the KERNEL's own NOS cave:
+# our stage-1 table is swapped into the kernel's rodata table via
+# /dev/mem (lseek+write, no mmap - no cache-alias pair), `amixer cset
+# ...Digital Filter 8` runs the cave at kernel speed (~0.5-1 s apply
+# instead of the ~9 s test-node echo upload) with the full all-eight-
+# volume-reg setter mute, and the unity pulse is restored afterwards so
+# the stock DF->NOS entry stays honest.  The test-node script (now
+# muting ALL EIGHT volume regs 16-23, restored by the closing cset) is
+# the automatic fallback and the Standard disengage route.  The round-5
+# "stuck mute" decode is corrected in the report: the setters DO write
+# all eight regs (the decode missed the post-epilogue pair of calls),
+# and the 206 silence was the scrambled FIR (§29.10), not volume
+# registers.
+#
 # Every boot: memory reserve for atomic allocations (audio DMA, SD/USB, BT) on
 # this 32 MB box; stock /etc/sysctl.conf leaves the generic 630 KB.  Revert:
 # touch /data/.dpsmod/nosysctl
 # NOTE: rcS stops running init scripts at the first one that exits non-zero, and
 # the last one (S99__99__end) clears the reset watchdog - this script must
 # always exit 0.
-VER=51
+VER=55
 case "$1" in
   start)
 	M=/data/.dpsmod

@@ -1,11 +1,18 @@
 # Scrobbler settings toggle + efficiency spec ("settings v3" candidate)
 
 Status: **shipped in build 206, hardened in build 206r2** (report
-§29.8 + the round-5 root-cause §29.9 — `.so` VER 49 / S92 VER 50
-together with the FIR feature (`update_13_206r3`/`update_11_206r3` is
-the current pair, §29.12; the superseded 206/206r2 image pairs were
-untracked from git at the owner's call);
-`scrobbled` 1.3 → 1.4 → **1.5**). Part A and Part B both landed in
+§29.8 + the round-5 root-cause §29.9 — `.so` VER 54 / S92 VER 55
+together with the FIR feature (`update_13_206r4`/`update_11_206r4` is
+the current pair, §29.13; the superseded 206/206r2/206r3 image pairs
+were untracked from git at the owner's call);
+`scrobbled` 1.3 → 1.4 → **1.7** — 1.5's scheduler busy-spun at ~100%
+CPU while a track was pending and indefinitely after a pause (found by
+the pre-flash review, reproduced on host; 1.6's absolute-deadline
+poll + stall state fix it, gated by the CPU-budget scenario); 1.7
+fixes the second review round's STALL residuals (the near-threshold
+1 ms poll storm, the probe window blocked while stalled, and the
+stalled active-cadence). Part A
+and Part B both landed in
 the 206 delta; the host semantic battery is
 `dps-l2/mod/scrobbler/host_test.sh` (wired as `nix flake check`'s
 `checks.scrobbler-host`, grown by the 1.5 watchdog scenario). Row 14
@@ -503,6 +510,63 @@ verified by `host_test.sh`, report §29.8):
   liveness line in `boot.log` (the branch evidence readable off the
   SD mirror without adb).
 
+- **1.6 (report §29.13, the pre-flash review): the scheduler
+  busy-spin.** 1.5's poll-timeout "wake early for the threshold"
+  condition (`now + want >= t_sample`, with
+  `want = min(remaining, SAMPLE_MS)`) is a **tautology** whenever
+  `remaining >= SAMPLE_MS` — the first 25 s of every pending track
+  — so `poll(…, 0)` returned immediately in a tight loop: ~100% CPU
+  for the whole pending period, and **indefinitely** after a
+  pause/stop before the 30 s rule (reproduced on host at 302/300
+  ticks per 3 s wall, both states; 0 idle; the host battery masked
+  it by compiling with `-DSAMPLE_MS=500`). 1.6 arms the next sample
+  as a plain absolute deadline (`last_sample +
+  min(SAMPLE_MS, remaining)` — the crossing itself) and adds a
+  **STALL state**: a pending track with no playback progress for
+  `STALL_MS` (default 15 s) stops being sampled entirely and rides
+  the housekeeping tick until `playing_now()` resumes it, the
+  counting restarting from the resume moment (the pause is not
+  counted, same as the sample path). Gated by the host battery's
+  scenario M (production sample cadence: the CPU budget over 3 s
+  must be ~0, pending-paused and pending-playing; 1.5 burns ~300
+  ticks) and by a `track stalled` status line.
+
+- **1.7 (report §29.13, the second review round): the STALL
+  residuals.** (a) 1.6's threshold-crossing re-arm applied to
+  NOT-COUNTING samples too: a paused track one sample short of the
+  30 s rule was re-armed at `now + remaining` — a 1 ms poll loop
+  with a `playing_now()` /proc read per millisecond until the
+  stall deadline. Only a COUNTING sample fires at the crossing
+  now; a not-counting one re-arms at the full `SAMPLE_MS`.
+  (b) `probe_expired` was refreshed only inside the sample path, so
+  a stalled candidate-mode track never entered the 60 s wall-clock
+  fallback — it is refreshed in the housekeeping path too (the
+  resume check rides the same tick).  (c) A stalled track no
+  longer holds the 5 s ACTIVE housekeeping cadence forever — it
+  rides the 30 s idle tick.  **[Corrected in place, §29.13 round 3:
+  the round-2 note here claimed the lag "costs nothing but
+  detection latency" — FALSE: the resume branch runs only at the
+  next tick, then sets `cur.last_sample_ms = now`, so the entire
+  resume→tick interval is DISCARDED — up to ~30 s of real
+  playback is lost per stall, a track whose remaining threshold
+  sits inside that window is dropped, and the ±5 s spec window is
+  violated at the wide end.  This is the third review round's
+  issue 3, ACCEPTED AS-IS by the owner (2026-12-20) as a known
+  cadence tradeoff: the alternatives (bounded resume probes or
+  accounting from the pre-stall deadline) were judged not worth
+  the wake-up cost on this single-core device.  `scrobbled` stays
+  1.7 with this behavior.  The affected behavior: a paused
+  (<30 s in) track that resumes mid-idle-tick loses the resumed
+  interval; tracks well past the threshold scrobble normally.]**
+  Resume accounting stays deliberately CONSERVATIVE in the same
+  direction: the stall and the resume-to-tick interval are never
+  counted (an undercount only — the resume instant is unknowable
+  at tick granularity).  Scenario
+  M was rebuilt at production-consistent ratios (scrobble/sample
+  6:1, stall/sample 3:1) with a sustained-stall window, a
+  resume-to-scrobble confirmation, and sanitizer flags; the
+  "removed machinery" greps run on a comment-stripped preprocess.
+
 - **Housekeeping tick**: §3.4's flat "5 s" became 5 s while active
   (track pending or entries queued) / **30 s while idle** —
   `status_dirty` with no card can never be cleared, so letting it
@@ -559,7 +623,7 @@ verified by `host_test.sh`, report §29.8):
 
 | file | role |
 |---|---|
-| `dps-l2/mod/scrobbler/scrobbled.c` | daemon: Part B scheduler, inotify, housekeeping, durability (1.4 in 206, **1.5 in 206r2** — the §5 watchdog; report §29.9) |
+| `dps-l2/mod/scrobbler/scrobbled.c` | daemon: Part B scheduler, inotify, housekeeping, durability (1.4 in 206, 1.5 in 206r2 — the §5 watchdog; **1.6 in 206r4** — the §5 busy-spin fix + stall state; report §29.9/§29.13) |
 | `dps-l2/mod/scrobbler/minisql.c` / `tags.c` | the DB/tag readers (minisql gained the empty-table fix, §5) |
 | `dps-l2/mod/scrobbler/host_test.sh` | the host semantic battery (inotify, 30 s rule, abandonment, pause, fallback, the 1.5 watchdog + removal greps) — `nix flake check`'s `checks.scrobbler-host` |
 | `dps-l2/mod/overlay/etc/init.d/S93_scrobbled` | state-file gate for On/Off (default Off); legacy `noscrobble` / `-n` removed (shipped); 206r2 logs post-start `pidof` liveness to `boot.log` |

@@ -9,7 +9,7 @@ Appendix B. Companion summary: `docs/sota_report.md` §V26.
 | Setting | Surface | Values | Image default |
 |---|---|---|---|
 | IIR bandwidth | **scale dialog** (DSD-Gain style, settings v1.1) | 47.44 / 50 / 60 / 70 kHz → Digital Filter values 9/10/11/12 | **50 (reg7 0x42)** — the stock V1.3 image value since 206r3 (was the forced 47.44, the mod author's "V1.1 sound"; the kernel patch-0 cache default stays 0x40 and the boot reg-7 merge moves it to 0x42 when no pick exists) |
-| DPLL bandwidth | **scale dialog** (DSD-Gain style, settings v1.1) | 15 / 10 / 5 / 1 / Off → `Set Dpll` 15/10/5/1/0 | **15 (reg12 0xFA, the stock cache)** — displayed since 206r3 (the row previously displayed the A2l-era 1; the boot apply was always conditional and stays so) |
+| DPLL bandwidth | **scale dialog** (DSD-Gain style, settings v1.1) | 15 / 10 / 5 / 1 / Off → `Set Dpll` 15/10/5/1/0 | **15 (reg12 0xFA, the stock cache)** — displayed since 206r3 (the row previously displayed the A2l-era 1; since §29.13/VER 52 the boot reapply ASSERTS the displayed default on every boot instead of staying conditional) |
 | Jitter Eliminator | cycle row, On/Off | reg13 bit5 (1 = on) | **Off (reg13 0xC0, stock)** — since 206r3 (previously displayed On) |
 | Dither | cycle row, On/Off | reg13 bit7 (**0 = on**, active-low) | Off |
 | THD Compensation | cycle row, On/Off | reg13 bit6 (**0 = on**, active-low) | Off |
@@ -363,6 +363,12 @@ burst re-writes the cache — so the defaults are cold-boot truth.
 Device-proven pattern (expA images, C1 v4). Stock V1.3 *and* V1.1
 both ship reg12 = 0xFA (dpll 15) and reg13 = 0xC0; reg7 0x42 (V1.3)
 is already restored to 0x40 by the patcher's fix 0.
+**[Still the shipped kernels' CACHE state — but since report §29.13
+(VER 52) these A2l words are exactly why the userspace boot reapply
+asserts the displayed defaults on every fresh boot: without it, a
+factory-reset boot ran the chip at DPLL 1 / jitter ON while the rows
+claimed stock. The patch words stand; the rows no longer lie about
+them.]**
 
 **v205**:
 
@@ -470,6 +476,13 @@ Clone `iir_case_worker`'s shape (300 ms debounce, title update via
 - state files `/data/mod/jit`, `/data/mod/dith`, `/data/mod/thd`
   (`0`/`1` = the **displayed** On/Off; absent = the stock image
   defaults since 206r3: jit Off, dith Off, thd Off — reg 13 = 0xC0).
+  **VER 54 (§29.13 round 3): all the settings rows (IIR, DPLL,
+  reg-13, the scale dialogs) apply FIRST and commit their state
+  file only after a successful cset/write** — a failed/NACKing apply
+  keeps the previous value displayed and saved (the row claims what
+  plays); the reg-13 worker composes its NEW value into the pattern
+  byte (with the other two rows' saved state) so the apply-first
+  order still lands the new pattern.
 - any of the three writes the **full** [7:5] pattern (the MERGE13
   fold takes the byte's [7:5] verbatim, preserves [4:0]):
 
@@ -494,6 +507,17 @@ if (f) { fprintf(f, "13 0x%X", b); fclose(f); }
    byte (2.4) and write `13 0x<b>` once.
 (The 6 s delay already covers probe completion; `hiby_player.sh`'s
 safety net and mode bits are untouched.)
+
+**[Superseded in place, report §29.13 (VER 52): the boot reapply now
+asserts the DISPLAYED defaults UNCONDITIONALLY — the shipped kernels'
+cache defaults are the A2l set (§1.5's patch words: reg12 0x1A, reg13
+0xE0), so the conditional form above left a fresh boot running the
+chip at the A2l values while the rows displayed stock. DPLL and the
+reg-13 pattern are asserted on every boot through the driver cache
+(`dpll_state()` / `reg13_apply()`, absent = 15 / 0xC0); steps 3–4
+are no longer conditional, and an out-of-range saved filter skips
+only the filter cset. The state paths are `/data/.dpsmod/*`, not the
+`/data/mod/*` shorthand used in this spec's older sections.]**
 
 ### 2.6 Version discipline for the release
 

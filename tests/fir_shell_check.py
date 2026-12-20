@@ -8,13 +8,16 @@ through a real dash, with $T pointed at a FIFO node, and asserts:
   - every `echo "R 0xVV" > $T` line survives real-shell quoting and
     $T expansion: the captured node stream is exactly the expected
     (register, value) upload sequence, per personality and Standard
-    (mutes 20-23, reg 32 address + regs 33-36 LSB-first data + reg 37
-    prog_we pulses, the 0x04/0x04/0x05 endings, the Standard 0x00)
+    (mutes: ALL EIGHT volume regs 16-23 (§29.13), reg 32 address + regs
+    33-36 LSB-first data + reg 37 prog_we pulses, the 0x04/0x04/0x05
+    endings, the Standard 0x00)
   - the production-shape T= line carries the real /sys node path
     (second dump built without the TESTNODE seam: the scripts differ
     ONLY in that line)
   - the closing volume restore arrives at the amixer stub exactly as
-    `cset name='ES9038_PRO Digital Filter' 10` (word-splitting intact; the absent-state IIR default is 50 kHz since §29.12)
+    `cset name='ES9038_PRO Digital Filter' 10` for personalities, and for
+    Standard (VER 52) as the SAVED-shape cset then the IIR cave cset
+    (the dump stub reports data 33 = 4: `... 4` then `... 10`)
   - the script header carries the build marker
 
 The expected stream is computed from the tables embedded in
@@ -63,8 +66,10 @@ def c_tables(path):
 
 
 def expected_stream(tables, which):
-    """The (reg, val) node-write sequence fir_write_script(which) must produce."""
-    seq = [(20, 0xFF), (21, 0xFF), (22, 0xFF), (23, 0xFF)]
+    """The (reg, val) node-write sequence fir_write_script(which) must produce.
+    206r4 (§29.13): the mute set is ALL EIGHT volume regs (16-23) - the
+    round-7 device probe + the completed setter decode."""
+    seq = [(r, 0xFF) for r in range(16, 24)]
     if which == 0:
         seq.append((37, 0x00))
         return seq
@@ -145,7 +150,7 @@ print("== the script text ==")
 for i in range(7):
     st = open(os.path.join(mod1, f"fir_{i}.sh")).read()
     sp = open(os.path.join(mod2, f"fir_{i}.sh")).read()
-    if st.startswith("#!/bin/sh\n# libdpsmod build 206r3: FIR personality apply"):
+    if st.startswith("#!/bin/sh\n# libdpsmod build 206r4: FIR personality apply"):
         ok(f"{NAMES[i]}: the script header carries the build marker") if i == 0 else None
     else:
         fail(f"{NAMES[i]}: script header wrong")
@@ -184,9 +189,18 @@ for i in range(7):
     # Filter' are SHELL syntax - the stub receives the name as ONE argv
     # word, which is exactly what the real amixer cset parses
     lines = open(amixer_log).read().splitlines()
-    # 206r3 (§29.12): with no iir state file the cset is 9 + the stock
-    # default IIR 50 kHz (idx 1) = 10 (206r2's absent default was 47.44 -> 9)
-    if lines == ["-q cset name=ES9038_PRO Digital Filter 10"]:
+    # VER 52 (§29.13, the pre-flash review): the dump stub reports the
+    # saved DF shape = 4 (Apodizing -> mixer 4), so STANDARD closes with
+    # the saved shape cset and THEN the IIR cave (9 + the stock-default
+    # IIR 50 kHz = 10); a PERSONALITY keeps the single IIR-cave close
+    # (volume restore only - the raw route never cleared the shape bits).
+    if i == 0:
+        if lines == ["-q cset name=ES9038_PRO Digital Filter 4",
+                     "-q cset name=ES9038_PRO Digital Filter 10"]:
+            ok(f"{NAMES[i]}: Standard closes with the SAVED shape (4), then the IIR cave (10) - the reconciliation")
+        else:
+            fail(f"{NAMES[i]}: amixer invocation wrong (want shape 4 + cave 10): {lines!r}")
+    elif lines == ["-q cset name=ES9038_PRO Digital Filter 10"]:
         ok(f"{NAMES[i]}: the closing cset reaches amixer as one name word + value 10 (the 206r3 stock-default IIR)")
     else:
         fail(f"{NAMES[i]}: amixer invocation wrong: {lines!r}")

@@ -4757,20 +4757,27 @@ restores the built-in filter"), `reg37←0`. The NOS cave entry's
 mute discipline decoded @`0x803d5bc0`: save the channel volumes
 from the driver cache (`+0x84`/`+0x8c`), volume setters ← `0xFF`
 (both channels), 200 ms, FIR_Init, FIR_EN(1), 200 ms, restore.
-**The volume setters, fully decoded in the round-5 disassembly
-(§29.9)**: `es9038pro_set_lrch_volume` `0x8034b96c` (ch1) stores
-the value into the cache slots for regs 16/18/20/22 and
-**chip-writes only regs 0x14/0x16 (20, 22)**; `0x8034b8d8` (ch2)
-mirrors it for 17/19/21/23 and writes **regs 0x15/0x17 (21, 23)**.
-So the cave's mute *and* restore reach the chip only through
-**regs 20–23 (volume5–8)**; `+0x84`/`+0x8c` are the cache *value
-slots* for regs 16/17, not the registers the setters write — an
-earlier revision of this passage conflated the two. The ES9038PRO
-has eight volume regs (16–23 = volume1–8, 0.5 dB steps, §15.5;
-stereo_mode maps ch1 to DACs 1,3,5,7 and ch2 to DACs 2,4,6,8), and
-with `latch_vol`=1 any volume-reg write re-latches the whole set —
-which is why the setters' four-slot cache store plus two
-per-channel chip writes is the kernel's complete mute discipline.
+**The volume setters — the round-5 read of this passage was
+truncated and is corrected here in place (§29.13, the round-7
+device probe + the completed disassembly)**:
+`es9038pro_set_lrch_volume` `0x8034b96c` (ch1) stores the
+value into the cache slots for regs 16/18/20/22 and chip-writes
+**regs 0x14/0x16/0x10/0x12 (20, 22, 16, 18)**; `0x8034b8d8` (ch2)
+mirrors it with regs 21/23/17/19 — each through the helper
+`0x8034b78c(reg ← cache[reg].val)`. The round-5 reading stopped
+after the first two calls per channel ("chip-writes only
+0x14/0x16 and 0x15/0x17") and concluded the cave's mute and
+restore reach the chip only through **regs 20–23 (volume5–8)**
+— the two post-epilogue `jal`s were missed in the linear read.
+Every cave discipline (shape, NOS, IIR) therefore mutes and
+restores **all eight** volume registers, device-probed in
+round 7 (reg 16 `0x16 → 0xFF → 0x16` across the cset window).
+The ES9038PRO has eight volume regs (16–23 = volume1–8, 0.5 dB
+steps, §15.5; stereo_mode maps ch1 to DACs 1,3,5,7 and ch2 to
+DACs 2,4,6,8), and with `latch_vol`=1 any volume-reg write
+re-latches the whole set — the setters' four-slot cache store
+plus four per-channel chip writes is the kernel's complete mute
+discipline.
 The merge-cave fragment @`0x803d5c74` re-confirmed at the
 instruction level: only `a1==7` and `a1==0xd` are intercepted —
 **regs 32–37 pass through raw**, so the entire loader sequence is
@@ -6009,35 +6016,47 @@ and rebooted**, (4) sometimes the FIR character only becomes audible
 then the character), and (5) the pre-206 `dpsmod` folder still sits
 on the SD card. Findings, in causality order:
 
-**1. The stuck mute (the round's kernel decode).** The 206 script
-raw-muted regs 16/17 and relied on the closing IIR-cave cset to
-restore the volumes — on the §26.3 decode as it then read ("save
-regs 16/17 from the driver cache"). Re-disassembling the cave's
-volume setters settled the truth: the cache slots `+0x84`/`+0x8c`
-hold the *values* for regs 16/17, but the setters' **chip writes go
-to regs 0x14/0x16 and 0x15/0x17 (20–23, volume5–8)** — the cave's
-restore never reaches chip regs 16/17, so the raw `0xFF` mutes
-survived every cset. The recovery-on-track-change is the driver's
-`resume_es9038_pro_status` (`0x8034c4cc`), which rewrites **cache
-regs 1..23** at the stream-start edge (and not reg 37 — the FIR
-engagement survives track changes, which the field report confirms).
-Two device observations cross-check the decode: the boot-reapply
-case produced only a *slight* volume drop (regs 16/17 = two of the
-eight per-DAC volume regs under `latch_vol`) while a menu pick
-produced the full mute — the difference rides the same-value/
-engagement state, and both are consistent with the raw-mutated
-regs never being restored. **The fix** (`.so` VER 48): the script
-mutes exactly the setters' own set — raw regs 20/21/22/23 ← `0xFF`
-— so the closing cset's cave restore (regs 20–23 ← cache, the
-device-proven path the kernel's own NOS/shape/IIR caves ride) is the
-exact inverse of the script's mute. The Standard pick moved onto the
-same script route (its 206 raw `reg37←0x00` disengage was the only
-unmuted chip-mode switch; it now happens inside the mute window).
-The same-value-cset hypothesis from the 206 probe question was
-**disproven** on the way: the Digital Filter put (`0x8034bc14`)
-dispatches values 9–12 into the IIR cave **unconditionally** — no
-old/new comparison anywhere in the put or cave (the one comparison,
-`value == 5`, is the stock shape-5 skip).
+**1. The stuck mute (the round's kernel decode — CORRECTED in
+place, §29.13).** The 206 script raw-muted regs 16/17 and relied
+on the closing IIR-cave cset to restore the volumes — on the
+§26.3 decode as it then read ("save regs 16/17 from the driver
+cache"). That round's re-disassembly of the cave's volume
+setters **stopped after the first two chip-write calls and
+concluded the setters reach only regs 0x14/0x16 and 0x15/0x17
+(20–23)** — so "the cave's restore never reaches chip regs
+16/17" — and the stuck silence was attributed to the raw
+`0xFF` mutes surviving every cset, with the track-change
+recovery credited to the driver's
+`resume_es9038_pro_status` (`0x8034c4cc`, which rewrites
+cache regs 1..23 at the stream-start edge; it indeed does not
+rewrite reg 37 — the FIR engagement survives track changes).
+**The round-7 device probe overturned the decode half of
+this**: the cset's cave mutes and restores **all eight**
+volume registers (reg 16 read `0x16 → 0xFF → 0x16` across the
+cset window while reg 20 sat at our raw `0xFF` and playback
+continued at normal level — regs 20–23 are not even in the
+audible path mid-playback), and the *completed* setter
+disassembly (§29.13) shows `0x8034b96c` chip-writing regs
+0x14/0x16/**0x10/0x12** (20, 22, 16, 18) with `0x8034b8d8`
+mirroring (21, 23, 17, 19). The silence itself is now
+attributed to the *flashed* 206 build carrying the §29.10
+scrambled emit — the garbage filter was the mute, and the
+"recovery at track change" was the stream-start filter
+re-assert (stub 3, reg 37 ← 0), not volume registers.
+**The fix as shipped then** (`.so` VER 48): the script muted
+exactly what the decode said the cave restores — raw regs
+20/21/22/23 ← `0xFF` — and the Standard pick moved onto the
+same script route (its 206 raw `reg37←0x00` disengage was the
+only unmuted chip-mode switch; it then happened inside the
+mute window). **Superseded by VER 51** (§29.13): the fallback
+script now mutes **all eight** volume regs 16–23, exactly
+inverted by the closing cset's cave restore. The
+same-value-cset hypothesis from the 206 probe question was
+**disproven** on the way and stands: the Digital Filter put
+(`0x8034bc14`) dispatches values 9–12 into the IIR cave
+**unconditionally** — no old/new comparison anywhere in the
+put or cave (the one comparison, `value == 5`, is the stock
+shape-5 skip).
 
 **2. The "applies seconds into the track" report — the boot-reapply
 lottery.** The FIR reapply was a t+6 s one-shot on the reapply
@@ -6586,7 +6605,13 @@ the device-proven pair as always):
   Digital Filter pick re-asserts the saved IIR through the merge
   (the kernel's NOS-exit path writes reg 7 with the patch-0 ori 0x40
   regardless of the row state — a latent 206-era inconsistency now
-  closed .so-side).
+  closed .so-side). **[Corrected in place, §29.13: the DISPLAY
+  defaults were right, but the shipped kernels' driver-cache
+  defaults are the A2l set (patch hunk 9: reg12 `0x1A` = DPLL 1,
+  reg13 `0xE0` = jitter ON) and the boot reapply skipped DPLL/
+  reg-13 whenever no state file existed — so a fresh boot ran the
+  chip at the A2l values with the rows claiming stock. VER 52
+  asserts the displayed defaults at boot on every path.]**
 - **New `S38_00_dpsmod_reset`**: runs before S39, watches the same
   `recovery_all` flag, and wipes the state dir — factory reset now
   resets the homebrew settings on every reset path, with zero vendor
@@ -6631,6 +6656,562 @@ overlay/build sources, plus the new S38), and the `--rebuild` gate
 rebuilds the WHOLE campaign delta from source onto the 205 base
 (the overlay's `keymap-example.txt` was restored to its shipped
 CRLF form so the rebuild is byte-faithful).
+
+### 29.13 The 206r3 flash session: the 9-second apply, the mute that wasn't, and the round-5 decode corrected — 206r4 (2026-12-19/20, fourth session)
+
+The owner flashed 206r3 and reported three observations. The
+round-7 probe session (a kmsg-marked readback script plus boot
+dmesg capture, the logs committed as `boot7_dmesg.log` /
+`round7_dmesg.log`) decoded all three, and one of them overturned
+a round-5 "root cause" that had been load-bearing for two builds.
+
+**1. The apply takes 6.5–9 s — the route, not the silicon.** One
+personality apply = ~870 individual `es9038_test` writes (128
+stage-1 words × 6 writes + 16 stage-2 words × 6 + the
+mute/engage lines), each paying a shell `echo` → sysfs
+open/write/close → kernel handler → I²C transaction toll, plus
+the `es9038_write` printk per write: measured **7.4 ms/write**
+mid-track, **10.3 ms/write** at boot (printk congestion). The
+boot log showed the whole story in one line series: codec NACKs
+at 45.8 s (rails down — the boot IIR/reg-13 raw writes at 47 s
+fold into the cache by design, resume applies them at stream
+start), play at **58.1 s**, the script running **61→70 s**, and
+ONE verify at **70.379 (`data:0x5`)** — the loop exited clean,
+zero failed retries. The r3 state machine is perfect; the
+"first 10 s at the wrong volume then the character" is just the
+upload running inside the loop's single clean round.
+
+**2. The mute that wasn't.** The probe read reg 20 back as
+**0xFF for the entire upload while playback continued at normal
+level** — the script's v48 mute set (regs 20–23) is not in the
+audible path mid-playback. The audible pair is regs 16/17, and
+the closing cset's cave demonstrably mutes and restores **all
+eight** volume registers (reg 16 read `0x16 → 0xFF → 0x16`
+across the cset window) — which is the audible ~1 s mute the
+owner reported at the apply's end. Re-disassembling the
+setters settled it: `es9038pro_set_lrch_volume` `0x8034b96c`
+(ch1) calls the chip-write helper `0x8034b78c(reg ←
+cache[reg].val)` **four** times — regs `0x14/0x16/0x10/0x12`
+= 20, 22, **16, 18** — and `0x8034b8d8` (ch2) mirrors with
+21, 23, **17, 19**. The round-5 decode (§29.9) had stopped
+after the first two calls and missed the post-epilogue pair.
+**Corrected in place below**: the round-5 "stuck mute" was
+never the volume registers — the *flashed* 206 build carried
+the §29.10 scrambled emit, the garbage filter was the
+silence, and the "recovery at track change" was the
+stream-start filter re-assert (stub 3, reg 37 ← 0), not a
+volume rewrite. The shared-assumption trap fired in the
+opposite direction this time: the fake chip modeled the
+truncated decode, the wall stayed green, and only the device
+readbacks flipped it.
+
+**3. The "characters are quieter" is the designed response.**
+Every kernel is DC-normalized (Q31 tap sums ≈ 2.0: Pulse
+2×`0x7fffffff`, ZOH 7×`0x24924925`, Deep Soft
+2×(0.680+0.280+0.040), the leaky holds likewise, HiBy Ref
+≈1.98), and the owner's A/B confirmed the path is gain-matched:
+Digital Filter → kernel-NOS → NOS Pulse = **no loudness
+change**. The perceived drop is each kernel's in-band HF droop
+versus the built-in brickwall (Deep Soft's symmetric soft kernel
+especially) — the spec's own dB tables, audible. One real
+asymmetry did show: after our r3 script the chip held reg 7 =
+**0x22** (the DF row's cached shape bits, re-asserted by the
+closing IIR cave) versus kernel-NOS's **0x02** (shape 000, the
+programmable-FIR position) — inaudible per the A/B, and
+unfixable from userspace anyway (the hunk-1 merge stub folds
+*only the iir bits* into the cache, so the cache's shape bits
+always ride along). The r4 route below clears them properly,
+because the kernel's own FIR-put does it.
+
+**The 206r4 route: let the kernel do it.** The probe round also
+established: `/dev/mem` present and **writable** (a same-bytes
+round-trip write verified; no STRICT_DEVMEM), the player runs
+as **root**, and no i2c-dev exists (no `/dev/i2c-*`, the char
+driver is not in the kernel) — so the fastest route is the
+kernel's own NOS cave. The `.so` now writes the picked
+personality's 128-word stage-1 table into the kernel's rodata
+table (phys `0x41d5a4`, the address arithmetically confirmed by
+hunk 9's patch site and read back with the unity pulse at taps
+26/27), fires `amixer cset 'ES9038_PRO Digital Filter' 8` —
+the cave does the all-eight-reg setter mute, `Audio_FIR_Init`
+at kernel speed (~0.3–0.5 s for the same 870 I²C writes that
+cost us 9 s from userspace), `FIR_EN(1)` engaging with reg 37 = 5
+**and the cache's shape bits cleared**, the volume restore —
+then writes the unity pulse back so the stock DF→NOS entry
+stays honest. One deliberate design choice: plain
+`lseek`+`write()`, never `mmap` — the kernel's copy lands
+through its own cached direct-map alias, the *same* alias
+`Audio_FIR_Init` reads, so the X1000's aliasing caches never
+see a second virtual color (an mmap route — cached or `O_SYNC` —
+would create a user alias and either a coherence or a
+stale-kernel-line hazard). The test-node script remains as the
+automatic fallback (whenever `/dev/mem` cannot be opened) and
+as the Standard disengage route, now with the corrected mute
+set: **all eight** volume regs 16–23 ← `0xFF`, exactly
+inverted by the closing cset's cave restore.
+
+**The wall caught one more thing on the way**: zig cc's mipsel
+codegen calls libc's `close()` — a cancellation point whose
+cpic wrapper chain computes its GOT pointer from `t9` — via a
+plain `jal`, which never sets `t9` on MIPS; the wrapper jumped
+through garbage (a harness SEGV at the first direct `close()`
+ever made by the mod; `open`/`lseek`/`write` are not
+cancellable and take the plain-syscall path). The fix mirrors
+keymap.inc's own interposer precedent: `syscall(SYS_close, fd)`.
+
+The wall grew with the round: the fake-chip model now encodes
+the *completed* setter decode (all eight regs per cave, rails-
+gated `Audio_FIR_Init` reading the kmem seam file, the
+vendor stage-2 verbatim), the round-5 negative proof flipped
+into the round-7 correction (raw-muted 16/17 **are** restored
+by the cave cset — with the in-place note about why the wall
+had stayed green), a kmem-route scenario asserts the whole
+chain end to end (the seam file written at offset `0x41d5a4`,
+the cave uploading *our* table, the unity pulse restored for
+the DF→NOS honesty, the volumes restored on all eight regs),
+a fallback scenario forces the script route by deleting the
+seam file, and the read-only-state-dir abort now requires
+*both* routes dead (an existing file stays writable inside a
+0555 dir — only creation is blocked). The golden and
+real-shell gates re-anchored to the all-eight mute and the
+r4 script header. `.so` VER 51, S92 v52.
+
+**The pre-flash review round — r4 re-rolled as VER 52 before
+any flash (2026-12-20).** An external review of the never-
+flashed r4 build (verified claim-by-claim against the source;
+all load-bearing findings TRUE, two with corrected mechanisms)
+produced a six-issue FIR cluster plus a whole-mod sweep whose
+sharpest catches were: **the scrobbler scheduler busy-spun at
+~100% CPU for the entire pending period of every track and
+indefinitely after a pause** (the poll timeout's
+`now + want >= t_sample` is a tautology whenever
+`want == SAMPLE_MS` — reproduced on host at 302/300 ticks per
+3 s wall, masked in the battery by `-DSAMPLE_MS=500`); the
+**settings rows are detected by the English row-0 label**
+(`tr_count` matches `"Up"` — every non-English language pack
+loses rows 9–15 silently; the fix needs a device-verified
+structural signature, deferred with the owner's blessing); the
+**fresh-boot defaults contract** (the shipped kernels' cache
+defaults are the A2l set — reg12 `0x1A` = DPLL 1, reg13 `0xE0`
+= jitter ON, patch hunk 9 — while the 206r3 UI displays
+DPLL 15 / JET Off and the boot reapply skipped both whenever
+no state file existed: a fresh flash or factory reset ran the
+chip at A2l values with the rows claiming stock; the owner
+chose *assert the displayed defaults at boot*, so both are
+now applied through the driver cache at t+6 and ride the
+first stream's resume burst); the **broken tracked builder**
+(`build_v13.sh` compiles the old v9 `libdpsmod.c`, which no
+longer compiles — `tr_enter_down` undeclared — and omits
+S38/S89adb/adbserver/the scale PNGs; deferred to its own work
+item); the S92 migration hazards (`cp` errors ignored then
+`rm -rf`, and the migration log lines deleted by the same
+boot's version reset — deferred to the init-hardening round);
+and the S92→S89adb `adbon` ordering + `adbserver` singleton
+gaps (deferred likewise).
+
+The VER 52 fix set (all in the pre-flash re-roll): **(1)
+serialization** — a process-wide `fir_mx` covers the whole
+table-swap → cave-cset → unity-restore transaction, the
+Digital Filter pick's cset, and the boot reapply's saved-filter
+cset; the boot tick re-reads the state after its 500 ms resume
+wait and abandons the apply when a pick moved (return 2); the
+DF pick resets `firchar` *before* its cset. **(2) the table
+transaction** — an identity preflight reads the kernel table
+and refuses to write unless it matches the unity pulse or one
+of our own personalities (a wrong address / stock kernel /
+crashed-apply leftover = refuse, never blind-write; a
+mid-swap crash is self-healing because our own tables are
+allow-listed — **[corrected in place, §29.13 round 2:
+`fir_hiby_ref` IS the stock V1.3 table verbatim, so VER 52's
+allow-list still admitted an unpatched stock kernel; VER 53
+excludes it and a crashed HiBy-Ref swap self-heals via the
+script route]**); a partial write always attempts the unity
+repair; a failed repair latches `fir_kmem_dead` (script-only
+for the session). **(3) real statuses** — `sh()` loops on
+`waitpid` only for EINTR (the old `while (waitpid() < 0);`
+hung forever on ECHILD) and returns the decoded exit code; a
+failed cave cset or script is a failed apply; a menu pick
+VERIFIES via the two-pass dmesg **line-count** readback (a
+NACKed read that printks nothing can never be confirmed by a
+stale ring line) and, on failure, re-asserts the saved DF
+shape — the cave clears the cache's reg-7 shape bits even on
+NACK, and a failed pick must not leave the chip at Fast
+Linear. **(4) the Standard reconciliation** — Standard's
+script closes with the saved shape's own cset
+(`mixer_of[data33]`, or 8 = kernel NOS when the saved filter
+*is* NOS; the IIR-cave fallback when unknown) before the
+volume-restore cave, closing the issue-5 regression the
+kernel-table route introduced. **(5) the fresh-boot contract**
+above, plus: an out-of-range saved filter now skips only the
+filter cset (the whole boot reapply no longer aborts) and the
+boot DPLL parse rides `dpll_state()` (a corrupt file used to
+boot as DPLL 1 while the row displayed 15). **(6) small** —
+`filt_apply` bounds-guards its index (the harness itself
+called it with 8 = real OOB UB), `scale_open` loads only the
+row's own bar image and unloads on every failure path, and
+`scrobbled` **1.6** fixes the busy-spin with absolute poll
+deadlines plus a STALL state (a pending-but-silent track
+stops being sampled after 15 s and resumes from the resume
+moment — the pause is not counted).
+
+The wall grew again: the fake chip gained the reg-13 MERGE13
+cache fold and — via `fopen`/`fclose` interposers around the
+mod include — **per-write sysfs semantics** (the real
+`es9038_test` node processes every write at close; the old
+scratch-file model silently dropped the first of two
+back-to-back writes, which is exactly what `boot_audio_apply`
+does); a `KM_TEST` write seam injects partial-write failures
+(the production `.so` unchanged); the new `review52_scenario`
+gates the identity refusal (nothing written into an unexpected
+table), the partial-write repair, the dead-route latch, the
+mid-tick pick, the Standard reconciliation end to end (saved
+shape 4 and saved-NOS both), and the fresh-boot contract
+against the seeded A2l cache; the `filt_apply(8)` OOB test
+became `filt_apply(7)` with real assertions; the scrobbler
+host battery's dead `! grep` assertions (errexit never fires
+for `!`-inverted commands — the "removed machinery" greps could
+never fail) became live `if grep; then fail` forms and gained
+the **CPU-budget scenario M** (production sample cadence:
+0 CPU ticks over 3 s pending-paused and pending-playing; the
+1.5 code burned ~300); the real-shell gate asserts Standard's
+reconciliation close (`cset … 4` then `cset … 10` via the
+dump stub's saved shape); the golden check pins the
+reconciliation tokens. All 14 flake checks + both audit
+modes green (the rootfs rebuild reproduces the re-rolled tree
+exactly). `.so` VER 52 (`d67a82cf…`), S92 VER 53,
+`scrobbled` 1.6 (`cec83fa9…`); the pair
+`update_13_206r4.upt` `6031b3ca…` / `update_11_206r4.upt`
+`29e3fafa…`, rootfs `f0f75777…`, kernels byte-identical to
+the 205 pair.
+
+**The second review round — re-rolled as VER 53 before any
+flash (2026-12-20).** A second external review of the still-
+unflashed VER 52 tree confirmed the round-1 fixes (the
+Standard reconciliation, the fresh-boot contract, the scale
+leak, `sh()`, the core busy-spin — all "fixed correctly")
+and found ten new issues, every load-bearing one verified
+against the source before this re-roll. The sharpest:
+**(1) the identity preflight admitted the exact STOCK V1.3
+kernel table** — `fir_hiby_ref` reproduces HiBy's own
+designed pulse VERBATIM (that is its point), so the content
+allow-list that admitted it also admitted an unpatched
+stock kernel, whose rodata the route would then corrupt;
+**(2) the locking was still not transactional** — the state
+was read before the mutex was taken, the reconcile released
+and re-acquired it (a newer pick could be stomped by a stale
+reconcile), the tick discarded the apply's return, and
+`filt_apply` committed its state around an unchecked cset;
+**(3) the new failure-path tests were vacuous** — the
+`KM_TEST` seam compared only the first 16 bytes (every
+stage-1 table begins with 24 zero words, so every
+personality write was classified as "unity": the
+partial-write and dead-route scenarios tested clean applies),
+and the fake `waitpid` hard-coded status 0, so no failure
+branch in the mod could ever run under test; **(4) the
+scrobbler's new STALL state introduced a near-threshold
+1 ms poll storm** (a paused track one sample short of the
+rule re-armed at `now+remaining`), blocked the 60 s
+wall-clock probe fallback while stalled, and kept a stalled
+track on the 5 s active cadence forever.
+
+The VER 53 fix set (all pre-flash, none shipped): **(1)**
+`fir_hiby_ref` is excluded from the allow-list — the stock
+table is now refused (a crashed HiBy-Ref swap self-heals via
+the script route instead). **[Corrected in place, §29.13 round
+3: "self-heals" was true only of the APPLY — the kernel table
+itself stays non-unity (stock content) until reboot; VER 54's
+untrusted gate latches exactly this case and never writes it,
+and the first apply's read-only re-check clears the gate only
+after the table resets.]** **(2) Transactional locking**:
+`fir_apply` holds `fir_mx` across the state read + write +
+apply + verify + the failure reconcile; the tick locks
+before its post-wait state re-check and honors the apply
+return; `filt_apply` commits `data33`/`firchar` only after a
+successful cset. **(3) Failed picks roll back** — the state
+file returns to the previous (still-true) character when a
+pick does not land, so the row claims what plays; Standard
+failures are handled too, and the disengage is verified
+(`reg37==0`; `reg37==5` for saved-NOS Standard, which
+re-engages kernel NOS with a `|| cset 9+iir` volume-restore
+fallback). **[Corrected in place, §29.13 round 3: "the row
+claims what plays" was FALSE in the engaged-prev case — the
+unconditional stock-shape reconcile that followed the rollback
+DISENGAGED the still-engaged previous character (reg37 ← 0),
+leaving the row claiming it; the VER 53 Standard-failure test
+asserted `firchar` but never `chip[37]` and so masked it (the
+review's own words). VER 54's state-aware reconcile re-reads
+reg 37 under the lock: still-engaged (5) is KEPT, a verified
+disengage (0) commits Standard, and the existing review-53
+test was re-anchored to the coherent end state.]** **(4) The
+dirty table is a persistent,
+self-healing state**: the unity restore is retried (3×) and
+read-verified; the dead latch re-attempts one verified repair
+before every refusal; and while gated, every `cset 8` path
+(the DF picker's NOS, the reconciles, Standard's saved-NOS
+close, the boot saved-7 cset) is redirected to the raw
+script NOS engage (or skipped with a log at the rails-down
+boot — the audio-edge retry stays the 207 work item).
+**[Corrected in place, §29.13 round 3: "read-verified" was
+true only of `fir_kmem_repair()` itself — the post-cset
+restore and the partial-write repair loops checked only the
+`write()` return, so a write that reported success while the
+bytes stayed stale latched nothing. VER 54 routes both loops
+through the read-verified repair (write + read + memcmp), and
+the round also armed the gate on identity refusal/read
+failure and persisted it — see the round-3 subsection.]** One
+deliberate deviation from the review's fix direction: a
+successful-apply-with-failed-restore still reports the APPLY
+as successful (the chip IS engaged with the right
+personality — a "failure" would trigger a reconcile that
+disengages it); the dirty table is instead carried by the
+now-gating, self-healing latch. **(5) The boot give-up
+reconciles** — the retry budget's end re-asserts the saved
+DF shape and drops the row back to Standard instead of
+leaving it claiming a character that never engaged; the t+6
+saved-filter cset re-checks the firchar state under the
+mutex (an early FIR pick wins — F8 closed). **(6) `fir.sh`
+is fail-fast** (`set -e` — a failed raw write or cset can no
+longer be masked by the closing amixer status; dash-portable,
+no ERR trap). **(7) Scrobbler 1.7**: only a COUNTING sample
+fires at the threshold crossing (a not-counting one re-arms
+at the full `SAMPLE_MS` — the storm is dead), the 60 s probe
+window is refreshed in the housekeeping path too (a stalled
+candidate-mode track now falls back to wall-clock at the
+deadline), a stalled track rides the 30 s idle tick, and
+resume accounting stays deliberately conservative (the
+resume instant is unknowable at tick granularity — never
+over-counted, documented). **[Corrected in place, §29.13
+round 3: the conservative undercount is real but not free —
+the resume branch discards the entire resume→tick interval
+(up to ~30 s), which can drop a near-threshold track and
+misses the ±5 s window at the wide end. This is the third
+review's issue 3, ACCEPTED AS-IS by the owner as a known
+cadence tradeoff; see the round-3 subsection and the
+spec's corrected 1.7 note.]**
+
+The wall grew with the round — and the round's own meta-
+finding (that the VER 52 gates were vacuous) drove the seam
+work: the `KM_TEST` seam now classifies the write by the
+SOURCE TABLE OBJECT (a content compare of the chunk
+misclassifies retry tails — the personality tables differ
+from the unity pulse only in the first taps, so a partial
+write's retry chunk is byte-identical to unity's tail); the
+fake `waitpid` is a real status seam (per-command, pattern-
+matched); the fake mini-shell learned `set -e` and the
+`A || B` fallback form; the dmesg ring is 1 MB with proper
+drop-oldest-half (the 16 KB wholesale-reset model could land
+inside a verify's two-grep window and fabricate "no fresh
+line"); and the default `orig_get` is the guarded NULL (the
+raw player address "worked" by executing a NOP-slide through
+the mapped region). New gates: the **stock-table refusal**
+(the real `fir_hiby_ref` fixture: nothing written, the
+script route engages), the **failure paths** (a forced
+cave-cset failure → rc −2 → rollback + reconcile; a forced
+script failure → rollback; a Standard failure → rollback to
+the still-engaged character), the **give-up reconcile**
+(5 failing steps → the shape re-asserted, the state at
+Standard), the **gated-table NOS routing** (the DF picker's
+NOS, Standard-with-saved-NOS, and the boot saved-7 cset all
+prove the kernel cave never ran — the chip RAM holds the
+unity pulse, not the seeded personality), the **self-heal**
+(the first healthy repair un-latches the route, the next
+apply rides it with no script written), the **F8
+early-pick guard**, the lock-window tick variant (the
+changer holds `fir_mx` across its state write), the
+**saved-NOS volume-restore fallback** in the golden tokens,
+and — at the model level — handle-counted image loads (the
+dialog-create leak gate: 3 loads, 3 unloads) and the
+scrobbler battery's scenario M rebuilt at
+**production-consistent ratios** (scrobble/sample 6:1,
+stall/sample 3:1) with a sustained-stall window, a
+resume-to-scrobble confirmation, sanitizer flags in the
+budget build, and greps that run on a comment-stripped
+preprocess. All 14 flake checks + both audit modes green.
+`.so` VER 53, S92 VER 54, `scrobbled` 1.7; the pair and the
+ledger below.
+
+**Deferred with the owner's blessing** (the review's tier-2/3,
+each with a work item): the scrobbler hardening cluster
+(watchdog cadence, the DB-watch re-arm, the I/O atomicity/
+`minisql` bounds/cookie findings), the init-script hardening
+round (S92 migration atomicity + log retention, the adb-gate
+ordering, the `S93 restart` gate, the S95/tosd mount
+predicate, the keymap card-absent unlink, the S38 scope,
+`noscrobble`'s dead flag, the self-test's mode-3 ceiling),
+the **tracked end-to-end 206 builder** (deprecating the broken
+`build_v13.sh`/`adb_install.sh` and the stale on-disk
+`libdpsmod.so` artifact), the non-English row detection (the
+one user-visible deferral — the structural signature needs a
+device probe), the DSD-DPLL reapply, and the `filt_cur`
+picker-highlight design decision. The second round's own
+residuals, all documented rather than fixed: the **boot
+saved-NOS audio-edge retry** (the t+6 rails-down cave cset
+lands in the driver cache and rides the first resume — if
+that ever proves insufficient on device, the 207 watchdog
+adds the retry; while the kernel table is gated the boot
+cset is skipped with a log), the **verify ring-wrap
+false-negative** (a dmesg wrap between the two count greps
+costs one retry at the next audio edge — the count check
+exists to prevent the stale-line false POSITIVE, the safe
+asymmetry), the **wall-clock fallback counting paused time
+while a candidate-mode track is stalled past the 60 s
+deadline** (the pre-existing det_mode=2 tradeoff: refusing
+it would make a genuinely-resumed track uncountable), and
+the **resume-interval undercount** (conservative by design
+at tick granularity).
+
+**The third review round — re-rolled as VER 54 before any
+flash (2026-12-20).** A third external review of the still-
+unflashed VER 53 tree found the remaining issues concentrated
+in failure-state coherence. All were verified against the
+source before this re-roll; the owner's call on scope: **fix
+issues 1, 2, 4, 5; issue 3 (the scrobbler STALL resume
+discard) is ACCEPTED AS-IS** — a known 30 s cadence tradeoff,
+documented below and in the spec — and the fake-executor
+semantics cluster plus the first-round deferred items stay
+out of scope. The fixes:
+
+**(1) The state-aware failed-pick reconcile** (the round's
+HIGH): a failed pick from an ENGAGED previous character rolled
+the state back to it and then ran the unconditional
+stock-shape reconcile — which DISENGAGES the programmable FIR
+(`reg37 ← 0`) — leaving the row claiming a character the chip
+had just stopped playing; the VER 53 Standard-failure test
+asserted `firchar` but never `chip[37]` and so masked it (the
+review called the mask out by name). `fir_failed_reconcile()`
+now re-reads reg 37 (the two-pass freshness-verified readback)
+under the lock: **still engaged (5) is KEPT** — the state
+returns to the previous character and the disengaging
+stock-shape cset is skipped (only the volume/iir restore cset
+runs: the cave/script mutes all eight regs before it can die,
+and the IIRAPPLY cave never touches reg 37 or the shape
+bits); **a verified disengage (0) commits Standard** — the
+chip is on the built-in shape and claiming the character
+would lie — plus the saved-shape/volume reconcile; **an
+unreadable reg 37** (rails down, NACK — no fresh line) keeps
+the VER 53 behavior (rollback + reconcile: the shape bits may
+have moved, and the budget logic owns the row). The masked
+VER 53 test was re-anchored to the coherent end state
+(state 0, `chip[37]==0`, the saved shape). **Residual,
+documented**: reg 37 cannot say WHICH table is engaged — a
+cave cset that uploaded the failed pick's table before
+failing at status level leaves the RAM holding the new
+personality while the row claims the old one; the harness
+asserts this honestly (`fake_ram_is(4)` after a kept
+character 3). The alternative (the disengaging reconcile) was
+strictly worse, and the next successful pick rewrites the RAM
+either way.
+
+**(2) The failed boot tick reconciles per edge, not only at
+give-up** (HIGH): a rails-down or short session whose ONE
+failed edge was followed by a pause left the volumes
+raw-muted (a script that died mid-mute) or the cache shape
+bits cleared (a cave cset that NACKed) for the full 24 h poll
+window. `fir_reapply_tick` now runs the same state-aware
+reconcile under the SAME lock hold on every `rc == -2` apply
+(`rc == -1` = nothing reached the chip, nothing to
+reconcile) — the chip is coherent on the very first failed
+edge; the row keeps the character until the retry budget's
+give-up, as before.
+
+**(4) The kernel-table gate is a persistent, TWO-CAUSE
+state** (HIGH/MEDIUM — the round's trust finding): an
+identity refusal or a `/dev/mem` read failure previously
+returned `-1` quietly, leaving `fir_kmem_dead` unset — a
+stock/junk/crashed table was still one Digital-Filter NOS
+pick away from being uploaded by the kernel cave as "NOS",
+and the latch died with the player process (a crashed
+mid-swap process left its personality in kernel rodata with
+the restarted process none the wiser). VER 54 splits the
+gate's CAUSE: **dirty** (our own swap broke the table — the
+kernel is known-patched, so the read-verified unity repair is
+legitimate and self-heals) vs **untrusted** (the identity
+check refused, or `/dev/mem` would not read — the table may
+be a STOCK kernel's rodata and is NEVER written: a blind
+unity "repair" is exactly the VER 53 catastrophe). The gate
+now **arms on refusal/read failure too** and **persists to
+`/data/.dpsmod/kmemgate`** (written on latch, read at init,
+unlinked only on a read-verified pass) so it survives player
+crashes and reboots-with-state; the untrusted arm re-checks
+the table READ-ONLY on every apply and clears when it reads
+as ours again — which it does after a reboot/reflash resets
+the kernel table from the flashed image (the persisted file
+must not outlive the table's actual state). And the
+**post-cset restore and the partial-write repair loops are
+read-verified now** (`fir_kmem_repair()`: write + read +
+memcmp, retried 3×) — VER 53's loops checked only the
+`write()` return, so a write that reported success while the
+bytes stayed stale latched nothing and left a personality
+table in kernel memory for a later `cset 8`. **Tradeoff,
+documented**: a mixed (partially-written) table is
+unrepairable in the untrusted arm — content alone cannot tell
+our crashed swap's mess from a foreign kernel, so the route
+stays script-only until the next reboot resets the table;
+the dirty arm (where we know we wrote) repairs freely.
+
+**(5) The remaining TOCTOU/coherence windows**: the boot
+give-up re-reads the firchar state UNDER the lock and hands
+the chip to a newer pick instead of reconciling-and-resetting
+it (and the retry budget now RESETS on adopt — a newly picked
+character no longer inherits the four failures of the one it
+replaced); the t+6 saved-filter guard re-reads `data33` under
+the lock (a Digital Filter pick at t+5.9 was previously
+overwritten by the stale saved cset — VER 53's F8 guard
+checked only `firchar` and missed a pure DF pick); a gated
+Digital-Filter NOS pick whose raw script fails runs the
+volume/iir restore cset before returning (the script mutes
+all eight regs before it can die under `set -e`); and the
+IIR / DPLL / reg-13 / scale workers **commit their state
+files only after a successful apply** (a failed/NACKing cset
+previously left the row claiming a value the chip never got —
+the reg-13 worker composes its NEW value into the pattern
+byte so apply-first/commit-after still lands the new
+pattern, not the previous one). **Scrobbler issue 3, accepted
+as-is**: the STALL resume-discard (a stalled track riding the
+30 s idle tick discards up to ~30 s of resumed playback at
+the resume branch's `last_sample_ms = now`, and can drop a
+near-threshold track) — the owner accepted the cadence
+tradeoff; `scrobbled` stays 1.7 and the spec's round-2
+"costs nothing but detection latency" note is corrected in
+place there.
+
+The wall grew with the round: the **stale-bytes seam**
+(`km_test_stale_repair`: unity writes report success but
+write nothing — only the read-back compare catches it), the
+**mid-window pick seam** (`h_pick_during_sub`: a pick commits
+from inside the fake shell at the reconcile's own cset, the
+synchronous stand-in for the real between-ticks window), the
+**test-node failure seam** (`h_fail_testnode`: the reg-13
+apply-failure gate), an IIR-cave cset counter (the gated
+raw-NOS volume-restore proof), and the new `review54_scenario`
+gates: the kept engaged character (state == prev AND
+`chip[37] == 5`, the shape bits left at 000 — the disengaging
+reconcile's fingerprint), the verified-disengage Standard
+commit, the per-edge reconcile (the shape re-asserted on the
+FIRST failed edge, the row kept), the give-up handoff (the
+mid-window pick survives, the budget resets on adopt), the
+gate's persistence (re-armed from the file after a simulated
+restart, the junk table never written, cleared by the
+read-only re-check after the table resets), the dirty arm's
+crash/restart self-heal, the stale-restore latch, the F8b
+`data33` re-read, the gated raw-NOS failure restore, and the
+four workers' commit-on-success gates. All 14 flake checks +
+both audit modes green. `.so` VER 54
+(`c8b81b19…`), S92 VER 55, `scrobbled` unchanged 1.7
+(`b359f8d9…`); the pair `update_13_206r4.upt`
+`2e4eabca…` / `update_11_206r4.upt` `b06850bd…`, rootfs
+`a9c76cbe…`, kernels byte-identical to the 205 pair
+(audit-verified). Out of scope, carried with the review: the
+**fake-executor semantics cluster** (the mini-shell executes
+failed scripts in full — it cannot model a half-executed
+script, so "the script failed" end states are the
+ran-to-completion states; the real-shell dash gate covers
+the emitted scripts' own semantics), the scrobbler scheduler
+residuals (the stalled DB poll cadence, the probe-deadline
+scheduling, the near-threshold zero-delta), the verify
+ring-wrap false negative (the safe asymmetry, documented),
+the reg37-unverified gated-NOS commit, and the first-round
+deferred tiers as listed.
 
 ## 30. Verification ledger
 
@@ -6877,6 +7458,90 @@ S38 wipes mod state on the vendor reset flag. `.so` VER 50
 readback-format claims and the §29.9 verify description corrected
 in place per the convention.
 
+**Fourth session (2026-12-19/20 — §29.13)**: the 206r3 flash
+session. The round-7 probe decoded the three field
+observations (the ~9 s apply = the test-node route's
+per-write toll, not the silicon; the v48 mute set inaudible
+mid-playback with the closing cave doing all the real muting;
+the "quieter characters" = the designed in-band droop, the
+path gain-matched per the owner's A/B), overturned the round-5
+setter decode (the setters DO write all eight volume regs —
+the decode had missed the post-epilogue call pair — so the
+stuck silence was §29.10's scrambled emit, not volume
+registers; §29.9 and §26.3 corrected in place per the
+convention), and green-lit the kernel-table route. 206r4
+shipped the same day: the personality apply swaps its table
+into the kernel's rodata stage-1 via `/dev/mem` and fires the
+stock NOS cave (`amixer cset … 8`) — kernel-speed upload
+(~0.5–1 s), the kernel's own all-eight-reg mute, shape-000
+engagement — then restores the unity pulse; the test-node
+script (now muting all eight regs) stays as the fallback and
+the Standard disengage. The harness gained the kmem-seam
+scenario (the route end to end, the unity-restore honesty) and
+the flipped negative proof; the golden and real-shell gates
+re-anchored; the fake-chip model corrected to the completed
+decode. On the way the wall caught zig-cc-mipsel calling
+libc's cpic `close()` wrapper via a plain `jal` (no `t9`) —
+the first direct `close()` in the mod, now a `syscall` like
+keymap.inc's precedent. **Before the flash, an external review
+of the unshipped r4 build was verified claim-by-claim and the
+pair was re-rolled as VER 52** (§29.13's pre-flash-review
+subsection): FIR serialization + the checked table transaction
++ real statuses with pick verification + the Standard
+shape reconciliation + the fresh-boot contract (the A2l
+cache defaults vs the displayed rows), the scrobbler 1.6
+busy-spin fix (reproduced at ~100% CPU, now gated by a
+CPU-budget scenario), the live-form source greps, the
+`filt_apply` bounds guard, the `scale_open` bitmap leak, and
+per-write sysfs semantics in the harness model. Deferred with
+work items: the scrobbler hardening cluster, the init-script
+hardening round, the tracked end-to-end builder, and the
+non-English row detection. **A second review round of the
+VER 52 tree was then verified and re-rolled as VER 53**
+(§29.13's second-round subsection): the stock kernel table
+refused (the `fir_hiby_ref` allow-list hole — the round-1
+claim that stock kernels were refused was FALSE, corrected
+in place), fully transactional locking, failed-pick state
+rollback with Standard disengage verification, the dirty
+kernel table as a persistent self-healing state gating every
+NOS-cave path, the boot give-up reconcile + the F8
+early-pick guard, fail-fast `fir.sh` (`set -e` + the
+saved-NOS volume-restore fallback), scrobbler 1.7 (the
+near-threshold 1 ms poll storm, the probe refresh while
+stalled, the idle cadence for stalled tracks), and — the
+round's meta-finding — REAL test seams (the `KM_TEST`
+source-object classification, the per-command `waitpid`
+status seam, a 1 MB drop-oldest-half dmesg ring), since the
+VER 52 failure-path gates had been vacuous. Final: `.so`
+VER 53 (`32ffe0f0…`), S92 VER 54, `scrobbled` 1.7
+(`b359f8d9…`); the pair `update_13_206r4.upt` `553eb5de…` /
+`update_11_206r4.upt` `783f3eb8…`, rootfs `8a81407d…`,
+kernels byte-identical to the 205 pair (audit-verified). The
+r3 images untracked per the policy (kept on disk); all 14
+flake checks + both audit modes green (the rootfs rebuild
+reproduces the tree exactly). **A third review round of the
+VER 53 tree was then verified and re-rolled as VER 54**
+(§29.13's third-round subsection): the state-aware
+failed-pick reconcile (an engaged previous character is kept,
+the disengaging reconcile retired; the masked VER 53
+Standard-failure test re-anchored), the failed boot tick
+reconciling per edge, the kernel-table gate armed on
+identity refusal/read failure, persisted to
+`/data/.dpsmod/kmemgate` and never blind-repaired in its
+untrusted arm (with the post-cset restore and partial repair
+now read-verified against stale bytes), the give-up handoff
+to a mid-window pick with the adopt-time budget reset, the
+t+6 `data33` re-read, the gated raw-NOS volume-restore
+fallback, and the IIR/DPLL/reg-13/scale commit-on-success.
+The scrobbler STALL issue was ACCEPTED AS-IS (the owner's
+call, documented in §29.13 and the spec). Final: `.so`
+VER 54 (`c8b81b19…`), S92 VER 55, `scrobbled` 1.7
+unchanged (`b359f8d9…`); the pair `update_13_206r4.upt`
+`2e4eabca…` / `update_11_206r4.upt` `b06850bd…`, rootfs
+`a9c76cbe…`, kernels byte-identical to the 205 pair; all 14
+flake checks + both audit modes green (the rootfs rebuild
+reproduces the re-rolled tree exactly).
+
 ### 30.3 Repository layout and state at this revision
 
 The campaign is committed as a **single commit on top of `master`**
@@ -6896,14 +7561,17 @@ is the record, not the commit log). Layout of the tree:
   `specs/scrobbler_spec.md` — the two 206 feature specs (shipped).
 - `BUILD_206_DEBUG.md` (repo root) — the build-206 field debug
   guide for remote sessions with adb (§29.8).
-- `dps-l2/firmware/custom/` — the shipped firmware set:
-  `update_1`, `update_2`, `update_204`, `update_c1`,
-  `update_11_205`, `update_13_205`, `update_11_206`,
-  `update_13_206`, **`update_11_206r2`, `update_13_206r2`** (the
-  current pair; the earlier ones are kept as the shipped history)
-  and the experiment images are not in the tree; every image is
-  reproducible from its spec and its fingerprints are recorded in
-  §24.5/§24.8/§24.10, §25.5, §29.3–29.5, §29.8–29.9).
+- `dps-l2/firmware/custom/` — the tracked firmware set (the
+  §29.12/§29.13 image-cleanup policy): the **205 pair** (the
+  206-campaign lineage base the audit's rootfs delta is measured
+  against + the C1 chain's output), the **vendor 204 base** (the
+  C1 builder's input), `update_c1`, and **`update_11_206r4` /
+  `update_13_206r4`** (the current pair). The superseded customs
+  (`update_1`/`update_2`, the 206/206r2/206r3 pairs) are
+  untracked once their round ships — the report is the record;
+  every image is reproducible from its spec and its fingerprints
+  are recorded in §24.5/§24.8/§24.10, §25.5, §29.3–29.5,
+  §29.8–29.9, §29.12–29.13).
 - `dps-l2/mod/` — the dpsmod sources and build flow (§15, §19.7);
   since §29.11 also the C1 builder chain (`build_exp_upt.py`,
   `build_c1_upt.py`, `build_c1s_upt.py`, `gen_settings_v1_words.py`)
@@ -6951,7 +7619,7 @@ Open:
       wrap; the first correct character auditions) and the session
       caught the §29.12 defects (the ~10 s reapply loop, the
       factory-reset non-wipe). Superseded by 206r3 below.
-- [ ] **User: flash + validate build 206r3** (§29.12 — `.so`
+- [X] **User: flash + validate build 206r3** (§29.12 — `.so`
       VER 50 (`629645f6…`), S92 VER 51, `scrobbled` 1.5
       (`feca0105…`, unchanged), `update_13_206r3.upt` md5
       `7ad4267176b6d49bf0b90fc2461ce311` / `update_11_206r3.upt`
@@ -6972,11 +7640,93 @@ Open:
       15, JET Off). The `zoh8`/`apod_long` probes and the §32.5 BT
       captures ride along whenever convenient (postponed to 208+
       and 207 respectively).
+      Done 2026-12-19/20: round 6 passed — picks stick, the loop
+      applies once and exits (`data:0x5` verified once at
+      t+70 s of the boot log, zero failed retries), factory
+      reset and the absent-state rows behaved; the session's
+      three field observations (the ~9 s apply latency, the
+      partial mute, the characters' loudness) are §29.13's
+      round-7 decode and are fixed/annotated in 206r4 below.
+      Superseded by 206r4.
+- [ ] **User: flash + validate build 206r4** (§29.13, all three
+      pre-flash re-rolls — `.so` VER 54 (`c8b81b19…`), S92
+      VER 55, `scrobbled` 1.7 (`b359f8d9…`),
+      `update_13_206r4.upt` md5 `2e4eabcaf59f9e658ec47003340d2dbd`
+      / `update_11_206r4.upt` md5
+      `b06850bda0bf6e4a86d3373e117b24b8`; kernels identical
+      to the 205 pair): step 0 `adbon` on the card; then the
+      round-7 checks — **a character pick mid-track applies in
+      ~0.5–1 s** (one short kernel-cave mute, no 9 s of the old
+      filter playing, no level wobble), **the boot engagement is
+      equally fast** (~1–2 s into the first track, one mute,
+      then silence from the loop), **the stock DF→NOS entry
+      still sounds like NOS Pulse** after any character apply
+      (the unity-restore honesty), **a character survives track
+      changes** (shape 000 in the cache rides every resume), and
+      the fallback never fires on the device (`/dev/mem` present,
+      root) but is exercised by the harness — plus the review
+      rounds' checks: **character → Standard plays the SAVED
+      Digital Filter shape again** (not Fast Linear; if the DF
+      row was NOS, Standard lands on kernel-NOS), **a pick taken
+      while stopped does not pretend** (the row rolls back to
+      what actually plays — re-pick during playback to land the
+      character; a failed pick never leaves the chip at Fast
+      Linear), **a paused track scrobbles after resuming**
+      (scrobbler 1.7's stall state, even from right before the
+      30 s rule — note the ACCEPTED tradeoff: a resume inside
+      the 30 s idle-tick window loses that resumed interval),
+      **a very early FIR pick survives the boot reapply** (the
+      t+6 cset no longer stomps it — nor does it stomp an
+      early DIGITAL FILTER pick), and on a
+      **factory reset the DPLL row shows 15 / the JET row Off
+      and the chip matches** (`echo 12 > $T` → `data:0xFA`-family,
+      `echo 13 > $T` → `data:0xC0`). Optional adb confirmations:
+      `dmesg | grep -a index:37` after a boot (one apply line),
+      and reg 7 after a character apply reads shape 000
+      (`data:0x2`-family). The round-3 failure-path behavior
+      (a failed pick keeping the engaged character, the
+      per-edge reconcile, the persistent kmemgate) needs a
+      FORCED failure to observe on device — normally invisible;
+      if `/data/.dpsmod/kmemgate` ever appears in the logs,
+      the kernel-table route went untrusted/dirty and the
+      script fallback carried the session (safe by design;
+      it clears itself after the next verified repair or
+      reboot-with-clean-table).
 
 - [ ] **Suspend/resume + rate-change coherence** with settings
       applied (44.1 ↔ 48 ↔ DSD) — expected to pass (the resume burst
       re-writes the cache); the zero-build NOS-suspend/resume
       volatility test rides along.
+- [ ] **The pre-flash review's deferred tiers** (§29.13, each
+      verified TRUE against the source before deferral):
+      the **scrobbler hardening round** (the 30 s idle-watchdog
+      latency vs short tracks, the missing-at-start DB watch
+      re-arm, the I/O atomicity cluster — pending append
+      failure still flushes, `append_lines` partial writes,
+      `unlink`/fsync failure duplicates — the `minisql` ncell
+      bounds hole, the same-rowid/XOR cookie adoption gaps);
+      the **init-script hardening round** (S92 migration
+      atomicity + the migration-log deletion on first boot, the
+      S89adb/S92 `adbon`/`adboff` ordering + the surviving USB
+      watchdog, the `adbserver.sh` singleton + POSIXisms + its
+      shellcheck gap, the `S93 restart` gate bypass, the
+      S95/`tosd` `-d`-only mount predicate, the keymap
+      card-absent internal-copy unlink, the S38 reset scope (the
+      SD keymap survives; undelivered scrobbles are lost),
+      `noscrobble`'s dead flag, the self-test's mode-3 ceiling
+      killing the HD reel); the **tracked end-to-end 206
+      builder** (`build_v13.sh` compiles the old v9 source and
+      fails outright; `adb_install.sh` pushes a stale on-disk
+      `.so` — build one self-contained script, deprecate the
+      old ones, gate it in the audit); the **non-English row
+      detection** (the `tr_count` `"Up"` label gate loses rows
+      9–15 in all 11 non-English packs — needs a device-verified
+      structural signature; the review's `0x4a5c00` marker is
+      unverified); the **DSD-DPLL reapply** (a DPLL pick during
+      DSD updates state/UI but not reg 12, and nothing
+      re-applies it on the PCM return); the `filt_cur`
+      picker-highlight design decision; and the `hann_sinc`
+      symmetry bug in the probe-gated `apod_long` generator.
 - [ ] **The A/B listening rounds** — 13_205 vs 11_205 vs stock V1.1
       (transplant fidelity) on the treble-heavy reference tracks;
       the DPLL/IIR/reg-13 rows answer the old "keeper" question

@@ -1,5 +1,5 @@
 #!/bin/bash
-# host_test.sh - scrobbled 1.5 host semantic + unit tests
+# host_test.sh - scrobbled 1.7 host semantic + unit tests
 # (scrobbler_spec.md §3.7).  Builds the daemon with fast host constants
 # (-DSCROBBLED_TEST adds the SD-mount marker seam) and runs:
 #   - the source greps for the removed 1.3 clock / S-line / clock-only code,
@@ -9,7 +9,10 @@
 #     polling fallback, legacy pending delivery, SD mount edges, SD write
 #     failure retention, journal busy/retry, DB replacement/re-arm, DB
 #     missing/created, internal-log trim, status-log rotation + mirror,
-#     settime.txt ignored, -c/-n rejected, SIGTERM clean stop, pause/resume.
+#     settime.txt ignored, -c/-n rejected, SIGTERM clean stop, pause/resume,
+#     and the v1.7 CPU-budget gate (no busy-spin while a track is pending,
+#     paused, stalled, or playing - production-consistent ratios, the
+#     stall->resume->scrobble chain).
 # Exit 0 = all scenarios pass.
 set -e
 cd "$(dirname "$0")"
@@ -40,12 +43,42 @@ cc "${CFLAGS[@]}" scrobbled.c minisql.c tags.c -o "$BASE/scrobbled"
 cc "${CFLAGS[@]}" host_unit.c minisql.c tags.c -o "$BASE/host_unit"
 
 echo "== source greps (the removed 1.3 machinery must stay gone)"
-! grep -q "settime\|clock_ok\|settimeofday\|/dev/rtc\|clock_trusted\|migrate_old_log\|clock_save\|restore_clock\|old_log" scrobbled.c
-! grep -qE "length / 2|[^0-9]240|'S'" scrobbled.c
-! grep -qE "^[[:space:]]*sync\(\);" scrobbled.c
-! grep -q '"d:o:a:i:s:c:m:nfv"' scrobbled.c
-! grep -q 'cur\.start\|need = ' scrobbled.c
-echo "  greps clean"
+# v1.6 note: these were `! grep -q` one-liners, which set -e NEVER fires on
+# (errexit is suppressed for `!`-inverted commands) - dead assertions that
+# passed while the patterns matched comments.  Live form: if grep; fail.
+# v1.7 (the second review round): the greps run on a COMMENT-STRIPPED copy
+# (-fpreprocessed -dD -E -P) - the v1.6 form scanned comments too, so
+# future prose mentioning a removed construct ("settime.txt", "length/2",
+# "240") would fail CI without any code change.  Compiled STRINGS still
+# count, as intended.
+# The 240 pattern is anchored `[^0-9]240[^0-9]` so the legit sample-rate
+# table (24000) does not trip it.
+cc -fpreprocessed -dD -E -P scrobbled.c > "$BASE/scrob_code.c" 2>/dev/null
+if grep -q "settime\|clock_ok\|settimeofday\|/dev/rtc\|clock_trusted\|migrate_old_log\|clock_save\|restore_clock\|old_log" "$BASE/scrob_code.c"; then
+    fail "removed 1.3 clock/old-log machinery is back in scrobbled.c"
+else
+    ok "the 1.3 clock/old-log machinery stays gone"
+fi
+if grep -qE "length / 2|[^0-9]240[^0-9]|'S'" "$BASE/scrob_code.c"; then
+    fail "the removed half-length/4-minute/'S' skip machinery is back"
+else
+    ok "the half-length/cap/skip-line machinery stays gone"
+fi
+if grep -qE "^[[:space:]]*sync\(\);" "$BASE/scrob_code.c"; then
+    fail "a bare sync() call is back"
+else
+    ok "no bare sync() call"
+fi
+if grep -q '"d:o:a:i:s:c:m:nfv"' "$BASE/scrob_code.c"; then
+    fail "the removed 1.3 CLI option set is back"
+else
+    ok "the 1.3 CLI option set stays gone"
+fi
+if grep -q 'cur\.start\|need = ' "$BASE/scrob_code.c"; then
+    fail "the removed 1.3 accounting fields are back"
+else
+    ok "the 1.3 accounting fields stay gone"
+fi
 
 echo "== host unit: tags / track_length / minisql"
 python3 unit_fixtures.py "$BASE/unit" > /dev/null
@@ -116,7 +149,7 @@ new_env A
 start_bumper 0
 "$BASE/scrobbled" -d "$T" -m "$S" -i "$IRQ" -a "$E/no-alsa" -o "$SDLOG" -f > "$E/a.out" 2>&1 &
 D=$!
-waitfor "scrobbled 1.5 start" 5 "$S/scrobbled.log"
+waitfor "scrobbled 1.7 start" 5 "$S/scrobbled.log"
 insert "Artist A" "Title A"
 waitfor "now playing: Artist A - Title A" 5 "$S/scrobbled.log"
 waitfor "SCROBBLED Artist A - Title A" 12 "$S/scrobbled.log"
@@ -137,7 +170,7 @@ new_env B
 start_bumper 0
 "$BASE/scrobbled" -d "$T" -m "$S" -i "$IRQ" -a "$E/no-alsa" -o "$SDLOG" -f > "$E/b.out" 2>&1 &
 D=$!
-waitfor "scrobbled 1.5 start" 5 "$S/scrobbled.log"
+waitfor "scrobbled 1.7 start" 5 "$S/scrobbled.log"
 insert "Artist B" "Title B"
 waitfor "now playing: Artist B - Title B" 5 "$S/scrobbled.log"
 sleep 1.2
@@ -155,7 +188,7 @@ echo "== scenario C: pause (no interrupt movement) -> not counted"
 new_env C
 "$BASE/scrobbled" -d "$T" -m "$S" -i "$IRQ" -a "$E/no-alsa" -o "$SDLOG" -f > "$E/c.out" 2>&1 &
 D=$!
-waitfor "scrobbled 1.5 start" 5 "$S/scrobbled.log"
+waitfor "scrobbled 1.7 start" 5 "$S/scrobbled.log"
 insert "Artist D" "Title D"
 waitfor "now playing: Artist D - Title D" 5 "$S/scrobbled.log"
 sleep 4
@@ -193,7 +226,7 @@ n=$(countlines "SCROBBLED Artist F - Title F" "$S/scrobbled.log")
 [ "$n" = "1" ] || die "watchdog double-scrobbled F ($n lines)"
 n=$(countlines "Artist F" "$SDLOG.timeless")
 [ "$n" = "1" ] || die "SD timeless log has $n Artist F lines"
-grep -q "scrobbled 1.5 start" "$S/scrobbled.log" || die "no v1.5 start line"
+grep -q "scrobbled 1.7 start" "$S/scrobbled.log" || die "no v1.5 start line"
 grep -q "inotify + watchdog poll" "$S/scrobbled.log" || die "no watchdog announce line"
 echo "  E ok"
 stop_daemon; stop_bumper
@@ -227,8 +260,8 @@ grep -q "Old Timeless" "$SD/.scrobbler-timeless.log" || die "existing timeless l
 grep -q "#TZ/UNKNOWN" "$SD/.scrobbler-timeless.log" || die "timeless log missing UNKNOWN header"
 [ "$(countlines '#AUDIOSCROBBLER/1.1' "$SD/.scrobbler.log")" = "1" ] || die "timed header duplicated"
 [ "$(countlines '#AUDIOSCROBBLER/1.1' "$SD/.scrobbler-timeless.log")" = "1" ] || die "timeless header duplicated"
-waitfor "scrobbled 1.5 start" 5 "$S/scrobbled.log"
-waitfor "scrobbled 1.5 start" 5 "$SD/.dpsmod/scrobbled.log"
+waitfor "scrobbled 1.7 start" 5 "$S/scrobbled.log"
+waitfor "scrobbled 1.7 start" 5 "$SD/.dpsmod/scrobbled.log"
 grep -q "delivered" "$SD/.dpsmod/scrobbled.log" || die "boot mirror missing delivery lines"
 echo "  F ok"
 stop_daemon
@@ -239,7 +272,7 @@ new_env G
 start_bumper 0
 SCROBBLED_TEST_SD_FILE="$MARK" "$BASE/scrobbled" -d "$T" -m "$S" -i "$IRQ" -a "$E/no-alsa" -s "$SD" -f > "$E/g.out" 2>&1 &
 D=$!
-waitfor "scrobbled 1.5 start" 5 "$S/scrobbled.log"
+waitfor "scrobbled 1.7 start" 5 "$S/scrobbled.log"
 insert "Artist G" "Title G"
 waitfor "SCROBBLED Artist G - Title G" 12 "$S/scrobbled.log"
 grep -q "queued, no SD card" "$S/scrobbled.log" || die "queued line missing"
@@ -275,7 +308,7 @@ chmod 0555 "$SD"
 start_bumper 0
 SCROBBLED_TEST_SD_FILE="$MARK" "$BASE/scrobbled" -d "$T" -m "$S" -i "$IRQ" -a "$E/no-alsa" -s "$SD" -f > "$E/h.out" 2>&1 &
 D=$!
-waitfor "scrobbled 1.5 start" 5 "$S/scrobbled.log"
+waitfor "scrobbled 1.7 start" 5 "$S/scrobbled.log"
 insert "Artist H" "Title H"
 waitfor "SCROBBLED Artist H - Title H" 12 "$S/scrobbled.log"
 waitfor "SD write failed, kept in queue" 5 "$S/scrobbled.log"
@@ -406,7 +439,7 @@ orig_stat_sz=$(stat -c%s "$S/scrobbled.log")
 start_bumper 0
 SCROBBLED_TEST_SD_FILE="$MARK" "$BASE/scrobbled" -d "$T" -m "$S" -i "$IRQ" -a "$E/no-alsa" -s "$SD" -f > "$E/j.out" 2>&1 &
 D=$!
-waitfor "scrobbled 1.5 start" 5 "$S/scrobbled.log"
+waitfor "scrobbled 1.7 start" 5 "$S/scrobbled.log"
 [ -f "$S/scrobbled.log.old" ] || die "status log was not rotated to .old"
 old_sz=$(stat -c%s "$S/scrobbled.log.old")
 [ "$old_sz" -ge "$orig_stat_sz" ] || die "rotated status log too small ($old_sz)"
@@ -421,7 +454,7 @@ grep -q "Artist J" "$S/scrobbler.log" || die "newest entry lost in the trim"
 grep -q "padded 0001" "$S/scrobbler.log" && die "oldest entries survived the trim"
 [ "$(countlines '#AUDIOSCROBBLER/1.1' "$S/scrobbler.log")" = "1" ] || die "trim duplicated/lost the header"
 waitfor "SCROBBLED Artist J - Title J" 5 "$SD/.dpsmod/scrobbled.log"
-grep -q "scrobbled 1.5 start" "$SD/.dpsmod/scrobbled.log" || die "mirror missing start line"
+grep -q "scrobbled 1.7 start" "$SD/.dpsmod/scrobbled.log" || die "mirror missing start line"
 echo "  J ok"
 stop_daemon; stop_bumper
 
@@ -433,7 +466,7 @@ printf '2020-01-02 03:04:05\n' > "$S/settime.txt"
 cp "$S/settime.txt" "$E/settime.orig"
 "$BASE/scrobbled" -d "$T" -m "$S" -i "$IRQ" -a "$E/no-alsa" -o "$SDLOG" -f > "$E/k.out" 2>&1 &
 D=$!
-waitfor "scrobbled 1.5 start" 5 "$S/scrobbled.log"
+waitfor "scrobbled 1.7 start" 5 "$S/scrobbled.log"
 insert "Artist K" "Title K"
 waitfor "SCROBBLED Artist K - Title K" 12 "$S/scrobbled.log"
 kill -TERM "$D"
@@ -459,7 +492,7 @@ new_env L
 start_bumper 0
 "$BASE/scrobbled" -d "$T" -m "$S" -i "$IRQ" -a "$E/no-alsa" -o "$SDLOG" -f > "$E/l.out" 2>&1 &
 D=$!
-waitfor "scrobbled 1.5 start" 5 "$S/scrobbled.log"
+waitfor "scrobbled 1.7 start" 5 "$S/scrobbled.log"
 insert "Artist P" "Title P"
 waitfor "now playing: Artist P - Title P" 5 "$S/scrobbled.log"
 sleep 1.8
@@ -469,6 +502,55 @@ if grep -q "SCROBBLED Artist P" "$S/scrobbled.log"; then die "P scrobbled during
 start_bumper 1000                         # resume
 waitfor "SCROBBLED Artist P - Title P" 12 "$S/scrobbled.log"
 echo "  L ok"
+stop_daemon; stop_bumper
+
+# ================= scenario M (v1.7): the scheduler CPU budget =================
+echo "== scenario M: no busy-spin - CPU ~0 pending-paused, stalled, and playing; stall->resume->scrobble"
+new_env M
+# v1.7 (the second review round): production-CONSISTENT RATIOS (the main
+# battery's -DSAMPLE_MS=500 masks the 1.5 spin entirely; the v1.6 build kept
+# the production values but STALL_MS=1500 < SAMPLE_MS=5000 meant the
+# "playing" window transiently stalled and the paused window ended before
+# the first sample ever ran - the STALL state was never actually
+# exercised).  Here every ratio matches production: scrobble/sample = 6
+# (30 s / 5 s -> 6 s / 1 s), stall/sample = 3 (15 s / 5 s -> 3 s / 1 s).
+# The build also carries SCROBBLED_EXTRA_CFLAGS so the ASan check
+# instruments this binary too.
+cc -O2 -Wall -Wextra -Wno-misleading-indentation -DSCROBBLED_TEST \
+   -DSCROBBLE_MS=6000 -DSAMPLE_MS=1000 -DHOUSE_MS=200 -DHOUSE_IDLE_MS=1000 \
+   -DSTALL_MS=3000 ${SCROBBLED_EXTRA_CFLAGS:-} scrobbled.c minisql.c tags.c -o "$BASE/scrobbled_budget"
+"$BASE/scrobbled_budget" -d "$T" -m "$S" -i "$IRQ" -a "$E/no-alsa" -o "$SDLOG" -f > "$E/m.out" 2>&1 &
+D=$!
+ticks() { awk '{print $14+$15}' "/proc/$D/stat" 2>/dev/null || echo 0; }
+waitfor "scrobbled 1.7 start" 5 "$S/scrobbled.log"
+insert "Artist Q" "Title Q"
+waitfor "now playing: Artist Q - Title Q" 5 "$S/scrobbled.log"
+# PAUSED while pending (the bumper never started): samples at the 1 s
+# cadence count nothing, the stall engages at 3 s of silence
+t0=$(ticks); sleep 3.6; t1=$(ticks)
+d=$((t1 - t0))
+if [ "$d" -lt 50 ]; then ok "paused-pending: $d CPU ticks over 3.6 s (1.5: ~360)"; else
+    fail "paused-pending: $d CPU ticks over 3.6 s - the busy-spin is back"; fi
+if grep -q "track stalled" "$S/scrobbled.log"; then ok "the STALL state engaged while paused"; else
+    fail "no stall line - the v1.7 STALL state did not engage"; fi
+# SUSTAINED STALL: the v1.7 fix drops a stalled track to the idle cadence -
+# this window must be as quiet as the pre-detection idle, not a 5 s (200 ms
+# here) active tick forever
+t0=$(ticks); sleep 3; t1=$(ticks)
+d=$((t1 - t0))
+if [ "$d" -lt 50 ]; then ok "sustained-stall: $d CPU ticks over 3 s (the idle cadence held)"; else
+    fail "sustained-stall: $d CPU ticks over 3 s - the stall still holds the active cadence"; fi
+start_bumper 100                       # resume: the housekeeping tick must notice within one idle tick
+waitfor "playback resumed after a stall" 8 "$S/scrobbled.log"
+t0=$(ticks); sleep 3; t1=$(ticks)      # PLAYING while pending, past the stall
+stop_bumper
+d=$((t1 - t0))
+if [ "$d" -lt 50 ]; then ok "playing-pending: $d CPU ticks over 3 s"; else
+    fail "playing-pending: $d CPU ticks over 3 s - the busy-spin is back"; fi
+start_bumper 100                       # finish the 30 s (here 6 s) rule -> the scrobble MUST land
+waitfor "SCROBBLED Artist Q - Title Q" 12 "$S/scrobbled.log"
+ok "resume-to-scrobble: the stalled track scrobbles after resuming (the v1.7 near-threshold re-arm held)"
+echo "  M ok"
 stop_daemon; stop_bumper
 
 # ================= verdict =================
