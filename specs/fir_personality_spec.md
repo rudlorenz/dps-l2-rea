@@ -436,3 +436,34 @@ rounds vs the picker NOS and the shape filters.
 | `dps-l2/mod/gen_fir_personalities.py` | the design source: model validation, kernels, Q31 tables, `--c` / `--sh` emitters |
 | `specs/fir_personality_spec.md` | this spec |
 | `dps_l2_report.md` §26.3 | the decode + design record (loader protocol, cave discipline, design space) |
+
+## 8. Build 207 refactor impact (planned — `dpsmod_refactor.md` Phase 1/3)
+
+The personality tables and every audible semantics in this spec are
+**unchanged** by the 207 refactor. What changes is the delivery
+mechanics:
+
+- **Transport:** the kernel FIR transaction ABI
+  (`specs/fir_kernel_abi_spec.md`) replaces the `/dev/mem`
+  kernel-table route as the primary path **when the kernel reports
+  the ABI**; the legacy route documented in §3 remains as the
+  fallback and emergency downgrade path until the ABI pair has its
+  dedicated on-device validation on both clock variants. Shipping the
+  ABI means new kernel images — the byte-identical-to-205 kernel
+  guarantee is surrendered for that pair only.
+- **The residual the ABI closes:** reg 37 cannot distinguish *which*
+  coefficient table is engaged — a failed cave may have uploaded the
+  failed pick's table while `reg37` still reads engaged. The legacy
+  backend must mark table identity **unverified** in that state
+  (`specs/audio_state_spec.md` §5); the ABI's `table_crc`/status
+  makes the identity real kernel state.
+- With the loaders repointed at a kernel-owned staging buffer, the
+  stock rodata tables are never written — the identity preflight, the
+  `kmemgate` dirty-table gate, and the unity-pulse restore all
+  disappear at the design level (report §33.2).
+- The §3 userspace script fallback (`fir.sh`) survives the refactor as
+  the legacy backend's fallback, still golden- and real-shell-tested,
+  now emitted within the **process budget**
+  (`specs/audio_state_spec.md` §6): one script invocation per
+  scripted sequence.
+

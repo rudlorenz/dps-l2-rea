@@ -824,3 +824,27 @@ player binary).
 - UI mechanisms: `docs/sota_report.md` §V23.5 (204 .so audit),
   `libdpsmod_trace.so` strings (v12.1/v12.9 messages, sysfs path,
   state files), `hiby_player.sh` staged self-test, S92 ver reset.
+
+## Appendix C — Build 207 refactor impact (planned — `dpsmod_refactor.md` Phase 1)
+
+This spec remains the record of the **shipped** v1/v1.1 surface. The
+207 refactor preserves every observable row behavior documented above;
+what changes is state ownership and mechanics:
+
+- **State ownership moves to the audio reconciler** per
+  `specs/audio_state_spec.md` (the settings-v2 state layer): one
+  versioned `audio.conf`, atomic single writes, the transaction and
+  failure-commit contract. Row semantics, defaults, scale dialogs, and
+  the factory-reset contract (rows land stock: DF Fast Min-Phase, IIR
+  50, DPLL 15 / JET Off with the chip matching, FIR Standard,
+  Scrobbler Off) are unchanged.
+- **`data33` stays player-owned**: `audio.conf`'s `df_shape` field is a
+  write-through mirror; boot reads `data33` as the source of truth;
+  legacy state files (`firchar`, `iir`, `dpll`, `jit`, `dith`, `thd`)
+  are imported once and archived.
+- The reg-13 toggle bit mapping documented in Part 1 is the normative
+  mapping the reconciler's `jit`/`dither`/`thd` state fields carry.
+- The **process budget** (`specs/audio_state_spec.md` §6) applies to
+  the row apply paths: batched command emission, one script per
+  scripted sequence, direct syscalls for the `.so`'s own file work.
+

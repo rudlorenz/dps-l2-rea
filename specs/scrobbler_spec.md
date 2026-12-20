@@ -631,3 +631,35 @@ verified by `host_test.sh`, report §29.8):
 | `dps-l2/mod/libdpsmod/libdpsmod_trace.c` | row 15 toggle worker, 16-row plumbing, label/state, VER 49 |
 | `dps-l2/mod/scrobbler/build.sh` | unchanged build command (new includes are libc-only) |
 | `specs/scrobbler_spec.md` | this spec |
+
+## 7. Build 207 refactor impact (planned — `dpsmod_refactor.md` Phase 4)
+
+This section records what the 207 refactor may and may not change. The
+shipped contract above is unaffected until a 207 build ships.
+
+- **Frozen (owner's decision, report §29.13): the STALL resume
+  policy.** A resume landing inside the 30 s idle-tick window loses
+  that resumed interval. The refactor may make the policy explicit and
+  deterministically tested, but must not change the observable
+  accounting without a separate product decision.
+- **Phase 4 scope (minimal):** deadline-edge/DB-watch/metadata fixes,
+  the plain-text pending queue hardened (framed, shell-inspectable
+  format), parser hardening + fuzz, and a simple pidfile service
+  lifecycle. "Keep scrobbler as simple as possible" is the guiding
+  constraint — the module split is churn that rides behind the Phase-0
+  test oracle, not a goal.
+- **Verified device constraint:** the shipped busybox has **no
+  `flock`** — single-instance locking must use a mkdir-atomic lock
+  directory, `start-stop-daemon -p`, or a tiny C helper; one mechanism
+  for every daemon.
+- The framed, shell-inspectable queue format is what could later
+  enable the factory-reset flush option (S38 runs pre-mount/pre-player
+  and cannot parse today's format; the loss is documented, §29.13).
+- Boot ordering (start scrobbled before the player) is an **observable
+  behavior change**, not part of the cleanup: it ships as its own
+  flagged change with a dedicated device check, only if separately
+  approved.
+- The virtual-clock scrobbler test skeleton is a Phase-0 deliverable;
+  the existing host/qemu/ASan batteries and the CPU-budget scenario M
+  stay green throughout.
+
