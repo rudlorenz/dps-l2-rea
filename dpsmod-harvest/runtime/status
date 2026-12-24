@@ -1,0 +1,17 @@
+# dpsmod 207 audio status (read-only; spec 10.4)
+audio_schema=1
+audio_seq=0
+audio_generation=34
+audio_code=pending
+audio_pending=1
+audio_retries=0
+audio_effective_fir=0
+audio_effective_df=3
+audio_effective_iir=1
+audio_effective_dpll=5
+audio_effective_reg13=0x60
+audio_desired_fir=6
+audio_desired_df=3
+audio_reg37=-1
+audio_engaged=-1
+audio_table_unverified=1

@@ -1,0 +1,24 @@
+[H[JMem: 25208K used, 1540K free, 12K shrd, 2780K buff, 3156K cached
+CPU:  8.3% usr  8.3% sys  0.0% nic 83.3% idle  0.0% io  0.0% irq  0.0% sirq
+Load average: 0.23 0.18 0.10 1/87 787
+[7m  PID  PPID USER     STAT   VSZ %VSZ CPU %CPU COMMAND[0m
+  787   785 root     R     3240 12.1   0  8.3 top -n 1
+  356     2 root     SW       0  0.0   0  8.3 [kworker/0:4]
+  196   166 root     S    49920186.4   0  0.0 /usr/bin/hiby_player
+  122    92 root     S    20704 77.3   0  0.0 /sbin/adbd
+  218     1 root     S     7544 28.1   0  0.0 bt-agent
+  219     1 root     S     7484 27.9   0  0.0 bt-monitor
+  220     1 root     S     7476 27.9   0  0.0 bt-media
+   88     1 root     S     5368 20.0   0  0.0 /usr/bin/sys_server
+  175     1 root     S     4876 18.2   0  0.0 bluetoothd
+  117    92 root     S     3304 12.3   0  0.0 {adbserver.sh} /bin/sh /sbin/adbse
+  195   166 root     S N   3304 12.3   0  0.0 {hiby_player.sh} /bin/sh /usr/bin/
+   92     1 root     S     3304 12.3   0  0.0 {adbserver.sh} /bin/sh /sbin/adbse
+  203     1 root     S     3304 12.3   0  0.0 -/bin/sh
+    1     0 root     S     3240 12.1   0  0.0 {linuxrc} init
+  166     1 root     S     3240 12.1   0  0.0 {hiby_player.sh} /bin/sh /usr/bin/
+  785   122 root     S     3240 12.1   0  0.0 /bin/sh -c top -n 1
+  124     1 dbus     S     3196 11.9   0  0.0 dbus-daemon --config-file=/etc/dbu
+  470   195 root     S N   3108 11.6   0  0.0 sleep 480
+  784   117 root     S     3108 11.6   0  0.0 sleep 5
+  156     1 root     S     2280  8.5   0  0.0 /usr/bin/keymapd

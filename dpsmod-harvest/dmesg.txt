@@ -1,0 +1,302 @@
+[    0.000000] Initializing cgroup subsys cpuset
+[    0.000000] Initializing cgroup subsys cpu
+[    0.000000] Initializing cgroup subsys cpuacct
+[    0.000000] Linux version 3.10.14 (fkp@HiBy-Linux) (gcc version 4.7.2 (Ingenic 2015.02) ) #1 PREEMPT Fri Jun 4 16:10:02 CST 2021
+[    0.000000] bootconsole [early0] enabled
+[    0.000000] CPU0 RESET ERROR PC:44CAE2E2
+[    0.000000] CPU0 revision is: 2ed1024f (Ingenic Xburst)
+[    0.000000] FPU revision is: 00330000
+[    0.000000] CCLK:1008MHz L2CLK:504Mhz H0CLK:200MHz H2CLK:200Mhz PCLK:100Mhz
+[    0.000000] Determined physical RAM map:
+[    0.000000]  memory: 004f2000 @ 00010000 (usable)
+[    0.000000]  memory: 0003e000 @ 00502000 (usable after init)
+[    0.000000] User-defined physical RAM map:
+[    0.000000]  memory: 02000000 @ 00000000 (usable)
+[    0.000000] Zone ranges:
+[    0.000000]   Normal   [mem 0x00000000-0x01ffffff]
+[    0.000000] Movable zone start for each node
+[    0.000000] Early memory node ranges
+[    0.000000]   node   0: [mem 0x00000000-0x01ffffff]
+[    0.000000] On node 0 totalpages: 8192
+[    0.000000] free_area_init_node: node 0, pgdat 804fffc0, node_mem_map 81000000
+[    0.000000]   Normal zone: 64 pages used for memmap
+[    0.000000]   Normal zone: 0 pages reserved
+[    0.000000]   Normal zone: 8192 pages, LIFO batch:0
+[    0.000000] Primary instruction cache 16kB, 4-way, VIPT, linesize 32 bytes.
+[    0.000000] Primary data cache 16kB, 4-way, VIPT, no aliases, linesize 32 bytes
+[    0.000000] pcpu-alloc: s0 r0 d32768 u32768 alloc=1*32768
+[    0.000000] pcpu-alloc: [0] 0 
+[    0.000000] Built 1 zonelists in Zone order, mobility grouping off.  Total pages: 8128
+[    0.000000] Kernel command line: console=ttyS2,115200n8 mem=32M@0x0 no_console_suspend lpj=5009408 ip=off init=/linuxrc ubi.mtd=4 root=ubi0:rootfs ubi.mtd=5 rootfstype=ubifs sn_no=00000000000000000000000000000000 bt_mac=425430000544 wifi_mac=xxxxxxxxxxxx rw
+[    0.000000] PID hash table entries: 128 (order: -3, 512 bytes)
+[    0.000000] Dentry cache hash table entries: 4096 (order: 2, 16384 bytes)
+[    0.000000] Inode-cache hash table entries: 2048 (order: 1, 8192 bytes)
+[    0.000000] Memory: 26500k/32768k available (3856k kernel code, 6268k reserved, 1205k data, 248k init, 0k highmem)
+[    0.000000] SLUB: HWalign=32, Order=0-3, MinObjects=0, CPUs=1, Nodes=1
+[    0.000000] Preemptible hierarchical RCU implementation.
+[    0.000000] NR_IRQS:410
+[    0.000000] clockevents_config_and_register success.
+[    0.000000] Console: colour dummy device 80x25
+[    0.004661] Calibrating delay loop (skipped) preset value.. 1001.88 BogoMIPS (lpj=5009408)
+[    0.013033] pid_max: default: 32768 minimum: 301
+[    0.018051] Mount-cache hash table entries: 512
+[    0.023862] Initializing cgroup subsys devices
+[    0.028440] Initializing cgroup subsys freezer
+[    0.032869] Initializing cgroup subsys blkio
+[    0.042298] regulator-dummy: no parameters
+[    0.047090] NET: Registered protocol family 16
+[    0.054635] CPU: 0 PID: 1 Comm: swapper Not tainted 3.10.14 #1
+[    0.060618] Stack : 00000032 80038e7c 00000000 804b8910 00000000 00000000 00000000 00000000
+[    0.060618] 	  00000000 00000000 80572d0e 00000032 8182c1e0 804bde0c 00000000 00000000
+[    0.060618] 	  00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+[    0.060618] 	  00000000 00000000 00000000 00000000 00000000 8182bd00 8182bdfc 80464504
+[    0.060618] 	  804b73e7 8003a5d4 10000c01 80464504 00000000 00000001 8182c1e0 8182bd70
+[    0.060618] 	  ...
+[    0.096564] Call Trace:
+[    0.099068] [<8001edbc>] show_stack+0x48/0x70
+[    0.103469] [<803cd908>] dump_stack+0x20/0x2c
+[    0.107906] [<8050492c>] setup_gpio_pins+0x180/0x2cc
+[    0.112904] [<80502a34>] do_one_initcall+0xf0/0x1b0
+[    0.117865] [<80502c74>] kernel_init_freeable+0x180/0x248
+[    0.123340] [<803ca368>] kernel_init+0x10/0xf8
+[    0.127858] [<8001a03c>] ret_from_kernel_thread+0x14/0x1c
+[    0.133292] 
+[    0.150000] bio: create slab <bio-0> at 0
+[    0.156332] jz-dma jz-dma: JZ SoC DMA initialized
+[    0.161193] gpio_regulator_gpio_init 0
+[    0.165310] GPIO_BT_PWR: no parameters
+[    0.169926] SCSI subsystem initialized
+[    0.173937] usbcore: registered new interface driver usbfs
+[    0.179598] usbcore: registered new interface driver hub
+[    0.185356] usbcore: registered new device driver usb
+[    0.190754]  (null): set:999  hold:1000 dev=100000000 h=2000 l=2000
+[    0.197719]  (null): set:249  hold:250 dev=100000000 h=500 l=500
+[    0.204054] AXP add mfd driver = 0
+[    0.913963] sa ok
+[    0.916062] Advanced Linux Sound Architecture Driver Initialized.
+[    0.922951] Bluetooth: Core ver 2.16
+[    0.926755] NET: Registered protocol family 31
+[    0.931183] Bluetooth: HCI device and connection manager initialized
+[    0.937699] Bluetooth: HCI socket layer initialized
+[    0.942583] Bluetooth: L2CAP socket layer initialized
+[    0.947747] Bluetooth: SCO socket layer initialized
+[    0.952999] [AXP-MFD] axp_mfd_probe
+[    0.956545] [AXP-MFD] axp_init_chip
+[    0.960451] axp_mfd 2-0034: AXP (CHIP ID: 0x41) detected
+[    0.969562] [AXP-MFD] register regultors
+[    0.974237] [AXP-MFD] register power supply
+[    0.978895] Switching to clocksource jz_clocksource
+[    0.984249] FS-Cache: Loaded
+[    0.995368] jz-dwc2 jz-dwc2: regulator vbus get error
+[    1.000511] DWC IN OTG MODE
+[    1.154913] dwc2 dwc2: Dynamic Power Control
+[    1.159173] dwc2 dwc2: Using Buffer DMA mode
+[    1.163500] dwc2 dwc2: Core Release: 3.00a
+[    1.167757] dwc2 dwc2: DesignWare USB2.0 High-Speed Host Controller
+[    1.174107] dwc2 dwc2: new USB bus registered, assigned bus number 1
+[    1.181800] usb usb1: New USB device found, idVendor=1d6b, idProduct=0002
+[    1.188799] usb usb1: New USB device strings: Mfr=3, Product=2, SerialNumber=1
+[    1.196082] usb usb1: Product: DesignWare USB2.0 High-Speed Host Controller
+[    1.203117] usb usb1: Manufacturer: Linux 3.10.14 dwc2-hcd
+[    1.208706] usb usb1: SerialNumber: dwc2
+[    1.213295] hub 1-0:1.0: USB hub found
+[    1.217172] hub 1-0:1.0: 1 port detected
+[    1.221471] dwc2 dwc2: DWC2 Host Initialized
+[    1.226506] Suspend otg by shutdown dwc cotroller and phy
+[    1.231925] DIS PHY
+[    1.235433] axp_ldo1: 1300 mV 
+[    1.240334] axp_ldo2: 1800 <--> 3300 mV at 2500 mV 
+[    1.247089] axp_ldo3: 700 <--> 3500 mV at 2800 mV 
+[    1.253677] axp_ldo4: 1250 <--> 3300 mV at 3300 mV 
+[    1.260417] axp_buck1: 700 <--> 3500 mV at 750 mV 
+[    1.267202] axp_buck2: 700 <--> 2275 mV at 1800 mV 
+[    1.273909] axp_buck3: 700 <--> 3500 mV at 3300 mV 
+[    1.280547] axp_ldoio0: 1800 <--> 3300 mV at 2800 mV 
+[    1.288359] charging current = 1500 mA
+[    1.305055] charging current = 500 mA
+[    1.315450] NET: Registered protocol family 1
+[    1.320633] 359,init_ddr_proc
+[    1.332087] NTFS driver 2.1.30 [Flags: R/O].
+[    1.337006] fuse init (API version 7.22)
+[    1.341523] exFAT: Version 1.2.9
+[    1.345160] msgmni has been set to 51
+[    1.352699] Block layer SCSI generic (bsg) driver version 0.4 loaded (major 253)
+[    1.360437] io scheduler noop registered
+[    1.364432] io scheduler deadline registered
+[    1.369039] io scheduler cfq registered (default)
+[    1.374308] pwm-backlight pwm-backlight.0: unable to request PWM, trying legacy API
+[    1.385345] jz-fb jz-fb: Frame buffer size: 307200 bytes
+[    1.389328] jz-uart.0: ttyS0 at MMIO 0x10030000 (irq = 59) is a uart0
+[    1.396466] jz-uart.2: ttyS2 at MMIO 0x10032000 (irq = 57) is a uart2
+[    1.404622] console [ttyS2] enabled, bootconsole disabled
+[    1.416373] register vprivilege driver OK! Major = 252
+[    1.421820] register vprivilege driver OK! Major = 251
+[    1.429794] nand_magic=0x6e616e64sfcnand num=8
+[    1.434671] Scanning device for bad blocks
+[    1.498528] Creating 6 MTD partitions on "sfc_nand":
+[    1.503668] 0x000000000000-0x000000080000 : "uboot"
+[    1.509409] ftl_cs: FTL header not found.
+[    1.514592] 0x000000080000-0x000000300000 : "logo"
+[    1.520402] ftl_cs: FTL header not found.
+[    1.525542] 0x000000300000-0x000000900000 : "kernel"
+[    1.531494] ftl_cs: FTL header not found.
+[    1.536540] 0x000000900000-0x000001000000 : "recovery"
+[    1.542774] ftl_cs: FTL header not found.
+[    1.547890] 0x000001000000-0x000005000000 : "rootfs"
+[    1.554058] ftl_cs: FTL header not found.
+[    1.559084] 0x000005000000-0x000008000000 : "data"
+[    1.565120] ftl_cs: FTL header not found.
+[    1.570361] usbcore: registered new interface driver usb-storage
+[    1.576985] usbcore: registered new interface driver usbserial
+[    1.583044] usbcore: registered new interface driver usbserial_generic
+[    1.589910] usbserial: USB Serial support registered for generic
+[    1.596846] input: earpods_adc as /devices/platform/earpods_adc.0/input/input0
+[    1.614305] input: adc_key as /devices/platform/adc_key.0/input/input1
+[    1.622070] jz-rtc jz-rtc.0: rtc core: registered jz-rtc as rtc0
+[    1.629492] Bluetooth: HCI UART driver ver 2.2
+[    1.634247] Bluetooth: HCI H4 protocol initialized
+[    1.639225] Bluetooth: HCI BCSP protocol initialized
+[    1.644422] Bluetooth: HCILL protocol initialized
+[    1.649678] jzmmc_v1.2 jzmmc_v1.2.0: vmmc regulator missing
+[    1.673935] jzmmc_v1.2 jzmmc_v1.2.0: card inserted, state=0
+[    1.803900] jzmmc_v1.2 jzmmc_v1.2.0: register success!
+[    1.809882] usbcore: registered new interface driver usbhid
+[    1.815925] usbhid: USB HID core driver
+[    1.820306] sa_information_init success
+[    1.825163] usbcore: registered new interface driver snd-usb-audio
+[    1.833222] jz-asoc-aic jz-asoc-aic: Aic core probe success
+[    1.839664] jz-asoc-aic-i2s jz-asoc-aic-i2s: i2s platform probe success
+[    1.847008] jz-asoc-pcm jz-asoc-pcm: pcm platform probe success
+[    1.853580] [HBC3K] hbc3000_driver_init
+[    1.858016] [HBC3K] hbc3000_probe finish.
+[    1.862369] [HBC3K] hbc3000_init finish
+[    1.866625] snd_probe, 747
+[    1.869840] es9038_pro_probe
+[    1.873690] dma dma0chan4: Channel 4 have been requested.(phy id 3,type 0x06 desc a19fe000)
+[    1.891536] xDoo-x30 xDoo-x30.0:  es9038_pro-hifi <-> jz-asoc-aic-i2s mapping ok
+[    1.900061] dma dma0chan2: Channel 2 have been requested.(phy id 5,type 0x20 desc a19ff000)
+[    1.917825] xDoo-x30 xDoo-x30.0:  es9038_pro-hifi <-> jz-asoc-pcm mapping ok
+[    1.928476] sa_spdif_device_init success
+[    1.942251] sa_spdif sa_spdif.0:  spdif dump dai <-> jz-asoc-aic-spdif mapping ok
+[    1.953550] SWITCH: init OK
+[    1.957050] NET: Registered protocol family 17
+[    1.962228] Bluetooth: RFCOMM TTY layer initialized
+[    1.967796] Bluetooth: RFCOMM socket layer initialized
+[    1.973311] Bluetooth: RFCOMM ver 1.11
+[    1.977328] Bluetooth: BNEP (Ethernet Emulation) ver 1.3
+[    1.982834] Bluetooth: BNEP filters: protocol multicast
+[    1.988354] Bluetooth: BNEP socket layer initialized
+[    1.993518] Bluetooth: HIDP (Human Interface Emulation) ver 1.2
+[    1.999731] Bluetooth: HIDP socket layer initialized
+[    2.010151] UBI: attaching mtd4 to ubi0
+[    2.130071] UBI: scanning is finished
+[    2.140723] UBI: attached mtd4 (name "rootfs", size 64 MiB) to ubi0
+[    2.147740] UBI: PEB size: 131072 bytes (128 KiB), LEB size: 126976 bytes
+[    2.154916] UBI: min./max. I/O unit sizes: 2048/2048, sub-page size 2048
+[    2.161891] UBI: VID header offset: 2048 (aligned 2048), data offset: 4096
+[    2.169095] UBI: good PEBs: 512, bad PEBs: 0, corrupted PEBs: 0
+[    2.175271] UBI: user volume: 1, internal volumes: 1, max. volumes count: 128
+[    2.182633] UBI: max/mean erase counter: 247/117, WL threshold: 4096, image sequence number: 1632044621
+[    2.192395] UBI: available PEBs: 0, total reserved PEBs: 512, PEBs reserved for bad PEB handling: 20
+[    2.201883] UBI: background thread "ubi_bgt0d" started, PID 39
+[    2.208048] UBI: attaching mtd5 to ubi1
+[    2.298342] UBI: scanning is finished
+[    2.308825] UBI: attached mtd5 (name "data", size 48 MiB) to ubi1
+[    2.315423] UBI: PEB size: 131072 bytes (128 KiB), LEB size: 126976 bytes
+[    2.322486] UBI: min./max. I/O unit sizes: 2048/2048, sub-page size 2048
+[    2.329503] UBI: VID header offset: 2048 (aligned 2048), data offset: 4096
+[    2.336694] UBI: good PEBs: 384, bad PEBs: 0, corrupted PEBs: 0
+[    2.342853] UBI: user volume: 1, internal volumes: 1, max. volumes count: 128
+[    2.350306] UBI: max/mean erase counter: 59/35, WL threshold: 4096, image sequence number: 1209708602
+[    2.359917] UBI: available PEBs: 0, total reserved PEBs: 384, PEBs reserved for bad PEB handling: 20
+[    2.369669] UBI: background thread "ubi_bgt1d" started, PID 41
+[    2.376626] file system registered
+[    2.382339] using random self ethernet address
+[    2.387280] using random host ethernet address
+[    2.392479] android_usb gadget: Mass Storage Function, version: 2009/09/11
+[    2.399811] android_usb gadget: Number of LUNs=1
+[    2.404664]  lun0: LUN: removable file: (no medium)
+[    2.410398] android_usb gadget: android_usb ready
+[    2.416647] input: gpio-keys as /devices/platform/gpio-keys/input/input2
+[    2.424595] jz-rtc jz-rtc.0: setting system clock to 2016-05-26 12:30:22 UTC (1464265822)
+[    2.433189] [x30_es9038pro]init_play_pause_key_drv_open, play_pause_key_status:0
+[    2.441005] [x30_es9038pro]bt_hw_det_init, bt_hw_status:0
+[    2.446653] ALSA device list:
+[    2.449717]   #0: xDoo-x30
+[    2.452503]   #1: sa_spdif
+[    2.459199] UBIFS: background thread "ubifs_bgt0_0" started, PID 45
+[    2.488346] UBIFS: recovery needed
+[    2.575307] SWITCH: detect balance change 0 => 1
+[    2.618773] UBIFS: recovery completed
+[    2.623659] UBIFS: mounted UBI device 0, volume 0, name "rootfs"
+[    2.630095] UBIFS: LEB size: 126976 bytes (124 KiB), min./max. I/O unit sizes: 2048 bytes/2048 bytes
+[    2.639599] UBIFS: FS size: 60567552 bytes (57 MiB, 477 LEBs), journal size 9023488 bytes (8 MiB, 72 LEBs)
+[    2.649629] UBIFS: reserved for root: 0 bytes (0 KiB)
+[    2.654909] UBIFS: media format: w4/r0 (latest is w4/r0), UUID 74084456-1E7D-4B3E-B056-F94A6669B82C, small LPT model
+[    2.666636] VFS: Mounted root (ubifs filesystem) on device 0:11.
+[    2.675549] Freeing unused kernel memory: 248K (80502000 - 80540000)
+[    2.824919] mmc0: new high speed SDXC card at address 59b4
+[    2.831771] mmcblk0: mmc0:59b4 EF8S5 477 GiB 
+[    2.842658]  mmcblk0:
+[    3.444440] UBIFS: background thread "ubifs_bgt1_0" started, PID 72
+[    3.484252] UBIFS: recovery needed
+[    3.590245] UBIFS: recovery completed
+[    3.595215] UBIFS: mounted UBI device 1, volume 0, name "data_vol"
+[    3.601673] UBIFS: LEB size: 126976 bytes (124 KiB), min./max. I/O unit sizes: 2048 bytes/2048 bytes
+[    3.611218] UBIFS: FS size: 44441600 bytes (42 MiB, 350 LEBs), journal size 2285568 bytes (2 MiB, 18 LEBs)
+[    3.621236] UBIFS: reserved for root: 2099086 bytes (2049 KiB)
+[    3.627343] UBIFS: media format: w4/r0 (latest is w4/r0), UUID 8E18BF35-0939-47F7-B0D9-156E7FBBD8C0, small LPT model
+[    3.838984] android_usb: already disabled
+[    3.850484] adb_bind_config
+[    4.348193] adb_open
+[    5.287818] FAT-fs (mmcblk0): utf8 is not a recommended IO charset for FAT filesystems, filesystem will be case sensitive!
+[    5.307822] FAT-fs (mmcblk0): Volume was not properly unmounted. Some data may be corrupt. Please run fsck.
+[    6.264697] clear SIGNATURE
+[    6.568690] graphics fb0: open count : 1
+[    6.568801] jz-fb jz-fb: the slcd  slcd_cfg_new is 00000200
+[    6.641281] [f_uac_sa]dsd native on
+[    6.757951] adb_release
+[    6.762559] adb_open
+[    7.565718] input: D0:04:B0:5E:C0:DC as /devices/virtual/input/input3
+[    9.446887] adb_bind_config
+[   10.407595] input: gpio-keys as /devices/virtual/input/input4
+[   10.510768] adb_release
+[   10.514953] adb_open
+[   10.736997] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   10.744503] i2c i2c-1: --I2C txabrt:
+[   10.748327] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   12.591782] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   12.599566] i2c i2c-1: --I2C txabrt:
+[   12.603388] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   12.610372] es9038_i2c_read set_es9038_test err
+[   12.685946] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   12.693575] i2c i2c-1: --I2C txabrt:
+[   12.697641] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   12.704872] es9038_i2c_read set_es9038_test err
+[   12.743495] es9038_write write index:7,data:2
+[   12.749084] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   12.756436] i2c i2c-1: --I2C txabrt:
+[   12.760417] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   12.767450] es9038_i2c_write set_es9038_test err
+[   12.857538] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   12.865316] i2c i2c-1: --I2C txabrt:
+[   12.869140] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   12.878698] es9038_write write index:13,data:60
+[   12.883925] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   12.891586] i2c i2c-1: --I2C txabrt:
+[   12.895574] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   12.902404] es9038_i2c_write set_es9038_test err
+[   14.540025] adb_bind_config
+[   88.271663] jz-fb jz-fb: the slcd  slcd_cfg_new is 00000200
+[   94.053918] DWC USB connect
+[   94.056863] Resume otg by reinit dwc controller and phy
+[   94.062319] DWC IN OTG MODE
+[   94.067286] dwc2 dwc2: enter dwc2_gadget_plug_change:2690: plugin = 1 pullup_on = 1 suspend = 0
+[   94.183885] DWC USB connect
+[   94.186845] dwc2 dwc2: enter dwc2_gadget_plug_change:2690: plugin = 1 pullup_on = 1 suspend = 0
+[   94.364971] android_work: sent uevent USB_STATE=CONNECTED
+[   94.470951] android_usb gadget: high-speed config #1: android
+[   94.484943] android_work: sent uevent USB_STATE=CONFIGURED
+[  100.009493] [x30_es9038pro]bt_hw_det_get, bt_hw_status:0
+[  101.876023] FAT-fs (mmcblk0): utf8 is not a recommended IO charset for FAT filesystems, filesystem will be case sensitive!
+[  101.971177] FAT-fs (mmcblk0): Volume was not properly unmounted. Some data may be corrupt. Please run fsck.

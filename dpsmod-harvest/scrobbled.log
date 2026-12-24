@@ -1,0 +1,42 @@
+2016-05-26 12:09:18 UTC up=121s scrobbled 1.7 start: db /data/usrlocal_media.db, SD /mnt/sd_0 (mounted), timestamps: timeless (0)
+2016-05-26 12:09:18 UTC up=121s db watch: polling fallback (inotify unavailable; 5 s active / 30 s idle)
+2016-05-26 12:09:18 UTC up=121s database ok, newest history row 267 (not scrobbled: was there at start)
+2016-05-26 12:09:49 UTC up=152s now playing: TOOL - The Grudge [Lateralus] #1 len=516s (from FLAC; /mnt/sd_0/Music/TOOL/2001 - Lateralus [Hi-Res]/01 The Grudge.flac)
+2016-05-26 12:09:54 UTC up=157s playback detection: waiting for an audio interrupt to start counting (candidates found)
+2016-05-26 12:09:54 UTC up=157s audio output not running (paused/stopped - not counted)
+2016-05-26 12:10:04 UTC up=167s track stalled (no playback for 15000 ms, 0 s counted) - idle until it resumes or a new track arrives
+2016-05-26 12:10:43 UTC up=9s scrobbler lock stale (pid 303 not running) - removing
+2016-05-26 12:10:44 UTC up=10s scrobbled 1.7 start: db /data/usrlocal_media.db, SD /mnt/sd_0 (mounted), timestamps: timeless (0)
+2016-05-26 12:10:44 UTC up=10s db watch: polling fallback (inotify unavailable; 5 s active / 30 s idle)
+2016-05-26 12:10:45 UTC up=11s database ok, newest history row 268 (not scrobbled: was there at start)
+2016-05-26 12:11:17 UTC up=42s now playing: Bonobo - Rosewood [Fragments] #3 len=242s (from FLAC; /mnt/sd_0/Music/Bonobo/2022 - Fragments/03 - Rosewood.flac)
+2016-05-26 12:11:20 UTC up=46s playback detection: waiting for an audio interrupt to start counting (candidates found)
+2016-05-26 12:11:20 UTC up=46s audio output not running (paused/stopped - not counted)
+2016-05-26 12:11:25 UTC up=51s now playing: Bonobo - Shadows [Fragments] #2 len=285s (from FLAC; /mnt/sd_0/Music/Bonobo/2022 - Fragments/02 - Shadows.flac)
+2016-05-26 12:11:30 UTC up=56s playback detection: audio DMA interrupt 'pdma_desc' (no ALSA status files)
+2016-05-26 12:11:30 UTC up=56s audio playing (counting playback time) (pdma_desc 72/s)
+2016-05-26 12:11:55 UTC up=81s delivered 36 bytes -> /mnt/sd_0/.scrobbler-timeless.log
+2016-05-26 12:11:55 UTC up=81s SCROBBLED Bonobo - Shadows [Fragments] len=285s (timeless, ts=0) -> .scrobbler-timeless.log (on SD card)
+2016-05-26 12:14:05 UTC up=211s stop
+2016-05-26 12:14:27 UTC up=10s scrobbled 1.7 start: db /data/usrlocal_media.db, SD /mnt/sd_0 (mounted), timestamps: timeless (0)
+2016-05-26 12:14:27 UTC up=10s db watch: polling fallback (inotify unavailable; 5 s active / 30 s idle)
+2016-05-26 12:14:28 UTC up=10s database ok, newest history row 270 (not scrobbled: was there at start)
+2016-05-26 12:16:54 UTC up=10s scrobbler lock stale (pid 203 not running) - removing
+2016-05-26 12:16:54 UTC up=10s scrobbled 1.7 start: db /data/usrlocal_media.db, SD /mnt/sd_0 (mounted), timestamps: timeless (0)
+2016-05-26 12:16:54 UTC up=10s db watch: polling fallback (inotify unavailable; 5 s active / 30 s idle)
+2016-05-26 12:16:55 UTC up=10s database ok, newest history row 270 (not scrobbled: was there at start)
+2016-05-26 12:17:55 UTC up=71s now playing: Colter Wall - Motorcycle [Colter Wall] #4 len=137s (from ID3v2.3; /mnt/sd_0/Music/Colter Wall/2017 - Colter Wall/04 - Motorcycle.mp3)
+2016-05-26 12:18:00 UTC up=76s playback detection: waiting for an audio interrupt to start counting (candidates found)
+2016-05-26 12:18:00 UTC up=76s audio output not running (paused/stopped - not counted)
+2016-05-26 12:18:10 UTC up=86s track stalled (no playback for 15000 ms, 0 s counted) - idle until it resumes or a new track arrives
+2016-05-26 12:18:25 UTC up=101s SD card removed
+2016-05-26 12:18:41 UTC up=117s stop
+2016-05-26 12:19:06 UTC up=9s scrobbled 1.7 start: db /data/usrlocal_media.db, SD /mnt/sd_0 (mounted), timestamps: timeless (0)
+2016-05-26 12:19:06 UTC up=9s db watch: polling fallback (inotify unavailable; 5 s active / 30 s idle)
+2016-05-26 12:19:07 UTC up=10s database ok, newest history row 271 (not scrobbled: was there at start)
+2016-05-26 12:20:07 UTC up=70s SD card removed
+2016-05-26 12:20:37 UTC up=100s stop
+2016-05-26 12:21:07 UTC up=9s scrobbled 1.7 start: db /data/usrlocal_media.db, SD /mnt/sd_0 (mounted), timestamps: timeless (0)
+2016-05-26 12:21:07 UTC up=9s db watch: polling fallback (inotify unavailable; 5 s active / 30 s idle)
+2016-05-26 12:21:08 UTC up=10s database ok, newest history row 271 (not scrobbled: was there at start)
+2016-05-26 12:23:46 UTC up=168s stop

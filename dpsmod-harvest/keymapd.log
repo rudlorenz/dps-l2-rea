@@ -1,0 +1,3 @@
+keymapd 1.0: starting
+keymap: no /mnt/sd_0/.dpsmod/keymap.txt: stock layout
+keymapd: pipeline owned (real fd 5, virtual fd created, grabbed)
