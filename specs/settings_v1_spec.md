@@ -721,7 +721,7 @@ Superseded v1 pair (2026-12-16, crashed scale dialogs, report
 (Historical design notes: the 45-word table's `expected_old`
 values were first verified against the shipped C1 v4 image
 (md5 f9e7e7df…) during the 2026-12-15 session, including the
-two-stage plan — **C1-S v0** kernel-words-only with the shipped
+two-stage approach — **C1-S v0** kernel-words-only with the shipped
 .so (shell-only settings), **C1-S v1** with the full UI .so.
 `update_11_205.upt` is the v1 form, superseding both stages.)
 
@@ -825,7 +825,7 @@ player binary).
   `libdpsmod_trace.so` strings (v12.1/v12.9 messages, sysfs path,
   state files), `hiby_player.sh` staged self-test, S92 ver reset.
 
-## Appendix C — Build 207 refactor impact (planned — `dpsmod_refactor.md` Phase 1)
+## Appendix C — Build 207 refactor impact (the refactor's Phase 1)
 
 This spec remains the record of the **shipped** v1/v1.1 surface. The
 207 refactor preserves every observable row behavior documented above;

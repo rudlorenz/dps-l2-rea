@@ -1,15 +1,38 @@
 #!/bin/sh
 # DPS-L2 mod: boot trace - proves init got past S92 (player) / S93 (scrobbler)
+# 207 §8.1: the shared shell library - the marker line rides dpsmod_log and
+# the SD mirror rides dpsmod_is_mounted (the §8 false-positive fix: a bare
+# [ -d /mnt/sd_0 ] is TRUE with no card inserted - the mountpoint directory
+# always exists - and the mirror silently wrote into the unmounted
+# directory; the predicate requires a real /proc/mounts entry AND a
+# writable filesystem).  The byte-based trim below is UNCHANGED (it is the
+# tested 64 KB discipline; the library's line-based trim is a different
+# tool for other callers).
+# shellcheck disable=SC1091   # the library is a separate unit (checked on its own)
+. /usr/lib/dpsmod.sh
+M=/data/.dpsmod
+export DPSMOD_M=$M
 case "$1" in
   start)
-	mkdir -p /data/.dpsmod
-	echo "$(date) up=$(cut -d. -f1 /proc/uptime)s init reached S95" >> /data/.dpsmod/boot.log
+	dpsmod_log "up=$(cut -d. -f1 /proc/uptime)s init reached S95"
 	# keep the log small
-	[ "$(wc -c < /data/.dpsmod/boot.log)" -gt 65536 ] && tail -n 200 /data/.dpsmod/boot.log > /data/.dpsmod/boot.tmp && mv /data/.dpsmod/boot.tmp /data/.dpsmod/boot.log
+	[ "$(wc -c < $M/boot.log)" -gt 65536 ] && tail -n 200 $M/boot.log > $M/boot.tmp && mv $M/boot.tmp $M/boot.log
 	# mirror logs to SD (readable over USB storage); retry briefly in case SD mounts late
 	( for _ in 1 2 3 4 5 6; do
-	    if [ -d /mnt/sd_0 ] && mkdir -p /mnt/sd_0/.dpsmod 2>/dev/null; then
-	        sleep 20; nice -n 19 cp /data/.dpsmod/*.log /data/.dpsmod/crashcount /mnt/sd_0/.dpsmod/ 2>/dev/null; sync; break
+	    if dpsmod_is_mounted /mnt/sd_0 && mkdir -p /mnt/sd_0/.dpsmod 2>/dev/null; then
+	        sleep 20
+	        # 207 step 5 (log ownership): scrobbler.log belongs to the
+	        # scrobbler daemon - it mirrors its own log to the card
+	        # (rate-limited); the boot mirror never copies a file the
+	        # daemon may be appending to
+	        for f in "$M"/*.log; do
+	            case "$f" in
+	              *scrobbler.log) continue ;;
+	            esac
+	            nice -n 19 cp "$f" /mnt/sd_0/.dpsmod/ 2>/dev/null
+	        done
+	        nice -n 19 cp $M/crashcount /mnt/sd_0/.dpsmod/ 2>/dev/null
+	        sync; break
 	    fi
 	    sleep 5
 	  done ) &

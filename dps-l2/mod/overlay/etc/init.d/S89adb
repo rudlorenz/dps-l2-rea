@@ -6,7 +6,15 @@
 # script does NOTHING (the stock player keeps managing the USB gadget on its
 # own, so mass storage works exactly as stock V1.3 did without adb).  With
 # the flag present (see S92: the SD-card "adbon" boot flag) the full arm
-# recipe runs and the watchdog keeps the adb function alive.
+# recipe runs and the service keeps the adb function alive.
+#
+# 207 Phase 5 step 3: the functions watchdog MOVED INTO the service
+# (/sbin/adbserver.sh now runs the flag-gated 5 s duty itself - owned, and
+# it dies with the flag gone).  This script no longer spawns ANY unowned
+# subshell: the old `( while sleep 5; do ... done ) &` had no flag check
+# and no owner - after an adboff it kept re-adding the adb function
+# FOREVER (and it never died - a device-side orphan, and the host battery
+# leaked one infinite spinner per run with its stubbed instant sleep).
 
 case "$1" in
   start)
@@ -19,21 +27,9 @@ case "$1" in
     echo mass_storage,adb > functions
     echo 1 > enable
     cd - > /dev/null 2>&1 || true
+    # the one funnel: the singleton service arms the respawn loop + the
+    # watchdog duty, and a duplicate call is a no-op
     /sbin/adbserver.sh &
-    # keep adb alive: if the player's USB manager rewrites functions to plain
-    # mass_storage (storage mode picked in the USB dialog), re-add the adb
-    # function. DAC mode is left alone (its functions lack mass_storage).
-    ( while sleep 5; do
-        f=$(cat /sys/class/android_usb/android0/functions 2>/dev/null) || continue
-        case "$f" in
-          *adb*) ;;
-          *mass_storage*)
-            echo 0 > /sys/class/android_usb/android0/enable
-            echo mass_storage,adb > /sys/class/android_usb/android0/functions
-            echo 1 > /sys/class/android_usb/android0/enable
-            ;;
-        esac
-      done ) &
     ;;
 esac
 exit 0

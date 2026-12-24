@@ -164,9 +164,51 @@ Design, measured droop/image numbers and the upload protocol:
 
 ## DPSMOD versions
 
+### version 207 (the refactor pair flip)
+
+Current build: **207** (`.so` VER 55 / S92 VER 56 / `scrobbled` 1.7 /
+`keymapd` 1.0 / About **2.1.0**).
+
+New in 207: the `DPSMOD_RECONCILER`/`DPSMOD_UI_V2` seams are
+**default-ON** — every audio write path (FIR/DF pickers, IIR/DPLL
+scale rows, reg-13 toggles, the boot/edge machinery) rides the one
+synchronous reconciler (byte-identical commands, commit-on-success,
+the VER-54 coherence rules as reconciler properties); the structural
+play-settings identification (no English-label match — localized UIs
+work), the token-based scale swallow (a long ENTER hold can no longer
+close a fresh dialog), the bounded-chunk HD reel (no 60-frame tick
+stall, no mid-load leak), and the whole-binary **player fingerprint
+gate** (the exact ELF size + sentinel words; on mismatch nothing is
+patched, the stock player runs untouched). Also new: the uinput
+**keymap daemon** (`/usr/bin/keymapd`, started by S92 before the
+player, `nomapd` opts out, the `.so` hook remains the fallback), the
+§7.2/§7.4 scrobbler sanitizers, and the fixed-font scale bars
+(§33.6). The kernels are byte-identical to 206r4's (FIR_KTXN stays
+default-off pending device validation).
+
+The keymap pipeline is two halves with an explicit handoff: the
+`keymapd` uinput daemon owns it while alive (it grabs the real
+device and feeds the player its virtual one, the magic
+`input_id` `0x4B4D:1`), and the `.so`'s read() hook is the
+**fallback** — passive while the daemon lives, active again the
+moment it dies (the daemon's marker is a live-held flock; a crash
+releases it, a stale file can never keep the hook passive).
+
+Firmware: `dps-l2/firmware/custom/update_13_207.upt` (md5
+`9421031bbeee41f03268751f8ac41eec`, 1.3 clock) and
+`update_11_207.upt` (md5 `3bb630727e85e3884e4adb5fe5e5a67e`,
+1.1 clock) — kernels byte-identical to the device-proven pair; the
+206r4 pair stays tracked as the pre-refactor record. The 207 build
+also dead-code-swept the retired v11.8 interceptor instrumentation
+(report §34.5), and its pre-flash review round (§34.6) fixed the
+scrobbler probe busy-spin, the keymap fallback's lockout hole, the
+commit persist-retry, and staged the §8.1 shared-library script set
+(boot-critical: S92 sources /usr/lib/dpsmod.sh unguarded).
+
 ### version 206
 
-Current build: **206r4** (`.so` VER 54 / S92 VER 55 / `scrobbled` 1.7).
+Superseded by 207 (kept tracked as the pre-refactor record):
+**206r4** (`.so` VER 54 / S92 VER 55 / `scrobbled` 1.7).
 
 New in 206: the FIR **Filter Character** picker (six personalities
 incl. NOS), the **Scrobbler** row with the event-driven `scrobbled`

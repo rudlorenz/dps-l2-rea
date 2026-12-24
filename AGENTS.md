@@ -15,11 +15,13 @@ images, extracted artifacts, mod sources and device log mirrors.
 - **Never commit without explicit approval.** Ask first, every time,
   including for files under `dps-l2/`.
 - New firmware images go in `dps-l2/firmware/custom/` (e.g.
-  `update_<version>.upt`). Tracked there: the current pair, the 205
-  pair (the campaign lineage base the audit's rootfs delta is
-  measured against + the C1 chain's output), and the vendor 204
-  base (the C1 builder's input) — superseded pairs are untracked
-  once their round ships (the report is the record).
+  `update_<version>.upt`). Tracked there: the current pair (207),
+  the 206r4 pair (**KEPT as the pre-refactor record per the owner's
+  call — 207's lineage base, the audit's flip-delta gate measures
+  against it**), the 205 pair (the campaign lineage base the audit's
+  C2 delta is measured against + the C1 chain's output), and the
+  vendor 204 base (the C1 builder's input) — other superseded pairs
+  are untracked once their round ships (the report is the record).
 - `dps-l2/` is mostly untracked by design, with tracked exceptions:
   `dps-l2/firmware/` (Git LFS for `.upt` images) and `dps-l2/mod/`
   (the dpsmod sources and build flow); `dps-l2/analysis/` is
@@ -61,7 +63,7 @@ images, extracted artifacts, mod sources and device log mirrors.
   routing (a latched dirty kernel table must never feed the NOS
   cave), the dead-route self-heal, the F8 early-pick guard, and the
   lock-window tick variant; since the §29.13 THIRD review round it
-  also carries `review54_scenario`: the state-aware failed-pick
+  also carries `ver54_fixes_scenario`: the state-aware failed-pick
   reconcile (a kept engaged character asserts state == prev AND
   chip[37] == 5 AND the shape bits at 000 — the disengaging
   reconcile's fingerprint; a verified disengage commits Standard),
@@ -87,6 +89,14 @@ images, extracted artifacts, mod sources and device log mirrors.
   **real-shell fir.sh gate** (`tests/fir_shell_check.py`,
   `checks.fir-shell`: the emitted scripts run under real dash against
   a FIFO node, incl. Standard's saved-shape close), the
+  **mini-shell conformance oracle** (build 207 Phase 0,
+  `tests/oracle/run_oracle.py`, `checks.oracle`: every case runs
+  through real dash + `tests/fakebin/` recording stubs AND the
+  harness's `conformance` mode, compared per channel — commands,
+  node writes, exit status; green iff the divergence set equals
+  `tests/oracle/EXPECTED_FAILURES`, the three known fake-shell
+  defects — `||` both-sides, per-script status, no `set -e` abort),
+  the
   **repack_upt.py unit battery**
   (`checks.repack-upt`), the scrobbler host/unit battery (**incl.
   the CPU-budget scenario M: production-consistent ratios, ~0
@@ -106,23 +116,25 @@ images, extracted artifacts, mod sources and device log mirrors.
   CPU-budget scenario; the §29.13 round-2 classes — the
   stock-table admission, the non-transactional apply, the failed
   pick state, the dirty-table NOS routing, the `fir.sh` masking —
-  are caught by the `review53_scenario` + the status seam, and the
+  are caught by the `ver53_fixes_scenario` + the status seam, and the
   scrobbler STALL residuals by the rebuilt scenario M; the §29.13
   round-3 classes — the disengaging failed-pick reconcile, the
   delayed per-edge reconcile, the un-armed/un-persistent gate, the
   stale restore, the give-up stomp, the t+6 data33 stomp, the
   worker state-committed-on-failure — are caught by
-  `review54_scenario` + the stale-bytes, mid-pick, and
+  `ver54_fixes_scenario` + the stale-bytes, mid-pick, and
   test-node-failure seams).
 - **Firmware images are LFS content — invisible to nix**: the
   shipped-pair audit is a LOCAL script,
   `nix develop -c bash tests/firmware_audit.sh` (ISO integrity,
-  the kernel pair's byte-identity, the rootfs delta, the patcher
+  the kernel pair's byte-identity, the 207-vs-206r4 flip delta +
+  the kept record's own 206r4-vs-205 campaign delta, the patcher
   reproducibility, and the C1 11-kernel builder reproducibility
   from the tracked `dps-l2/mod/` scripts). `--rebuild` (run under
-  `nix develop .#fwbuild`) additionally rebuilds the `.so` and
-  `scrobbled` from source — byte-compare vs the md5 ledger — and
-  the full rootfs from the flashed-206 extraction, gated as a
+  `nix develop .#fwbuild`) additionally rebuilds the `.so`,
+  `scrobbled` and `keymapd` from source via the tracked
+  `build_207.sh` — byte-compare vs the md5 ledger — and the full
+  rootfs from the 206r4 extraction, gated as a
   tree compare (mkfs.ubifs embeds a build-time-derived superblock
   sequence number, so SYSTEM.UBI bytes are NOT reproducible).
   A rebuild must re-run it and update its md5
@@ -140,8 +152,14 @@ images, extracted artifacts, mod sources and device log mirrors.
 - `nix develop .#ghidra` — adds Ghidra 12.2 + its JDK (deep decompile)
 - `nix develop .#fwbuild` — the dpsmod build environment: zig
   (mipsel cross via `zig cc`), mkfs.ubifs, python3+fontTools+Pillow;
-  builds `libdpsmod.so`, scrobbled and the full update image
-  (`dps-l2/mod/build_v13.sh` flow)
+  builds `libdpsmod.so`, `scrobbled`, `keymapd` and the full update
+  image (`dps-l2/mod/build_207.sh` — the tracked, from-sources-only
+  builder of the 207 pair flip: the armed `.so`, the §7.2/§7.4
+  scrobbler, the new `keymapd`, S92 VER 56, the fixed-font scale
+  bars, derived from the kept 206r4 pair; gated by
+  `tests/firmware_audit.sh --rebuild`; `build_206r4.sh` stays
+  tracked as the pre-refactor pair's builder — the old
+  `build_v13.sh`/`adb_install.sh` are deprecated)
 
 Files an agent may touch: `pkgs/rea-agents.nix` (REA from the npm
 tarball; update = bump version+hash, rebuild, re-copy the skill into

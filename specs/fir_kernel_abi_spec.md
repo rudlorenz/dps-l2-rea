@@ -4,7 +4,8 @@ Status: **draft — design-ready, normative for the three implementations**
 (the patcher's kernel hunks, the userspace `audio_hw_kernel` backend, and
 the fake-ES9038PRO harness's ABI model). Nothing shipped depends on this
 yet. Evidence base: `dps_l2_report.md` §33 (pre-work gate: loader decode,
-single-layout finding, lock audit) + the plan §5. Node names are
+single-layout finding, lock audit) + the transaction policy
+(specs/audio_state_spec.md §5). Node names are
 provisional; the record formats below are the contract.
 
 ## 0. Pinned kernel facts this spec builds on (report §33)

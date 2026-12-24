@@ -42,6 +42,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sys/file.h>                /* flock - the keymap passivity seam scenario */
 #include <spawn.h>
 
 /* ---------------- assertions / log ---------------- */
@@ -58,9 +59,12 @@ static void reapply_scenario(void);   /* build 206r2: the boot-reapply state mac
 static void picker_edge_scenario(void);   /* build 206r2: picker edge cases */
 static void failures_scenario(void);      /* build 206r2: graceful failure paths */
 static void km_scenario(void);            /* build 206r2: the keymap RUNTIME path (§29.11) */
-static void review52_scenario(void);     /* build 206r4 VER 52: the pre-flash review's fixes (§29.13) */
-static void review53_scenario(void);     /* build 206r4 VER 53: the second review round (§29.13) */
-static void review54_scenario(void);     /* build 206r4 VER 54: the third review round (§29.13) */
+static void km_daemon_seam_scenario(void); /* 207 flip: the passivity seam (§9.4) */
+static void ver52_fixes_scenario(void);     /* build 206r4 VER 52: the VER-52 fix set (report §29.13) */
+static void ver53_fixes_scenario(void);     /* build 206r4 VER 53: the VER-53 fix set (report §29.13) */
+static void ver54_fixes_scenario(void);     /* build 206r4 VER 54: the VER-54 fix set (report §29.13) */
+static void reconciler_legacy_scenario(void);  /* 207 Phase 1 step 3: the reconciler over the real legacy route */
+static void reconciler_kernel_scenario(void);  /* 207 Phase 3 §5 step 4: the kernel FIR ABI route (the fake ABI model) */
 static void kmem_recreate(void);         /* VER 52: (re)seed the kmem seam with the unity pulse */
 static void fake_drain_testnode(void);   /* VER 52: used by the rows scenario (defined later) */
 static void scrobble_cmd_scenario(void);  /* build 206r2: emitted commands + dispatch routing */
@@ -126,7 +130,7 @@ static uint32_t fake_ram[2][128];       /* stage-1 / stage-2 coefficient RAM as 
 static int fake_rails;                  /* 0 = codec unpowered: all I2C NACKs */
 static unsigned long long n_i2c_writes; /* chip writes that LANDED (rails up) */
 static unsigned long long n_i2c_tries;  /* writes attempted (NACKs included) */
-/* VER 53 (the second review round): the ring is 1 MB and drops the OLDEST
+/* VER 53: the ring is 1 MB and drops the OLDEST
  * HALF when full - the 16 KB VER 52 model RESET the whole buffer on
  * overflow, which could land between the verify's two greps and make
  * post < pre (a false "not confirmed" the real kernel ring cannot
@@ -369,6 +373,58 @@ static void fake_dmesg_grep(const char *pat, const char *path, int append, int t
     fclose(f);
 }
 
+/* ---------------- 207 Phase 0: the conformance trace ---------
+ * Conformance mode ("scale-harness conformance <script>") executes ONE
+ * script through fake_sh_run and emits normalized TRACE records for
+ * diffing against real dash + tests/fakebin (tests/oracle/run_oracle.py).
+ * The records mirror the fakebin stubs' logs: `NAME args` with shell
+ * quoting removed (quotes are syntax; the stubs see argv), except
+ * echo-to-$T which becomes `node <reg> 0x<val>` (the node paths differ
+ * between the two worlds).  The KNOWN model divergences (|| both-sides,
+ * per-script status, no set -e abort — the three known fake-shell defects) are
+ * EXPECTED FAILURES in the oracle ledger, not surprises. */
+static int conf_trace;
+static void conf_emit(const char *fmt, ...)
+{
+    if (!conf_trace) return;
+    va_list ap;
+    va_start(ap, fmt);
+    fputs("TRACE ", stdout);
+    vprintf(fmt, ap);
+    putchar('\n');
+    va_end(ap);
+}
+/* record p as the argv a real shell would pass: shell syntax removed -
+ * single quotes, and [0-9]*> / >> redirect tokens with their target word
+ * (`usleep 200000 2>/dev/null` records as `usleep 200000`: the stub's $*
+ * never sees the redirect, so the trace must not either - caught by the
+ * conformance oracle's fir_prelude case, Phase 0). */
+static void conf_emit_argv(const char *p)
+{
+    char q[512];
+    size_t n = 0;
+    const char *s = p;
+    while (*s) {
+        if (*s == '\'') { s++; continue; }                /* quoting syntax */
+        if ((s == p || s[-1] == ' ') &&
+            (*s == '>' || (isdigit((unsigned char)*s) && s[1] == '>'))) {
+            while (isdigit((unsigned char)*s)) s++;
+            if (*s == '>') { s++; if (*s == '>') s++; }
+            while (*s == ' ') s++;
+            while (*s && *s != ' ') s++;                 /* the target word */
+            continue;
+        }
+        if (n < sizeof q - 1) q[n++] = *s;
+        s++;
+    }
+    while (n && q[n - 1] == ' ') n--;                     /* trailing space */
+    q[n] = 0;
+    conf_emit("%s", q);
+}
+
+static void firchar_write(int v);           /* the mod include is below */
+static void fake_sh_run(const char *cmd);  /* the script-file verb below */
+
 static void fake_run_one(char *line)
 {
     /* strip trailing newline/CR */
@@ -377,11 +433,29 @@ static void fake_run_one(char *line)
     while (*p == ' ' || *p == '\t') p++;
     if (!*p || *p == '#') return;
     if (!strncmp(p, "T=", 2)) { snprintf(fake_T, sizeof fake_T, "%s", p + 2); return; }
-    if (!strncmp(p, "usleep", 6) || !strncmp(p, "sleep", 5)) return;     /* no-op: tests stay fast */
+    /* 207 Phase 0 (caught by the oracle's sh_subscript case): the
+     * script-file form INSIDE a script - `sh <path>` - executes the file
+     * in a real shell; previously only fake_sh_run's one-liner entry
+     * (the mod's sh("sh ...") call) handled it and a script-embedded
+     * line fell to unknown.  Recursion is safe: fake_sh_run strdups its
+     * source before iterating, so the shared buffer can be reused at
+     * every depth. */
+    if (!strncmp(p, "sh ", 3)) {
+        static char sbuf[70000];
+        FILE *f = fopen(p + 3, "r");
+        if (!f) { n_unknown_cmds++; return; }
+        size_t n = fread(sbuf, 1, sizeof sbuf - 1, f);
+        fclose(f);
+        sbuf[n] = 0;
+        fake_sh_run(sbuf);
+        return;
+    }
+    if (!strncmp(p, "usleep", 6) || !strncmp(p, "sleep", 5)) { conf_emit_argv(p); return; }     /* no-op: tests stay fast */
     if (!strncmp(p, "set ", 4)) return;   /* VER 53: fir.sh's `set -e` fail-fast switch - a shell level no-op */
     if (!strncmp(p, "killall", 7) || !strncmp(p, "cp ", 3) ||
-        !strncmp(p, "sync", 4) || !strncmp(p, "amixer cget", 11)) return;
+        !strncmp(p, "sync", 4) || !strncmp(p, "amixer cget", 11)) { conf_emit_argv(p); return; }
     if (!strncmp(p, "dmesg", 5)) {                                      /* the readback pipeline */
+        conf_emit("dmesg");
         const char *g = strstr(p, "grep -a '");
         if (g) {
             char pat[64]; const char *s = g + 9; size_t n = 0;
@@ -395,7 +469,8 @@ static void fake_run_one(char *line)
     if (!strncmp(p, "amixer", 6)) {                                     /* amixer [-q] cset NAME V */
         const char *nm = strstr(p, "name='");
         const char *sp = strrchr(p, ' ');
-        if (!nm || !sp) { n_unknown_cmds++; return; }
+        if (!nm || !sp) { conf_emit("unknown %s", p); n_unknown_cmds++; return; }
+        conf_emit_argv(p);
         int v = fake_parse_int(sp + 1, 0);
         if (!strncmp(nm, "name='ES9038_PRO Digital Filter'", 31)) fake_df_cset(v);
         else if (!strncmp(nm, "name='ES9038_PRO Set Dpll'", 26)) fake_dpll_cset(v);
@@ -416,18 +491,19 @@ static void fake_run_one(char *line)
         else snprintf(path, sizeof path, "%s", tgt);
         while (*path == ' ') memmove(path, path + 1, strlen(path));
         if (val >= 0) {
-            if (!strcmp(path, TESTNODE)) fake_test_write(reg, val);
+            if (!strcmp(path, TESTNODE)) { conf_emit("node %d 0x%02x", reg, val); fake_test_write(reg, val); }
             else n_unknown_cmds++;
         } else {
-            if (!strcmp(path, TESTNODE)) fake_test_read(reg);
+            if (!strcmp(path, TESTNODE)) { conf_emit("noderead %d", reg); fake_test_read(reg); }
             else n_unknown_cmds++;
         }
         return;
     }
+    conf_emit("unknown %s", p);
     n_unknown_cmds++;
 }
 
-/* VER 54 (the third review round): the mid-window pick seam - when a sh()
+/* VER 54: the mid-window pick seam - when a sh()
  * command containing h_pick_during_sub runs, a "concurrent" picker commits
  * firchar = h_pick_during_val FIRST (one-shot).  The real race the give-up
  * re-check closes is a pick landing between the last failed tick and the
@@ -470,6 +546,16 @@ static void fake_sh_run(const char *cmd)
      * readback grep (caught by the round-2 debugging). */
     char *lines = strdup(src), *lsave = 0;
     for (char *line = strtok_r(lines, "\n", &lsave); line; line = strtok_r(NULL, "\n", &lsave)) {
+        /* 207 Phase 0 (caught by the conformance oracle): a
+         * comment line is skipped WHOLE - dash consumes it to end of
+         * line, so a ';' inside comment text must never split into a
+         * "command" (the old flow ran `only its abort` from a case's
+         * comment).  A '#' AFTER a real command still costs nothing:
+         * the verb match consumes the line before the tail is looked
+         * at. */
+        char *c = line;
+        while (*c == ' ' || *c == '\t') c++;
+        if (*c == '#') continue;
         char *parts = strdup(line), *psave = 0;
         for (char *tok = strtok_r(parts, ";", &psave); tok; tok = strtok_r(NULL, ";", &psave)) {
             char *alt = tok;
@@ -509,7 +595,7 @@ static int fake_posix_spawn(pid_t *restrict pid, const char *restrict path,
     return 0;
 }
 #define posix_spawn(p, pa, fa, at, av, ev) fake_posix_spawn((p), (pa), (fa), (at), (av), (ev))
-/* VER 53 (the second review round): the sh() STATUS seam.  VER 52's
+/* VER 53: the sh() STATUS seam.  VER 52's
  * waitpid interposer hard-coded status 0, so every failure branch in the
  * mod (the -2 cave-cset path, the script-failed path, the Standard
  * failure handling, the reconcile) was UNTESTABLE - the branches could
@@ -540,12 +626,39 @@ static int h_wait_status(const char *cmd)
  * the mini-shell's) is untouched, and every other path is a passthrough. */
 static FILE *h_node_file;
 static int h_fail_testnode;                  /* VER 54: make the mod's es9038_test fopen fail (the reg-13 failure seam) */
+/* 207 Phase 3 §5 step 4: the FAKE KERNEL FIR ABI.  DPSMOD_FIR_SYSFS_ROOT
+ * (defined above, before the mod include) points the mod's ABI nodes at
+ * a scratch dir; h_fopen redirects fir_apply writes to a scratch record
+ * and h_fclose runs the fake kernel's write() - the same per-write
+ * sysfs semantics the TESTNODE models.  The fake validates the record
+ * (magic/abi/flags/words/crc - using the MOD's own crc helper), applies
+ * the table (identified by its stage-1 image), and writes fir_status
+ * with the documented keys.  Fault knobs: fabi_reject (the record
+ * refused at write(): nothing ran), fabi_i2c_fail (a mid-transaction
+ * failure: the txn ran, the state unchanged), fabi_fail_volumes (the
+ * degraded volume restore: applied but not clean). */
+static FILE *h_abi_file;
+static struct {
+    int active, personality, reg37, last_error, volumes_restored, generation;
+} fabi;
+static int fabi_reject, fabi_i2c_fail, fabi_fail_volumes, fabi_writes;
+static int fabi_on_close(void);
+static void fabi_status_write(void);
 static FILE *h_fopen(const char *path, const char *mode);
 static int   h_fclose(FILE *f);
 #define fopen(p, m)  (h_fopen(p, m))
 #define fclose(f)    (h_fclose(f))
 
 /* the real mod source (single TU; DPSMOD_FINAL compiles the logging out) */
+/* 207 Phase 1 (step 3): the reconciler seam - the harness ALWAYS tests
+ * the full build (the state/reconciler core + the legacy backend
+ * adapters compile into the mod TU); the SHIPPED build stays seam-off
+ * and byte-identical until the 207 pair. */
+#define DPSMOD_RECONCILER 1          /* the pair flip made this the TU's
+                                      * default too - kept as documentation
+                                      * of the harness's armed build *//* 207 Phase 3: the fake ABI nodes live in the scratch state tree (the
+ * device node path is provisional until the driver layout analysis) */
+#define DPSMOD_FIR_SYSFS_ROOT MODDIR "/firabi"
 #include "libdpsmod_trace.c"
 
 #undef fopen
@@ -554,6 +667,13 @@ static int   h_fclose(FILE *f);
 static FILE *h_fopen(const char *path, const char *mode)
 {
     if (h_fail_testnode && strcmp(path, TESTNODE) == 0) return NULL;   /* VER 54: the reg-13 apply-failure seam */
+    if (strcmp(path, DPSMOD_FIR_SYSFS_ROOT "/fir_apply") == 0) {
+        /* the fake kernel node: the record lands in the scratch, the
+         * transaction runs at close (h_fclose) */
+        FILE *f = fopen(DPSMOD_FIR_SYSFS_ROOT "/req.bin", mode);
+        if (f) h_abi_file = f;
+        return f;
+    }
     FILE *f = fopen(path, mode);
     if (f && strcmp(path, TESTNODE) == 0) h_node_file = f;
     return f;
@@ -561,6 +681,13 @@ static FILE *h_fopen(const char *path, const char *mode)
 
 static int h_fclose(FILE *f)
 {
+    if (f && f == h_abi_file) {
+        h_abi_file = NULL;
+        fflush(f);
+        int rc = fclose(f);               /* the real close */
+        if (rc != 0) return rc;
+        return fabi_on_close() ? EOF : 0; /* the fake kernel's write() result */
+    }
     if (f && f == h_node_file) {
         fflush(f);
         h_node_file = NULL;
@@ -569,6 +696,105 @@ static int h_fclose(FILE *f)
         if (z) fclose(z);
     }
     return fclose(f);
+}
+
+/* ---------------- the fake kernel FIR ABI (Phase 3 §5 step 4) -----------
+ * The fake's write() semantics mirror the kernel FIR driver: the record is
+ * validated whole (a malformed record fails the WRITE - nothing ran), a
+ * valid transaction bumps the generation, and the outcome lands in
+ * fir_status.  khw_crc_update and fir_tab come from the mod TU above:
+ * ONE crc definition, and the table identity is what the fake kernel
+ * would actually have loaded. */
+static void fabi_status_write(void)
+{
+    char p[300];
+    snprintf(p, sizeof p, "%s/fir_status", DPSMOD_FIR_SYSFS_ROOT);
+    FILE *f = fopen(p, "w");
+    if (!f) return;
+    fprintf(f,
+            "abi=%d\n"
+            "active=%d\n"
+            "personality_id=%d\n"
+            "reg37=%d\n"
+            "table_crc=%u\n"
+            "last_error=%d\n"
+            "volumes_restored=%d\n"
+            "generation=%d\n",
+            DPSMOD_FIR_ABI, fabi.active, fabi.personality, fabi.reg37,
+            0u, fabi.last_error, fabi.volumes_restored, fabi.generation);
+    fclose(f);
+}
+
+static int fabi_on_close(void)
+{
+    struct dpsmod_fir_req req;
+    char p[300];
+    snprintf(p, sizeof p, "%s/req.bin", DPSMOD_FIR_SYSFS_ROOT);
+    FILE *f = fopen(p, "rb");
+    if (!f) return 0;
+    size_t n = fread(&req, 1, sizeof req, f);
+    fclose(f);
+    fabi_writes++;
+    if (n != sizeof req || req.magic != DPSMOD_FIR_MAGIC ||
+        req.abi != DPSMOD_FIR_ABI ||
+        (req.flags & ~(DPSMOD_FIR_F_APPLY | DPSMOD_FIR_F_REVERT)) ||
+        req.stage1_words != DPSMOD_FIR_STAGE1_WORDS ||
+        req.stage2_words != DPSMOD_FIR_STAGE2_WORDS || fabi_reject) {
+        fabi.last_error = -22;              /* EINVAL: the record refused */
+        fabi_status_write();
+        return -1;                          /* write() fails: NOTHING ran */
+    }
+    int which = req.personality_id;   /* the kernel is NAMED - it cannot
+                                       * identify a table by image (it has
+                                       * no copy of the dispatch); the
+                                       * payload consistency check below is
+                                       * test-only strictness that keeps the
+                                       * harness's chip-model assertions
+                                       * honest about what the mod sends */
+    if (req.flags & DPSMOD_FIR_F_APPLY) {
+        unsigned want = ~khw_crc_update(
+            khw_crc_update(0xFFFFFFFFu, req.stage1, sizeof req.stage1),
+            req.stage2, sizeof req.stage2);
+        if (req.crc32 != want) {
+            fabi.last_error = -74;          /* EBADMSG: the payload failed the crc */
+            fabi_status_write();
+            return -1;
+        }
+        if (which < 1 || which > 6 || !fir_tab[which] ||
+            memcmp(req.stage1, fir_tab[which], sizeof req.stage1) ||
+            memcmp(req.stage2, fir_stage2, sizeof req.stage2)) {
+            fabi.last_error = -22;          /* an unknown/named-wrong table */
+            fabi_status_write();
+            return -1;
+        }
+    } else if (which != 0) {
+        fabi.last_error = -22;              /* REVERT must name no personality */
+        fabi_status_write();
+        return -1;
+    }
+    fabi.generation++;                      /* the transaction STARTS */
+    if (fabi_i2c_fail) {
+        /* the first chip write failed mid-transaction: the chip state is
+         * UNCHANGED (the prev engagement survives), the restore never ran */
+        fabi.last_error = -121;             /* EREMOTEIO-ish */
+        fabi.volumes_restored = 0;
+        fabi_status_write();
+        return 0;
+    }
+    if (req.flags & DPSMOD_FIR_F_REVERT) {
+        fabi.active = 0;
+        fabi.personality = 0;
+        fabi.reg37 = 0;
+    } else {
+        fabi.active = 1;
+        fabi.personality = which;
+        fabi.reg37 = 5;
+    }
+    fabi.last_error = 0;
+    fabi.volumes_restored = fabi_fail_volumes ? 0 : 1;
+    fabi_status_write();
+    return 0;                               /* the write landed; the STATUS
+                                             * tells the transaction verdict */
 }
 
 
@@ -692,6 +918,8 @@ static int stub_set_ring_listen(void *dlg, uint32_t fn)
 }
 
 static int stub_fail_images;        /* 206r2 test seam: make every image load fail */
+static int stub_fail_img_at = -1;   /* 207 §9.5: fail ONLY the Nth load attempt (-1: off) */
+static unsigned n_img_attempts;                /* load ATTEMPTS (failures included) */
 static unsigned n_img_loads, n_img_unloads;   /* VER 53: the leak gate - loads must balance unloads */
 
 static void *stub_lg_image_load(const char *path, int cmode)
@@ -702,10 +930,32 @@ static void *stub_lg_image_load(const char *path, int cmode)
         LOG("lg_image_load: failing on request (stub_fail_images)");
         return NULL;
     }
+    if (stub_fail_img_at >= 0 && (int)n_img_attempts == stub_fail_img_at) {
+        LOG("lg_image_load: the %dth attempt fails on request (stub_fail_img_at)",
+            stub_fail_img_at);
+        return NULL;
+    }
+    n_img_attempts++;
     n_img_loads++;                   /* VER 53: the leak gate's counter */
     return fake_obj(0);
 }
 static void stub_lg_image_unload(void *bmp) { LOG("lg_image_unload(%p)", bmp); n_img_unloads++; }
+
+/* lg_get_res_str (0x41e020): the reel's stock turntable resource path.
+ * The hd loader derives its frame paths from this (strip "1.png", keep
+ * the separator, append "hdNN.png") - the fake hands it the REAL stock
+ * string so the derivation runs against the device's actual shape.
+ * stub_bad_res_str switches to a path the loader's validation refuses
+ * (no "1.png" head) - the 207 §9.5 scenario C. */
+static int stub_bad_res_str;
+static char *stub_lg_get_res_str(int id, char *buf)
+{
+    LOG("lg_get_res_str(%d)", id);
+    CHECK(id == 123, "get_res_str: expected the turntable resource id 123");
+    if (stub_bad_res_str) { strcpy(buf, "z:\\litegui\\theme1\\playing\\turntable\\reel.png"); return buf; }
+    strcpy(buf, "z:\\litegui\\theme1\\playing\\turntable\\1.png");
+    return buf;
+}
 
 static void stub_set_bg(void *view, void *bmp) { LOG("set_background(view=%p, bmp=%p)", view, bmp); }
 static int  stub_add_view(void *vg, void *v)   { LOG("add_view(vg=%p, view=%p)", vg, v); return 0; }
@@ -736,8 +986,50 @@ static void press(int phase, int code)
     LOG("scale_key(phase=%d code=%d) -> %d", phase, code, r);
 }
 
-int main(void)
+/* 207 step 4: the keymap interposers' raw backends, wired in main BEFORE
+ * any scenario (prototypes - the definitions live with km_scenario below).
+ * read()/close() anywhere in this TU bind to the keymap wrappers
+ * (keymap.inc), and their km_resolve lazily dlsym(RTLD_NEXT,...)s the
+ * real functions.  On the device that runs under the dynamic linker;
+ * in this STATIC binary it is fatal: musl's dlsym is PIC-compiled (gp
+ * derived from t9 per the o32 convention) while the non-PIC callers
+ * jal it directly without setting t9, so the first km_resolve loads
+ * its GOT slot through a garbage gp and jumps to a low address (the
+ * rows_206 FIR-picker crash: the first TU-level close() ever was the
+ * state layer's atomic write).  Pre-wiring the statics makes km_resolve's
+ * guarded dlsym a no-op for the whole run; km_scenario re-assigns the
+ * same pair in its own leg. */
+static ssize_t km_raw_read(int fd, void *b, size_t n);
+static int km_raw_close(int fd);
+
+int main(int argc, char **argv)
 {
+    real_read = km_raw_read;            /* the km statics live in this TU */
+    real_close = km_raw_close;          /* (no dlsym chain in a static binary) */
+
+    /* ---- 207 Phase 0: the conformance oracle mode ----------
+     * usage: scale-harness conformance <script.sh> [fail_substring] [fail_rc]
+     * Executes the script text through fake_sh_run (the mini-shell) and
+     * prints the normalized TRACE records plus the waitpid-seam status —
+     * tests/oracle/run_oracle.py diffs this against real dash + fakebin.
+     * The known model divergences are EXPECTED FAILURES in the ledger. */
+    if (argc >= 3 && !strcmp(argv[1], "conformance")) {
+        static char cbuf[70000];
+        FILE *f = fopen(argv[2], "r");
+        if (!f) { printf("CONFORMANCE cannot open %s\n", argv[2]); return 2; }
+        size_t n = fread(cbuf, 1, sizeof cbuf - 1, f);
+        fclose(f);
+        cbuf[n] = 0;
+        if (argc >= 5) { h_sh_fail_sub = argv[3]; h_sh_exit_code = atoi(argv[4]); }
+        mkdir(MODDIR, 0755);
+        unlink(MODDIR "/es9038_test");     /* hygiene: the dash side's FIFO */
+        conf_trace = 1;
+        fake_sh_run(cbuf);
+        printf("RC %d\n", h_wait_status(cbuf) >> 8);
+        printf("CONFORMANCE DONE\n");
+        return 0;
+    }
+
     /* 206r4: the kmem seam's unity-pulse source (the tables live in the
      * mod include below this point in the TU) */
     fake_unity_tbl = fir_nos_pulse;
@@ -745,7 +1037,7 @@ int main(void)
                                        file: an absent /dev/mem must force the
                                        script fallback (the scenarios seed it
                                        via kmem_recreate = the hunk-9 state) */
-    /* VER 53 (the second review round): the data-33 hooks default to the
+    /* VER 53: the data-33 hooks default to the
      * no-hooks state.  The raw orig_get constant (the player's real
      * lg_system_data_get) is unmapped-ish in the harness - calling it
      * from the new reconcile paths (a failed apply with no stub set)
@@ -796,6 +1088,7 @@ int main(void)
     put_trampoline(0x4209c0, stub_data_set);      /* lg_system_data_set (filt_apply) */
     put_trampoline(0x45e5e0, stub_lg_image_load);
     put_trampoline(0x45e660, stub_lg_image_unload);
+    put_trampoline(0x41e020, stub_lg_get_res_str); /* the reel's resource path (hd_load/chunk) */
     put_trampoline(0x476320, stub_set_bg);
     put_trampoline(0x476c20, stub_add_view);
     put_trampoline(0x476680, stub_set_visible);
@@ -832,14 +1125,30 @@ int main(void)
     press(2, 8); CHECK(sc.cur == 3, "cur must clamp at 3");
     printf("== clamp at bottom ==\n");
     press(2, 4); press(2, 4); press(2, 4); press(2, 4); CHECK(sc.cur == 0, "cur must clamp at 0");
+    /* 207 step 4 (the scale-axis conversion): the moves ride the reconciler
+     * now - assert the committed surface and the transitional legacy
+     * mirror, not just the dialog-local sc.cur. */
+    CHECK(g_actx.committed.iir == 0, "the scale walk committed through the reconciler (iir == 0)");
+    CHECK(flag_state(MODDIR "/iir", -99) == 0, "the legacy iir mirror file tracks the commits");
+    CHECK(n_cset9 >= 4, "the IIR cave csets were emitted (%u)", n_cset9);
     printf("== repeat phases also move ==\n");
     press(3, 8); CHECK(sc.cur == 1, "cur==1 after phase-3 NEXT");
 
     printf("== the opening-release guard then close ==\n");
-    usleep(500 * 1000);                 /* past the 400 ms swallow window */
-    press(2, 16);                       /* ENTER release -> default close -> close cb */
-    CHECK(scale_active == 0, "scale_active cleared by close");
+    /* 207 (report §33.6, THE production flow since the pair flip): the
+     * TOKEN-based opening-release swallow.  The retired 400 ms window
+     * let a long ENTER hold's late release close the freshly opened
+     * dialog ("long ENTER hold must not close").  The swallow is not
+     * a time window at all: */
+    scale_open_ms = now_ms() - 5000;    /* pretend the opening hold was LONG */
+    press(2, 16);                       /* the late opening release */
+    CHECK(scale_active == 1, "a LONG ENTER hold's release is still swallowed (no instant close)");
+    press(2, 16);                       /* the immediate second one: swallowed too? no -
+                                           the token was consumed above */
+    CHECK(scale_active == 0, "the NEXT ENTER release is a real pick: closes");
     CHECK(sc.dlg == 0, "sc.dlg cleared");
+    /* the immediate-release case in the second cycle below */
+    usleep(500 * 1000);                 /* scale_open's 400 ms parallel-path debounce */
     (void)dlg9;
 
     printf("== scale_open(10) DPLL ==\n");
@@ -851,11 +1160,33 @@ int main(void)
     press(2, 4); press(2, 4); press(2, 4); press(2, 4);
     CHECK(sc.cur == 0 || sc.cur == 4, "walked to an end");
     for (int i = 0; i < 6; i++) press(2, 8);   /* full sweep to the other end */
+    /* 207 step 4: the DPLL axis committed through the reconciler too */
+    CHECK(g_actx.committed.dpll == dpll_val[sc.cur],
+          "the DPLL scale walk committed through the reconciler (dpll == %d)", dpll_val[sc.cur]);
+    CHECK(flag_state(MODDIR "/dpll", -99) == dpll_val[sc.cur],
+          "the legacy dpll mirror file tracks the commits");
     printf("== close and reopen debounce ==\n");
-    usleep(500 * 1000);
-    press(2, 16);
+    press(2, 16);                       /* the opening release - IMMEDIATE this time */
+    CHECK(scale_active == 1, "the immediate opening release is swallowed too");
+    press(2, 16);                       /* the next one closes */
     CHECK(scale_active == 0, "closed");
-    /* VER 53 (the second review round): the leak gate - every bitmap the
+    usleep(500 * 1000);                 /* scale_open's 400 ms parallel-path debounce
+                                           (ages it for the next section's reopen) */
+    /* 207 step 4 (the scale-axis conversion): the FAILURE contract through
+     * the converted picker path - a failing DPLL cset keeps BOTH surfaces
+     * (the reconciler's kept-prev committed state + the untouched legacy
+     * mirror file), the VER 54 coherence rule as a reconciler property. */
+    {
+        int before_v = flag_state(MODDIR "/dpll", dpll_val[sc.cur]);
+        h_sh_exit_code = 1; h_sh_fail_sub = "ES9038_PRO Set Dpll";
+        dpll_apply(2);                       /* value 5 - the cset FAILS */
+        h_sh_exit_code = 0; h_sh_fail_sub = NULL;
+        CHECK(g_actx.committed.dpll == before_v,
+              "a failed DPLL request keeps the committed value (kept-prev)");
+        CHECK(flag_state(MODDIR "/dpll", -99) == before_v,
+              "the mirror file is untouched by the failed request");
+    }
+    /* VER 53: the leak gate - every bitmap the
      * two open/close cycles loaded (3 per open, row-specific since VER 52)
      * must have been unloaded by the closes. */
     CHECK(n_img_loads == n_img_unloads && n_img_loads >= 6,
@@ -872,9 +1203,12 @@ int main(void)
     picker_edge_scenario();        /* 206r2: picker wrap/cancel/double-ENTER edges */
     failures_scenario();           /* 206r2: image/data-33/read-only/hd_step/keymap */
     km_scenario();                 /* 206r2: keymap read() translation + SD recheck (§29.11) */
-    review52_scenario();           /* 206r4 VER 52: the pre-flash review's fix set (§29.13) */
-    review53_scenario();           /* 206r4 VER 53: the second review round (§29.13) */
-    review54_scenario();           /* 206r4 VER 54: the third review round (§29.13) */
+    km_daemon_seam_scenario();      /* 207 flip: the virtual-fd passivity + the daemon flock (§9.4) */
+    ver52_fixes_scenario();           /* 206r4 VER 52: the VER-52 fix set (report §29.13) */
+    ver53_fixes_scenario();           /* 206r4 VER 53: the VER-53 fix set (report §29.13) */
+    ver54_fixes_scenario();           /* 206r4 VER 54: the VER-54 fix set (report §29.13) */
+    reconciler_legacy_scenario(); /* 207 Phase 1: audio_request over audio_hw_legacy_ops (the §5 end states, both surfaces) */
+    reconciler_kernel_scenario(); /* 207 Phase 3 §5 step 4: the kernel FIR ABI selection + route (the fake ABI model) */
     scrobble_cmd_scenario();       /* 206r2: emitted commands + dispatch routing */
     negative_scenario();           /* patch-anchor negative controls + label matrix */
 
@@ -1044,6 +1378,13 @@ static void *fw_build_screen(void)           /* on_create (FUN_004a7020) */
     char *adapter = dev_alloc(0x40);          /* lg_list_create(9, 0x208) */
     *(tr_vmethod_t *)(adapter + 0x2c) = (tr_vmethod_t)(void *)stock_lbl;
     *(tr_vmethod_t *)(adapter + 0x30) = (tr_vmethod_t)(void *)stock_cnt;
+    /* 207 (report §33.6, the on_create RE): the real screen installs
+     * the row-create dispatcher (0x4a5c00) into the listview's +0x98 slot
+     * right after wiring the adapter - the fake models it so the
+     * structural identification (lv+0x98 == PP_LV_ROW_CREATE - the
+     * DPSMOD_UI_V2 arm, production since the pair flip) runs against
+     * the same fact the shipped player carries. */
+    *(tr_vmethod_t *)(lv + 0x98) = (tr_vmethod_t)(void *)PP_LV_ROW_CREATE;
     *(int *)(lv + 0x74) = -1;                /* the constructor's s1 = -1 */
     *(int *)(lv + 0x7c) = -1;
     *(int *)(lv + 0x80) = 0;
@@ -1163,7 +1504,7 @@ static void rows_206_scenario(void)
     CHECK(row_label(15) == scrobble_lbl[0], "row 15: Scrobbler: Off (absent file)");
 
     printf("== the FIR character picker (row 14) ==\n");
-    /* VER 53 (the second review round): a live chip for the picker flow -
+    /* VER 53: a live chip for the picker flow -
      * the pick must genuinely ENGAGE (the rails were down before, so every
      * pick's verify failed; VER 52's "leave the state" semantics kept the
      * row title correct anyway, but the rollback contract makes an
@@ -1356,7 +1697,7 @@ static void kmem_recreate(void)
     }
 }
 
-/* VER 52 (the pre-flash review): the KM_TEST write seam - the mod's
+/* VER 52: the KM_TEST write seam - the mod's
  * fir_kmem_xfer routes its writes through km_test_kmem_write when
  * KM_TEST is defined (production never defines it: the shipped .so is
  * unchanged).  km_test_fail_swap >= 0 makes the NEXT personality-table
@@ -1373,7 +1714,7 @@ int km_test_stale_repair = 0;               /* VER 54: unity writes "succeed" bu
                                              * (a write() return alone never sees this) */
 ssize_t km_test_kmem_write(int fd, const void *buf, size_t n)
 {
-    /* VER 53 (the second review round): classify by the SOURCE OBJECT,
+    /* VER 53: classify by the SOURCE OBJECT,
      * not the chunk contents.  VER 52 compared only the first 16 bytes -
      * every stage-1 table begins with 24 zero words, so EVERY personality
      * write was classified as unity (the knobs never bit).  A content
@@ -1397,7 +1738,7 @@ ssize_t km_test_kmem_write(int fd, const void *buf, size_t n)
     }
     if (km_test_stale_repair && is_unity) {
         return n;                                   /* VER 54: reports success, writes nothing - only the repair's
-                                                     * read-back compare catches it (the review's stale-bytes class) */
+                                                     * read-back compare catches it (the stale-bytes class, report §29.13) */
     }
     if (!is_unity) km_test_fail_swap = -1;         /* a healthy full swap resets the knob */
     return write(fd, buf, n);
@@ -1499,7 +1840,7 @@ static void fake_chip_scenario(void)
     fir_apply(2);
     CHECK(chip[37] == 0x00, "the NACK window: the cave's engage never lands");
     CHECK(n_i2c_writes == w, "nothing landed on the chip at all (the kmem table swap is kernel memory - it costs no I2C)");
-    /* VER 53 (the second review round): a pick that cannot engage rolls
+    /* VER 53: a pick that cannot engage rolls
      * the state back - the row claims what plays; the user re-picks
      * during playback.  (VER 52 left the pending character in the file,
      * so the row claimed a personality the chip never got.) */
@@ -1509,86 +1850,161 @@ static void fake_chip_scenario(void)
 
 static void reapply_scenario(void)
 {
-    printf("== the boot-reapply state machine (fir_reapply_tick) ==\n");
+    printf("== 207: the boot route (the reconciler's BOOT/EDGE legs over the real legacy route) ==\n");
     fake_chip_reset(0);                          /* boot: codec rails down */
     irq_fixture(100);
-    unsigned long base = audio_irq_sum();
-    CHECK(base > 0, "the fixture parses (pdma_desc + jz-asoc-aic lines)");
+    CHECK(audio_irq_sum() > 0, "the fixture parses (pdma_desc + jz-asoc-aic lines)");
     firchar_write(3);                            /* Deep Soft pending at boot */
-
-    CHECK(fir_reapply_tick(3, &base) == 0, "no new audio activity: no apply");
-    CHECK(n_i2c_tries == 0, "nothing was even attempted on the chip");
-
-    /* a stale readback must never confirm: poison fir37 first */
-    write_state("fir37", "es9038_i2c_read  index:37,data:0x5 (STALE LINE)");
-    irq_fixture(120);                            /* the first stream starts */
-    CHECK(fir_reapply_tick(3, &base) == 0, "rails still down: apply NACKs, verify fails");
-    CHECK(chip[37] == 0x00, "the engagement did not land");
+    dpsmod_actx_init();
     {
-        char b[256] = {0};
-        FILE *f = fopen(MODDIR "/fir37", "r");
-        if (f) { size_t n = fread(b, 1, sizeof b - 1, f); (void)n; fclose(f); }
-        CHECK(!strstr(b, "STALE"), "the stale fir37 line was overwritten by the fresh readback");
-        CHECK(strstr(b, "error") || !b[0], "the fresh readback shows the NACK (no false confirm)");
+        struct audio_status bst;
+        char bpath[256];
+        int d33;
+        audio_state_path(bpath, sizeof bpath);
+        unlink(bpath);
+        d33 = orig_get ? orig_get(33) : -1;
+        CHECK(audio_boot_load_ex(&g_actx, d33, d33 >= 0, 1) == 0,
+              "boot: the transitional import (the saved character pending)");
+        CHECK(g_actx.pending && g_actx.requested.fir == 3,
+              "boot: the saved character 3 is the PENDING intent (the chip powers on at Standard)");
+
+        /* the converted loop reconciles only at audio edges: no edge yet,
+         * nothing attempted on the chip (the boot-load's cold reg-37
+         * readback is reads-only - it never writes the chip) */
+        CHECK(n_i2c_tries == 0, "no audio edge yet: nothing was even attempted on the chip");
+
+        /* a stale readback must never confirm: poison fir37 first */
+        write_state("fir37", "es9038_i2c_read  index:37,data:0x5 (STALE LINE)");
+        irq_fixture(120);                            /* the first stream starts */
+        audio_reconcile(&g_actx, AUDIO_EDGE, &bst);
+        CHECK(bst.code == AUDIO_PENDING && g_actx.pending && g_actx.retries == 1,
+              "rails still down: the edge apply NACKs, verify fails - PENDING, budget consumed");
+        CHECK(chip[37] == 0x00, "the engagement did not land");
+        {
+            char b[256] = {0};
+            FILE *f = fopen(MODDIR "/fir37", "r");
+            if (f) { size_t n = fread(b, 1, sizeof b - 1, f); (void)n; fclose(f); }
+            CHECK(!strstr(b, "STALE"), "the stale fir37 line was overwritten by the fresh readback");
+            CHECK(strstr(b, "error") || !b[0], "the fresh readback shows the NACK (no false confirm)");
+        }
+
+        fake_rails = 1;
+        fake_set_ch1(0x30); fake_set_ch2(0x2A);
+        irq_fixture(140);                            /* the next activity edge */
+        audio_reconcile(&g_actx, AUDIO_EDGE, &bst);
+        CHECK(bst.code == AUDIO_APPLIED && !g_actx.pending && g_actx.committed.fir == 3,
+              "rails up: the edge apply + the reg-37 readback confirm");
+        CHECK(chip[37] == 0x05, "reg 37 engaged");
+        CHECK(chip[20] == 0x30 && chip[21] == 0x2A, "the apply restored the volumes");
+        CHECK(fake_ram_is(3), "the apply uploaded the saved personality's words");
+        CHECK(firchar_state() == 3, "the firchar state survives the boot apply");
+        {
+            unsigned long long tries0 = n_i2c_tries;
+            audio_reconcile(&g_actx, AUDIO_EDGE, &bst);
+            CHECK(bst.code == AUDIO_APPLIED && n_i2c_tries == tries0,
+                  "no further edge: no re-apply (the reconcile is idempotent)");
+        }
     }
 
-    fake_rails = 1;
-    fake_set_ch1(0x30); fake_set_ch2(0x2A);
-    irq_fixture(140);                            /* the next activity edge */
-    CHECK(fir_reapply_tick(3, &base) == 1, "rails up: apply + the reg-37 readback confirm");
-    CHECK(chip[37] == 0x05, "reg 37 engaged");
-    CHECK(chip[20] == 0x30 && chip[21] == 0x2A, "the reapply restored the volumes");
-    CHECK(fake_ram_is(3), "the reapply uploaded the saved personality's words");
-    CHECK(fir_reapply_tick(3, &base) == 0, "no further edge: no re-apply (the loop's exit)");
-    CHECK(firchar_state() == 3, "the firchar state survives the reapply");
-
-    printf("== 206r3: the step - a mid-wait pick is adopted, never stomped ==\n");
+    printf("== 207: a mid-wait pick supersedes the boot intent (the pick's own apply stands) ==\n");
     fake_chip_reset(1);
     fake_set_ch1(0x30); fake_set_ch2(0x2A);
     irq_fixture(200);
-    unsigned long b2 = audio_irq_sum();
-    int cur = 3, fails2 = 0;               /* the loop's adopted value: the boot state */
-    firchar_write(5);                      /* the user picks ZOH in the menu mid-wait */
-    irq_fixture(210);                      /* an audio edge */
-    CHECK(fir_reapply_step(&cur, &b2, &fails2) == 0, "the adopt tick skips the in-flight edge (the pick's own apply stands)");
-    irq_fixture(220);                      /* the next audio edge */
-    CHECK(fir_reapply_step(&cur, &b2, &fails2) == 1, "the next edge applies + verifies the adopted pick");
-    CHECK(cur == 5, "the loop's character follows the state file (not the boot snapshot)");
-    CHECK(fake_ram_is(5), "the ADOPTED personality was uploaded");
-    CHECK(firchar_state() == 5, "the apply never rewrote the state file (the 206r2 pick-revert bug)");
+    firchar_write(3);                      /* the boot state: Deep Soft pending */
+    {
+        struct audio_status bst;
+        char bpath[256];
+        int d33;
+        audio_state_path(bpath, sizeof bpath);
+        unlink(bpath);
+        dpsmod_actx_init();
+        d33 = orig_get ? orig_get(33) : -1;
+        CHECK(audio_boot_load_ex(&g_actx, d33, d33 >= 0, 1) == 0,
+              "mid-wait: the boot intent captured (fir 3 pending)");
+        firchar_write(5);                  /* the user picks ZOH in the menu mid-wait */
+        fir_apply(5);                      /* the picker path - its OWN transaction */
+        CHECK(g_actx.committed.fir == 5 && !g_actx.pending,
+              "the pick's own transaction commits (the boot intent superseded)");
+        CHECK(fake_ram_is(5), "the ADOPTED personality was uploaded (the pick's own apply)");
+        CHECK(firchar_state() == 5, "the apply never rewrote the state file (the 206r2 pick-revert bug)");
+        {
+            unsigned long long writes0 = n_i2c_writes;
+            irq_fixture(210);              /* the next audio edge */
+            audio_reconcile(&g_actx, AUDIO_EDGE, &bst);
+            CHECK(bst.code == AUDIO_APPLIED && n_i2c_writes == writes0,
+                  "the edge after the pick re-applies NOTHING (the loop trusts the pick's verified commit)");
+            CHECK(firchar_state() == 5, "the loop's character follows the pick (not the boot snapshot)");
+        }
+    }
 
-    printf("== 206r3: the step - Standard cancels the boot apply (the DF-pick race) ==\n");
+    printf("== 207: a Digital Filter pick supersedes the boot intent (the DF-pick race) ==\n");
     fake_chip_reset(1);
     irq_fixture(300);
-    unsigned long b3 = audio_irq_sum();
     firchar_write(3);                      /* boot: Deep Soft pending, rails not up yet */
-    int cur3 = 3, fails3 = 0;
-    firchar_write(0);                      /* a Digital Filter pick resets firchar (filt_apply) */
-    irq_fixture(310);                      /* playback starts: the edge the 206r2 loop applied at */
-    CHECK(fir_reapply_step(&cur3, &b3, &fails3) == -1, "Standard cancels the boot apply");
-    CHECK(n_i2c_writes == 0, "no upload happened at the edge (the stale value never applies)");
-    CHECK(firchar_state() == 0, "the state stays Standard - chip, file and rows agree");
+    {
+        struct audio_status bst;
+        char bpath[256];
+        int d33;
+        audio_state_path(bpath, sizeof bpath);
+        unlink(bpath);
+        dpsmod_actx_init();
+        d33 = orig_get ? orig_get(33) : -1;
+        CHECK(audio_boot_load_ex(&g_actx, d33, d33 >= 0, 1) == 0,
+              "DF race: the boot intent captured (fir 3 pending)");
+        CHECK(g_actx.pending && g_actx.requested.fir == 3,
+              "DF race: the boot machine is waiting on the rails for fir 3");
+        dpsmod_request_df(2);              /* the Digital Filter pick - its OWN
+                                            * transaction (the cset, the data33
+                                            * write, the firchar -> Standard
+                                            * coherence) */
+        CHECK(g_actx.committed.fir == 0 && !g_actx.pending,
+              "the DF pick committed: firchar -> Standard, the pending boot intent superseded");
+        {
+            unsigned long long writes0 = n_i2c_writes;
+            unsigned long long tries0 = n_i2c_tries;
+            irq_fixture(310);              /* playback starts: the edge the old loop applied at */
+            audio_reconcile(&g_actx, AUDIO_EDGE, &bst);
+            CHECK(bst.code == AUDIO_APPLIED && !g_actx.pending,
+                  "the edge after the DF pick applies NOTHING (Standard cancelled the boot apply)");
+            CHECK(n_i2c_writes == writes0 && n_i2c_tries == tries0,
+                  "no upload happened at the edge (the stale boot character never applies)");
+            CHECK(chip[37] == 0x00, "no personality engaged - the chip stays Standard");
+        }
+        CHECK(firchar_state() == 0, "the state stays Standard - chip, file and rows agree");
+    }
 
-    printf("== 206r3: the step - a never-verifying session is BOUNDED ==\n");
+    printf("== 207: a never-verifying session is BOUNDED (the reconciler budget) ==\n");
     fake_chip_reset(0);                    /* the rails never come up: every apply NACKs */
     irq_fixture(400);
-    unsigned long b4 = audio_irq_sum();
     firchar_write(2);                      /* NOS Mild pending */
-    int cur4 = 2, fails4 = 0, rc4 = 0, steps4 = 0;
-    while (steps4++ < 30) {                /* the 206r2 loop would spin for 24 h here */
-        irq_fixture(400 + steps4 * 10);    /* an audio edge every second */
-        rc4 = fir_reapply_step(&cur4, &b4, &fails4);
-        if (rc4) break;
+    {
+        struct audio_status bst;
+        char bpath[256];
+        int d33, steps4 = 0;
+        audio_state_path(bpath, sizeof bpath);
+        unlink(bpath);
+        dpsmod_actx_init();
+        d33 = orig_get ? orig_get(33) : -1;
+        CHECK(audio_boot_load_ex(&g_actx, d33, d33 >= 0, 1) == 0,
+              "bounded: the boot intent captured (fir 2 pending)");
+        while (steps4++ < 30) {            /* the 206r2 loop would spin for 24 h here */
+            irq_fixture(400 + steps4 * 10);    /* an audio edge every second */
+            audio_reconcile(&g_actx, AUDIO_EDGE, &bst);
+            if (bst.code == AUDIO_GAVE_UP) break;
+            CHECK(bst.code == AUDIO_PENDING, "the failed edges stay PENDING (the saved intent survives)");
+        }
+        CHECK(bst.code == AUDIO_GAVE_UP, "the never-verifying session ends (the budget is bounded)");
+        CHECK(g_actx.retries == 0 && !g_actx.pending,
+              "exactly AUDIO_RETRY_MAX unverified applies, then the give-up (not 24 h)");
+        CHECK(steps4 <= AUDIO_RETRY_MAX, "the loop gave up after the budget, not 24 h");
+        /* VER 53: the give-up no longer leaves the
+         * row claiming a character the chip never played - the reconcile
+         * persists the VERIFIED state and the state drops back to Standard
+         * (a later pick applies normally; the 206r3 give-up kept the state
+         * file at the unverified character). */
+        CHECK(firchar_state() == 0, "the give-up drops the state back to Standard (the row claims what plays)");
+        CHECK(g_actx.committed.fir == 0, "the committed view never claimed the unverified character");
     }
-    CHECK(rc4 == -1, "the never-verifying session ends");
-    CHECK(fails4 == FIR_REAPPLY_MAX, "exactly FIR_REAPPLY_MAX unverified applies");
-    CHECK(steps4 <= FIR_REAPPLY_MAX + 1, "the loop gave up after the budget, not 24 h");
-    /* VER 53 (the second review round): the give-up no longer leaves the
-     * row claiming a character the chip never played - the reconcile
-     * re-asserts the saved DF shape and the state drops back to Standard
-     * (a later pick applies normally; the 206r3 give-up kept the state
-     * file at the unverified character). */
-    CHECK(firchar_state() == 0, "the give-up drops the state back to Standard (the row claims what plays)");
     firchar_write(0);                      /* leave the state clean */
     fake_rails = 1;                        /* 206r3: this scenario used to end rails-down and NACK every later chip write */
 
@@ -1669,7 +2085,7 @@ static void failures_scenario(void)
     stub_fail_images = 0;
     scale_active = 0;
     usleep(500 * 1000);                 /* VER 53: past scale_open's 400 ms parallel-path debounce */
-    /* VER 53 (the second review round): the dialog-create failure path
+    /* VER 53: the dialog-create failure path
      * leaked all three bitmaps in VER 51 - force it and count handles. */
     stub_fail_dlg_create = 1;
     n_img_loads = n_img_unloads = 0;
@@ -1742,6 +2158,69 @@ static void failures_scenario(void)
     CHECK(hd_fps == 60 && hd_skip == 1, "fps 60: every frame");
     unlink(MODDIR "/fps");
 
+    /* 207 (report §33.6), THE production bounded-chunk reel loader since
+     * the pair flip (no 60-frame synchronous decode inside one UI tick,
+     * and NO leak on a mid-load failure).  hd_ok: 0 = loading (stock
+     * served), 1 = HD, -1 = failed permanently. */
+    {
+        uint8_t plane2[0x2000] = {0};
+        for (int i = 0; i < 16; i++)          /* the stock 16 handles the stock path returns */
+            *(void **)(plane2 + PL_IMG + 4 * i) = (void *)(uintptr_t)(0x2000 + i);
+
+        /* A. chunked success: every tick loads at most HD_CHUNK frames and
+         * serves the STOCK animation until the last chunk lands */
+        hd_ok = 0; hd_next = 0; hd_base[0] = 0; memset(hd_img, 0, sizeof hd_img);
+        hd_phase = 0; hd_last_f = -1; hd_last_p = 0; hd_last_ms = now_ms();
+        n_img_loads = n_img_unloads = n_img_attempts = 0;
+        int chunks = 0, ready_at = -1;
+        void *ready_ret = NULL;
+        for (int tick = 0; tick < 40; tick++) {
+            unsigned before = n_img_loads;
+            void *rr = hd_step(plane2, 1);
+            unsigned d = n_img_loads - before;
+            CHECK(d <= 4, "tick %d: at most 4 frames decoded in one tick", tick);
+            if (hd_ok != 1) {
+                CHECK(rr == (void *)(uintptr_t)(0x2000 + *(int *)(plane2 + PL_IDX)),
+                      "tick %d: the stock handle is served while loading", tick);
+            }
+            chunks++;
+            if (hd_ok == 1) { ready_at = chunks; ready_ret = rr; break; }
+        }
+        CHECK(ready_at == 15, "the 60 frames load in 15 bounded chunks (got ready at %d)", ready_at);
+        CHECK(n_img_loads == 60 && n_img_unloads == 0, "60 loads total, nothing unloaded (no leak gate trips)");
+        CHECK(ready_ret == hd_img[0],
+              "the chunk-COMPLETING tick already serves the loaded frame 0 (dt=0: no phase jump)");
+        CHECK(hd_step(plane2, 1) == NULL,
+              "the immediate next tick is unchanged: NULL, no redraw");
+
+        /* B. mid-load failure: everything loaded so far is UNLOADED (the
+         * 206 defect leaked all decoded frames), and the stock animation
+         * keeps working forever after */
+        hd_ok = 0; hd_next = 0; hd_base[0] = 0; memset(hd_img, 0, sizeof hd_img);
+        n_img_loads = n_img_unloads = n_img_attempts = 0;
+        stub_fail_img_at = 6;                 /* attempts 0..5 succeed, the 6th fails */
+        for (int tick = 0; tick < 5 && hd_ok == 0; tick++) hd_step(plane2, 1);
+        CHECK(hd_ok == -1, "the 6th load attempt fails the reel permanently");
+        CHECK(n_img_loads == 6, "exactly 6 frames had loaded (got %u)", n_img_loads);
+        CHECK(n_img_unloads == 6, "all 6 decoded frames UNLOADED on the partial failure (no leak)");
+        for (int i = 0; i < HD_N; i++) CHECK(hd_img[i] == NULL, "hd_img[%d] cleared", i);
+        unsigned loads_after = n_img_loads, unloads_after = n_img_unloads;
+        hd_last_ms = now_ms();
+        CHECK(hd_step(plane2, 1) == (void *)(uintptr_t)(0x2000 + *(int *)(plane2 + PL_IDX)),
+              "after the failure the stock animation serves");
+        CHECK(n_img_loads == loads_after && n_img_unloads == unloads_after,
+              "no further load/unload attempts after the permanent failure");
+        stub_fail_img_at = -1;
+
+        /* C. a bad resource path fails immediately, stock forever */
+        hd_ok = 0; hd_next = 0; hd_base[0] = 0; memset(hd_img, 0, sizeof hd_img);
+        n_img_loads = n_img_unloads = n_img_attempts = 0;
+        stub_bad_res_str = 1;
+        CHECK(hd_step(plane2, 1) != NULL && n_img_loads == 0 && hd_ok == -1,
+              "an unresolvable resource path: no loads, permanent stock");
+        stub_bad_res_str = 0;
+    }
+
     /* the keymap parser: names, none, raw codes, junk lines.  "return = back"
      * is the identity: km_parse skips it (from == to), km_map stays 0. */
     int n = km_parse("enter = power\nprev = none\nnext = 35\nwhat is this\nreturn = back\n");
@@ -1750,6 +2229,15 @@ static void failures_scenario(void)
     CHECK(km_map[KEY_DOWN] == 35, "next -> raw code 35");
     CHECK(km_map[KEY_BACK] == 0, "return = back is the identity: no entry");
     CHECK(n == 3, "3 entries parsed (the identity and the junk line ignored)");
+    /* 207: the lockout refusal - keymapd refuses
+     * a map that disables BOTH enter and return at load time, and the
+     * FALLBACK must refuse it too: a daemon death must never be able to
+     * hand the player the very map the daemon rejected.  The refused
+     * text never touches km_map (staging + commit-on-acceptance). */
+    CHECK(km_parse("enter = none\nreturn = none\n") == -1,
+          "a map disabling BOTH enter and return is REFUSED whole");
+    CHECK(km_map[KEY_ENTER] == KEY_POWER,
+          "the refused map leaves the previous map active");
     memset(km_map, 0, sizeof km_map);            /* leave the stock layout */
 }
 
@@ -1929,9 +2417,17 @@ static void km_scenario(void)
     CHECK(km_map[KEY_POWER] == KEY_MENU,
           "with no card the internal branch never re-runs");
 
-    /* the 2 s throttle: a fresh SD file within the window is ignored */
+    /* the 2 s throttle: a fresh SD file within the window is ignored.
+     * The mtime is bumped EXPLICITLY: the scenario runs inside one
+     * wall-clock second, so the new file would otherwise land on the same
+     * mtime+size the last SD read latched - and the 207 dedup
+     * (mtime+size, no src condition) would rightly swallow it. */
     put_file(sd, "enter = back\n");
     touch_file(mark);
+    { struct stat stt; CHECK(stat(sd, &stt) == 0, "stat the throttle file");
+      struct timespec tbt[2] = { stt.st_atim, stt.st_mtim };
+      tbt[1].tv_sec += 100;
+      utimensat(AT_FDCWD, sd, tbt, 0); }
     km_refresh(0);                            /* < 2 s since the last refresh */
     CHECK(km_map[KEY_POWER] == KEY_MENU && km_map[KEY_ENTER] == 0,
           "the 2 s throttle swallows an immediate recheck");
@@ -1940,10 +2436,111 @@ static void km_scenario(void)
     CHECK(km_map[KEY_ENTER] == KEY_BACK,
           "after the window the recheck picks the file up");
 
+    /* ---- 3. the lockout refusal through the SD recheck --
+     * the refused SD file keeps the LIVE map untouched and the internal
+     * copy is never written from a refused text; the refused file is a
+     * dedup hit (mtime+size latched before the parse) until it changes. */
+    put_file(sd, "enter = none\nreturn = none\n");
+    km_last.tv_sec -= 3;
+    km_refresh(0);
+    CHECK(km_map[KEY_ENTER] == KEY_BACK && km_src == 1,
+          "the refused SD map keeps the previous map active (the daemon's rule, now the fallback's)");
+    CHECK(file_eq(kc, "enter = back\n"),
+          "the internal copy still holds the last ACCEPTED map (never written from a refused text)");
+    km_last.tv_sec -= 3;
+    km_refresh(0);                              /* unchanged file: a dedup hit */
+    CHECK(km_map[KEY_ENTER] == KEY_BACK,
+          "the unchanged refused file does not disturb the live map");
+
     /* cleanup: leave the stock layout */
     unlink(mark); unlink(sd); unlink(kc); unlink(MODDIR "/km_events");
     memset(km_map, 0, sizeof km_map);
     km_n = 0; km_src = -1; km_sd_mtime = -1; km_sd_size = -1;
+    km_on = 0;
+    tr_enter_down = 0;
+}
+
+/* ---- the keymap DAEMON passivity seam (the 207 pair flip, report §33.6) ----
+ * keymapd owns the pipeline when alive: it translates the REAL gpio-keys
+ * stream and feeds the player its virtual device (the magic input_id).
+ * The hook must NOT translate that stream a second time.  Two guards:
+ * the per-fd magic id (km_fd == 2) and the LIVE-HELD marker flock
+ * (km_daemon).  Passive = no TRANSLATION; the ENTER-state tracking
+ * (tr_enter_down, the LV +0x8c gate) stays live on the virtual stream -
+ * it IS the app-facing one. */
+static void km_daemon_seam_scenario(void)
+{
+    printf("== the keymap passivity seam (the virtual fd + the daemon flock) ==\n");
+    const char *marker = MODDIR "/keymapd.on";
+    unlink(marker);
+
+    km_on = 1;
+    km_daemon = 0;
+    real_read = km_raw_read;
+    real_close = km_raw_close;
+    CHECK(km_parse("enter = power\n") == 1, "the seam scenario's map: enter -> power");
+    CHECK(km_map[KEY_ENTER] == KEY_POWER, "the map is live");
+
+    struct input_event ev[2];
+    memset(ev, 0, sizeof ev);
+    ev[0].type = EV_KEY; ev[0].code = KEY_ENTER; ev[0].value = 1;
+    ev[1].type = EV_KEY; ev[1].code = KEY_ENTER; ev[1].value = 0;
+    put_file(MODDIR "/km_events", "");
+    FILE *f = fopen(MODDIR "/km_events", "wb");
+    fwrite(ev, sizeof ev, 1, f);
+    fclose(f);
+
+    /* ---- A. the virtual fd (the magic input_id): passive --------------- */
+    int fd = open(MODDIR "/km_events", O_RDONLY);
+    CHECK(fd >= 0, "the virtual-fd fixture opens");
+    km_fd[fd] = 2;                       /* the KM_TEST seam: keymapd's virtual fd */
+    ssize_t r = read(fd, ev, sizeof ev[0] * 2);
+    CHECK(r == (ssize_t)(sizeof ev[0] * 2), "the virtual stream read");
+    CHECK(ev[0].type == EV_KEY && ev[0].code == KEY_ENTER,
+          "the virtual fd is NOT translated (the daemon already did: enter stays enter)");
+    CHECK(ev[1].type == EV_KEY && ev[1].code == KEY_ENTER,
+          "the virtual release stays untranslated");
+    CHECK(tr_enter_down == 0, "the ENTER tracking stayed LIVE on the virtual release");
+    close(fd);
+
+    /* ---- B. the marker flock: a live daemon means a passive hook ------ */
+    int mfd = open(marker, O_CREAT | O_RDWR, 0644);
+    CHECK(mfd >= 0, "the marker opens");
+    CHECK(flock(mfd, LOCK_EX | LOCK_NB) == 0, "the test takes the daemon's lock");
+    km_last.tv_sec -= 3;
+    km_refresh(0);                       /* the 2 s window ages out; the probe runs */
+    CHECK(km_daemon == 1, "the held flock is probed: the daemon is alive");
+    fd = open(MODDIR "/km_events", O_RDONLY);
+    km_fd[fd] = 1;                       /* even a REAL-classified fd stays passive */
+    lseek(fd, 0, SEEK_SET);
+    read(fd, ev, sizeof ev[0] * 2);
+    CHECK(ev[0].code == KEY_ENTER,
+          "a live daemon: the hook does not translate even the real fd (belt to the id's braces)");
+    CHECK(tr_enter_down == 0, "the ENTER tracking stays live in the live-daemon state");
+
+    /* ---- C. the daemon dies: the lock releases, the hook resumes ------- */
+    CHECK(flock(mfd, LOCK_UN) == 0, "the test releases the lock (the daemon died)");
+    /* the stale file remains - the probe must acquire AND drop the lock */
+    CHECK(access(marker, F_OK) == 0, "the stale marker shell remains (the crash case)");
+    km_last.tv_sec -= 3;
+    km_refresh(0);
+    CHECK(km_daemon == 0, "the stale (unheld) marker means NO daemon: the hook is active");
+    lseek(fd, 0, SEEK_SET);
+    read(fd, ev, sizeof ev[0] * 2);
+    CHECK(ev[0].type == EV_KEY && ev[0].code == KEY_POWER,
+          "the daemon gone: the hook translates again (enter -> power)");
+    CHECK(tr_enter_down == 0, "the translated release clears the ENTER flag");
+
+    /* ---- D. the absent-marker fast case -------------------------------- */
+    close(mfd);
+    unlink(marker);
+    km_last.tv_sec -= 3;
+    km_refresh(0);
+    CHECK(km_daemon == 0, "no marker at all: active (the common daemon-less case)");
+    close(fd);
+    unlink(MODDIR "/km_events");
+    memset(km_map, 0, sizeof km_map);
+    km_n = 0; km_src = -1;
     km_on = 0;
     tr_enter_down = 0;
 }
@@ -2114,8 +2711,8 @@ static void negative_scenario(void)
     unlink(MODDIR "/scrobble");
 }
 
-/* ---------------- build 206r4, VER 52: the pre-flash review (§29.13) --------
- * The review's fix set, each gated end to end against the fake chip:
+/* ---------------- build 206r4, VER 52 (report §29.13) ------------------------
+ * The VER-52 fix set, each gated end to end against the fake chip:
  * the kernel-table transaction (identity preflight, partial-write repair,
  * the dead-route latch), the mid-tick pick winning over the stale boot
  * apply, Standard's saved-shape reconciliation (the issue-5 regression
@@ -2123,28 +2720,21 @@ static void negative_scenario(void)
  * boot assert vs the shipped kernels' A2l cache defaults). */
 static void *tick_changer(void *arg)
 {
-    usleep(120 * 1000);                     /* land INSIDE the tick's 500 ms resume wait */
-    firchar_write(0);                       /* Standard picked mid-tick */
+    usleep(120 * 1000);                     /* land while the edge reconcile is in flight */
+    fir_apply(0);                           /* Standard picked mid-window - its OWN
+                                             * transaction through the reconciler */
     return arg;
 }
 
-/* VER 53 (the second review round): the lock-window variant - the changer
- * takes fir_mx itself and writes the state INSIDE a critical section it
- * still holds when the tick comes out of its resume wait.  The tick must
- * block on the lock (no deadlock), then see the new state under the lock
- * and abandon the stale apply - the exact window VER 52's check-before-
- * lock left open. */
-static void *tick_changer_locked(void *arg)
-{
-    usleep(400 * 1000);                     /* the lock lands at ~400 ms, inside the 500 ms wait */
-    pthread_mutex_lock(&fir_mx);
-    firchar_write(0);                       /* Standard picked, UNDER the lock */
-    usleep(150 * 1000);                     /* still holding at the tick's 500 ms lock attempt */
-    pthread_mutex_unlock(&fir_mx);
-    return arg;
-}
+/* VER 53's lock-window variant (tick_changer_locked) is GONE with the
+ * conversion: the shipped window existed because the tick checked the
+ * state BEFORE taking fir_mx while the pick wrote it under the lock -
+ * the reconciler's single ctx->mx serializes the pick transaction and
+ * the edge reconcile by construction, so the race cannot reappear.  The
+ * scenario below keeps the deterministic invariant that window carried
+ * (a committed pick is never resurrected) as its second leg. */
 
-static void review52_scenario(void)
+static void ver52_fixes_scenario(void)
 {
     printf("== VER 52: the kernel-table transaction (identity preflight / partial write / dead route) ==\n");
     fake_chip_reset(1);
@@ -2243,29 +2833,54 @@ static void review52_scenario(void)
     }
     fir_kmem_gate_clear();                 /* VER 54: model the next boot (memory-only state + the persisted file) */
 
-    printf("== VER 52: a pick during the tick's resume wait wins ==\n");
+    printf("== 207: a mid-window Standard pick wins (the tick's race on the reconciler) ==\n");
     fake_chip_reset(1);
     kmem_recreate();
     irq_fixture(100);
-    unsigned long base = audio_irq_sum();
-    firchar_write(3);
-    irq_fixture(120);                       /* the audio edge */
-    pthread_t th;
-    pthread_create(&th, NULL, tick_changer, NULL);
-    int rc = fir_reapply_tick(3, &base);
-    pthread_join(th, NULL);
-    CHECK(rc == 2, "the tick returned 'state moved' (the Standard pick landed inside the 500 ms wait)");
-    CHECK(chip[37] == 0x00, "the STALE boot personality was never applied");
-    irq_fixture(140);
-    base = audio_irq_sum();
-    firchar_write(3);
-    irq_fixture(160);                       /* the audio edge */
-    pthread_create(&th, NULL, tick_changer_locked, NULL);
-    rc = fir_reapply_tick(3, &base);
-    pthread_join(th, NULL);
-    CHECK(rc == 2, "the locked changer's state write won (no stale apply, no lock deadlock)");
-    CHECK(chip[37] == 0x00, "the stale boot personality was never applied (locked variant)");
-    firchar_write(0);
+    firchar_write(3);                       /* the boot intent: Deep Soft pending */
+    {
+        struct audio_status bst;
+        char bpath[256];
+        int d33;
+        audio_state_path(bpath, sizeof bpath);
+        unlink(bpath);
+        dpsmod_actx_init();
+        d33 = orig_get ? orig_get(33) : -1;
+        CHECK(audio_boot_load_ex(&g_actx, d33, d33 >= 0, 1) == 0,
+              "mid-window race: the boot intent captured (fir 3 pending)");
+        CHECK(g_actx.pending && g_actx.requested.fir == 3,
+              "the boot machine is waiting on the rails for fir 3");
+        irq_fixture(120);                   /* the audio edge */
+        pthread_t th;
+        pthread_create(&th, NULL, tick_changer, NULL);
+        audio_reconcile(&g_actx, AUDIO_EDGE, &bst);   /* the edge the tick applied at */
+        pthread_join(th, NULL);
+        CHECK(chip[37] == 0x00,
+              "the STALE boot personality never survives a mid-window Standard pick (either interleaving)");
+        CHECK(firchar_state() == 0 && !g_actx.pending && g_actx.committed.fir == 0,
+              "the verified Standard stands - chip, file, rows and the reconciler agree");
+        /* the deterministic variant (the lock-window leg's invariant):
+         * a pick that already committed before the edge is never
+         * resurrected - the reconciler's single lock closed the
+         * check-before-lock window by construction */
+        firchar_write(3);
+        unlink(bpath);   /* scenario hygiene: the recency re-import has 1 s
+                           * mtime granularity and the harness writes faster
+                           * than that; a real downgrade-era pick is another
+                           * process lifetime and never races the commit */
+        d33 = orig_get ? orig_get(33) : -1;
+        CHECK(audio_boot_load_ex(&g_actx, d33, d33 >= 0, 1) == 0,
+              "the boot intent re-armed (fir 3 pending)");
+        CHECK(g_actx.pending, "the boot machine waits again");
+        fir_apply(0);                       /* Standard picked - its own transaction */
+        CHECK(!g_actx.pending && g_actx.committed.fir == 0,
+              "the pick committed - the pending boot intent superseded");
+        irq_fixture(160);                   /* the audio edge */
+        audio_reconcile(&g_actx, AUDIO_EDGE, &bst);
+        CHECK(bst.code == AUDIO_APPLIED && chip[37] == 0x00 && !g_actx.pending,
+              "the edge after a committed pick re-applies NOTHING (no stale apply, no lock deadlock)");
+        CHECK(firchar_state() == 0, "the state file stays Standard");
+    }
 
     printf("== VER 52: Standard reconciles the SAVED Digital Filter shape (issue 5) ==\n");
     fake_chip_reset(1);
@@ -2294,58 +2909,91 @@ static void review52_scenario(void)
     CHECK((dcache[7] & 0xE0) == 0, "shape 000: the honest programmable-FIR position");
     orig_get = NULL; cap_get_ret = 2;
 
-    printf("== VER 52: the fresh-boot contract (boot assert vs the A2l cache defaults) ==\n");
+    printf("== 207: the fresh-boot contract (the BOOT reconcile vs the A2l cache defaults) ==\n");
     fake_chip_reset(1);
     /* the SHIPPED kernels boot with the A2l cache set (patch hunk 9):
      * reg12 = 0x1A (DPLL 1), reg13 = 0xE0 (jitter eliminator ON) */
     chip[12] = dcache[12] = 0x1A;
     chip[13] = dcache[13] = 0xE0;
     unlink(MODDIR "/dpll"); unlink(MOD13_JIT); unlink(MOD13_DITH); unlink(MOD13_THD);
-    boot_audio_apply(-1);                   /* no saved filter: ONLY the filter cset is skipped */
-    fake_drain_testnode();                 /* the IIR merge + the reg-13 pattern ride the test node */
-    CHECK((dcache[12] >> 4) == 0xF,
-          "fresh boot: DPLL asserted to the DISPLAYED default 15 (the A2l cache 0x1A corrected)");
-    CHECK(chip[12] == 0xFA, "fresh boot: the cache's reg 12 = 0xFA, the row and the hardware agree");
-    CHECK((dcache[13] & 0xE0) == 0xC0,
-          "fresh boot: reg13 asserted to the DISPLAYED all-off pattern (the A2l 0xE0 corrected)");
-    CHECK(chip[13] == 0xC0, "fresh boot: chip reg 13 = 0xC0");
-    CHECK((dcache[7] & 0x06) == 2, "fresh boot: IIR 50 kHz re-asserted (the absent default)");
-    /* an out-of-range saved filter no longer aborts the whole assert */
-    boot_audio_apply(99);
-    fake_drain_testnode();
-    CHECK((dcache[12] >> 4) == 0xF,
-          "out-of-range saved filter: only the filter cset skipped - the rows still assert");
-    /* a picked DPLL is what boot asserts */
-    write_state("dpll", "5");
-    cap_get_ret = 2;                        /* VER 54: data33 must MATCH the saved value the boot thread read -
-                                              * the t+6 guard now re-reads it under the lock and skips on a mismatch */
-    boot_audio_apply(2);                    /* saved filter 2 -> mixer 0 (Fast Linear) */
-    fake_drain_testnode();
-    CHECK((dcache[12] >> 4) == 5, "a picked DPLL (5) is what boot asserts");
-    CHECK((dcache[7] & 0xE0) == 0x00, "the saved filter 2's shape path landed (Fast Linear, mixer 0)");
-    /* VER 53 (the second review round, F8): a FIR character picked in the
-     * first 6 s wins over the t+6 saved-filter cset - the cset would
-     * disengage the just-picked personality (every stock shape path runs
-     * the FIR-disable branch).  The reapply loop owns the chip instead. */
-    firchar_write(5);                       /* an early character pick, mid-boot */
-    dcache[7] = (dcache[7] & 0x1F) | (0x40 & 0xE0);   /* a known nonzero shape to watch */
-    chip[7] = dcache[7];
-    boot_audio_apply(2);                    /* the stale saved-filter cset - data33 still reads 2 (the pick was a FIR character) */
-    fake_drain_testnode();
-    CHECK((dcache[7] & 0xE0) == 0x40,
-          "F8: the early character pick survived the t+6 boot cset (the saved-filter cset was skipped)");
-    firchar_write(0);
+    {
+        struct audio_status bst;
+        char bpath[256];
+        int d33;
+        audio_state_path(bpath, sizeof bpath);
+        unlink(bpath);
+        dpsmod_actx_init();
+        d33 = orig_get ? orig_get(33) : -1;   /* no saved filter: data33 unavailable */
+        CHECK(d33 < 0, "fresh boot: the sysdata read unavailable (only the filter cset skips)");
+        CHECK(audio_boot_load_ex(&g_actx, d33, d33 >= 0, 1) == 0,
+              "fresh boot: the transitional import from the absent files");
+        audio_reconcile(&g_actx, AUDIO_BOOT, &bst);
+        fake_drain_testnode();                 /* the IIR merge + the reg-13 pattern ride the test node */
+        CHECK((dcache[12] >> 4) == 0xF,
+              "fresh boot: DPLL asserted to the DISPLAYED default 15 (the A2l cache 0x1A corrected)");
+        CHECK(chip[12] == 0xFA, "fresh boot: the cache's reg 12 = 0xFA, the row and the hardware agree");
+        CHECK((dcache[13] & 0xE0) == 0xC0,
+              "fresh boot: reg13 asserted to the DISPLAYED all-off pattern (the A2l 0xE0 corrected)");
+        CHECK(chip[13] == 0xC0, "fresh boot: chip reg 13 = 0xC0");
+        CHECK((dcache[7] & 0x06) == 2, "fresh boot: IIR 50 kHz re-asserted (the absent default)");
+        CHECK(access(MODDIR "/dpll", F_OK) != 0,
+              "fresh boot: the row assert creates NO state files (the rows already claim the values)");
+        /* an out-of-range saved filter no longer aborts the whole assert */
+        orig_get = cap_get; cap_get_ret = 99;
+        unlink(bpath);
+        d33 = orig_get(33);
+        CHECK(audio_boot_load_ex(&g_actx, d33, d33 >= 0, 1) == 0,
+              "out-of-range boot: the import tolerates data33 99");
+        audio_reconcile(&g_actx, AUDIO_BOOT, &bst);
+        fake_drain_testnode();
+        CHECK((dcache[12] >> 4) == 0xF,
+              "out-of-range saved filter: only the filter cset skipped - the rows still assert");
+        /* a picked DPLL is what boot asserts */
+        write_state("dpll", "5");
+        cap_get_ret = 2;
+        unlink(bpath);
+        d33 = orig_get(33);
+        CHECK(audio_boot_load_ex(&g_actx, d33, d33 >= 0, 1) == 0,
+              "picked-rows boot: dpll 5 + the saved filter 2 imported");
+        audio_reconcile(&g_actx, AUDIO_BOOT, &bst);
+        fake_drain_testnode();
+        CHECK((dcache[12] >> 4) == 5, "a picked DPLL (5) is what boot asserts");
+        CHECK((dcache[7] & 0xE0) == 0x00, "the saved filter 2's shape path landed (Fast Linear, mixer 0)");
+        /* VER 53 (F8): a FIR character picked in the
+         * first 6 s wins over the t+6 saved-filter cset - the cset would
+         * disengage the just-picked personality (every stock shape path runs
+         * the FIR-disable branch).  The reconciler's guard reads the CLAIM
+         * (requested.fir != 0), exactly like the shipped fv != 0 check. */
+        fir_apply(5);                       /* an early character pick, mid-boot (its own transaction) */
+        dcache[7] = (dcache[7] & 0x1F) | (0x40 & 0xE0);   /* a known nonzero shape to watch */
+        chip[7] = dcache[7];
+        unlink(bpath);
+        d33 = orig_get(33);                  /* data33 still reads 2 (the pick was a FIR character) */
+        CHECK(audio_boot_load_ex(&g_actx, d33, d33 >= 0, 1) == 0,
+              "F8: the boot load re-imports the picked character as the claim");
+        CHECK(g_actx.requested.fir == 5 && g_actx.pending,
+              "F8: the early pick's claim is the pending intent (the boot loop owns the chip)");
+        audio_reconcile(&g_actx, AUDIO_BOOT, &bst);
+        fake_drain_testnode();
+        CHECK((dcache[7] & 0xE0) == 0x40,
+              "F8: the early character pick survived the t+6 boot cset (the saved-filter cset was skipped)");
+        CHECK(g_actx.pending && g_actx.requested.fir == 5 && g_actx.committed.fir == 0,
+              "F8: the claim owns the chip - the personality rides the boot edge loop (the re-seeded committed stays at the power-on fact)");
+        fir_apply(0);                      /* leave the world Standard: the pick's disengage commits */
+        CHECK(!g_actx.pending && firchar_state() == 0, "F8 cleanup: Standard stands");
+        orig_get = NULL; cap_get_ret = 2;
+    }
     unlink(MODDIR "/dpll");
 }
 
-/* ---------------- build 206r4, VER 53: the second review round (§29.13) ----
- * The round-2 gates: the STOCK kernel table refused (the fir_hiby_ref
+/* ---------------- build 206r4, VER 53 (report §29.13) --------------------
+ * The VER-53 gates: the STOCK kernel table refused (the fir_hiby_ref
  * allow-list hole), the real failure paths (the sh() status seam: a
  * failed cave cset / script / Standard script all roll the state back and
  * run the reconcile), the boot give-up reconcile, and the gated-table
  * NOS routing (filt 7 / Standard-with-saved-NOS / the boot saved-7 cset
  * all stay away from the kernel cave while fir_kmem_dead is latched). */
-static void review53_scenario(void)
+static void ver53_fixes_scenario(void)
 {
     printf("== VER 53: the STOCK kernel table is refused (the fir_hiby_ref hole) ==\n");
     fake_chip_reset(1);
@@ -2405,13 +3053,13 @@ static void review53_scenario(void)
               "script failure: the state rolled back (no pending pick is left claiming an unengaged character)");
         CHECK((dcache[7] & 0xE0) == (4 << 5),
               "script failure: the reconcile still re-asserted the saved shape");
-        /* (c) Standard's own script fails.  VER 54 (the third review
-         * round, issue 1): the fake executor runs the script FULLY before
-         * the status seam fails it - the end state is exactly the review's
+        /* (c) Standard's own script fails.  VER 54 (the failed-pick
+         * rule): the fake executor runs the script FULLY before
+         * the status seam fails it - the end state is exactly the
          * "script died mid-close" case: the raw reg37 <- 0 LANDED, so the
          * chip is on the built-in shape and the row must say Standard.
          * The VER 53 assertion (state rolls back to the still-engaged
-         * character) was the mask the review called out - it claimed
+         * character) masked the defect - it claimed
          * prev while chip[37] == 0.  The state-aware reconcile re-reads
          * reg 37, VERIFIES the disengage, and commits Standard + the
          * saved-shape/volume reconcile. */
@@ -2429,9 +3077,12 @@ static void review53_scenario(void)
         firchar_write(0);
     }
 
-    printf("== VER 53: the boot give-up reconciles instead of lying ==\n");
+    printf("== 207: the boot give-up reconciles instead of lying ==\n");
     fake_chip_reset(1);
     {
+        struct audio_status bst;
+        char bpath[256];
+        int d33;
         unsigned int junk[128];
         for (int i = 0; i < 128; i++) junk[i] = 0x600DF00Du + (unsigned)i;
         FILE *f = fopen(FIR_KMEM_PATH, "wb");
@@ -2440,17 +3091,26 @@ static void review53_scenario(void)
         h_sh_fail_sub = "fir.sh";           /* every apply fails this stretch */
         firchar_write(3);
         dcache[7] &= 0x1F;                  /* a cleared shape baseline to watch */
-        int cur = 3, fails = 0, st = 0;
-        unsigned long gbase = audio_irq_sum();
-        for (int i = 0; i < FIR_REAPPLY_MAX + 1 && st == 0; i++) {
+        irq_fixture(300);
+        audio_state_path(bpath, sizeof bpath);
+        unlink(bpath);
+        dpsmod_actx_init();
+        d33 = orig_get ? orig_get(33) : -1;
+        CHECK(audio_boot_load_ex(&g_actx, d33, d33 >= 0, 1) == 0,
+              "give-up: the boot intent captured (fir 3 pending)");
+        CHECK(g_actx.pending && g_actx.requested.fir == 3,
+              "give-up: the boot machine waits for the rails");
+        for (int i = 0; i < AUDIO_RETRY_MAX; i++) {
             irq_fixture(300 + i);           /* an audio edge per step */
-            st = fir_reapply_step(&cur, &gbase, &fails);
+            audio_reconcile(&g_actx, AUDIO_EDGE, &bst);
         }
-        CHECK(st == -1, "the retry budget gives up (stop)");
+        CHECK(bst.code == AUDIO_GAVE_UP, "the retry budget gives up (stop)");
         CHECK(firchar_state() == 0,
               "the give-up dropped the state back to Standard (the row no longer claims a character the chip never played)");
         CHECK((dcache[7] & 0xE0) == (4 << 5),
               "the give-up re-asserted the saved DF shape (repeated failed cave csets had cleared the bits)");
+        CHECK(g_actx.committed.fir == 0 && !g_actx.pending,
+              "the give-up persisted the VERIFIED state (Standard) and cleared the intent");
         h_sh_exit_code = 0; h_sh_fail_sub = NULL;
         kmem_recreate();
     }
@@ -2488,20 +3148,38 @@ static void review53_scenario(void)
         CHECK(firchar_state() == 0, "gated-NOS Standard: the state landed at Standard");
         cap_get_ret = 4;
         /* the boot saved-7 cset is skipped while gated (raw writes cannot
-         * land at rails-down t+6) - the OTHER rows still assert */
+         * land at rails-down t+6) - the OTHER rows still assert.  The
+         * shipped leg modeled the boot thread's STALE read of 7; the
+         * reconciler reads data33 once at t+6, so the live read IS 7 and
+         * the skip's reason is the gate itself (boot_df_cset refuses) */
         chip[12] = dcache[12] = 0x1A;       /* re-seed the A2l cache default */
-        boot_audio_apply(7);
-        fake_drain_testnode();
-        CHECK(chip[37] == 0x05, "gated-NOS boot: the cset was SKIPPED (nothing re-engaged differently)");
-        CHECK((dcache[12] >> 4) == 0xF,
-              "gated-NOS boot: the skip is surgical - the DPLL row still asserted (0x1A corrected)");
+        cap_get_ret = 7;                     /* the saved filter IS NOS for the boot read */
+        {
+            struct audio_status bst;
+            char bpath[256];
+            int d33;
+            audio_state_path(bpath, sizeof bpath);
+            unlink(bpath);
+            dpsmod_actx_init();
+            d33 = orig_get(33);
+            CHECK(audio_boot_load_ex(&g_actx, d33, d33 >= 0, 1) == 0,
+                  "gated-NOS boot: the saved NOS imported as the boot intent");
+            CHECK(g_actx.requested.df_shape == 7, "gated-NOS boot: the claim is the saved NOS");
+            audio_reconcile(&g_actx, AUDIO_BOOT, &bst);
+            fake_drain_testnode();
+            CHECK(chip[37] == 0x05, "gated-NOS boot: the cset was SKIPPED (nothing re-engaged differently)");
+            CHECK((dcache[12] >> 4) == 0xF,
+                  "gated-NOS boot: the skip is surgical - the DPLL row still asserted (0x1A corrected)");
+        }
     }
     fir_kmem_gate_clear();                 /* VER 54: model the next boot (the latch + its persisted file) */
     orig_get = NULL; cap_get_ret = 2;
 }
 
-/* ---------------- build 206r4, VER 54: the third review round (§29.13) ----
- * The round-3 gates (issues 1, 2, 4, 5; the scrobbler issue 3 is ACCEPTED
+/* ---------------- build 206r4, VER 54 (report §29.13) --------------------
+ * The VER-54 gates (the failed-pick reconcile, the per-edge tick, the
+ * persistent kernel-table gate, the stale-restore check; the scrobbler
+ * STALL issue is ACCEPTED
  * AS-IS - the owner's call, documented in the report/spec):
  *   1. the STATE-AWARE failed-pick reconcile - a failed pick from an
  *      ENGAGED previous character KEEPS it (state == prev AND chip[37] ==
@@ -2522,7 +3200,7 @@ static void review53_scenario(void)
  *      gated raw-NOS pick runs the volume/iir restore cset, and the
  *      IIR/DPLL/reg-13/scale rows commit their state files only on a
  *      successful apply. */
-static void review54_scenario(void)
+static void ver54_fixes_scenario(void)
 {
     unsigned int junk[128];
     for (int i = 0; i < 128; i++) junk[i] = 0x600DF00Du + (unsigned)i;
@@ -2574,19 +3252,29 @@ static void review54_scenario(void)
     printf("== VER 54: a failed boot edge reconciles immediately; the give-up hands off to a mid-window pick ==\n");
     fake_chip_reset(0);                       /* rails down: nothing can verify, everything fails */
     {
+        struct audio_status bst;
+        char bpath[256];
+        int d33;
         FILE *f = fopen(FIR_KMEM_PATH, "wb");
         if (f) { fseek(f, 0x41d5a4, SEEK_SET); fwrite(junk, 4, 128, f); fclose(f); }
         fir_kmem_gate_clear();
         firchar_write(3);
         irq_fixture(600);
-        unsigned long b = audio_irq_sum();
-        int cur = 3, fails = 0;
+        audio_state_path(bpath, sizeof bpath);
+        unlink(bpath);
+        dpsmod_actx_init();
+        d33 = orig_get ? orig_get(33) : -1;
+        CHECK(audio_boot_load_ex(&g_actx, d33, d33 >= 0, 1) == 0,
+              "issue 2: the boot intent captured (fir 3 pending)");
+        CHECK(g_actx.pending && g_actx.requested.fir == 3,
+              "issue 2: the boot machine waits on the rails");
         dcache[7] &= 0x1F;                     /* the cleared-shape baseline to watch */
         h_sh_exit_code = 1;
         h_sh_fail_sub = "fir.sh";             /* every apply fails this stretch */
-        for (int i = 0; i < FIR_REAPPLY_MAX - 1; i++) {
+        for (int i = 0; i < AUDIO_RETRY_MAX - 1; i++) {
             irq_fixture(601 + i);
-            CHECK(fir_reapply_step(&cur, &b, &fails) == 0, "issue 2: the failed edges keep the loop waiting");
+            audio_reconcile(&g_actx, AUDIO_EDGE, &bst);
+            CHECK(bst.code == AUDIO_PENDING, "issue 2: the failed edges keep the loop waiting");
             if (i == 0) {
                 CHECK((dcache[7] & 0xE0) == (4 << 5),
                       "issue 2: the FIRST failed edge re-asserted the saved DF shape IMMEDIATELY (the VER 53 code waited for the give-up - a one-edge-then-pause session stayed shape-cleared for 24 h)");
@@ -2594,26 +3282,29 @@ static void review54_scenario(void)
                       "issue 2: the row still claims the character (the budget, not the edge, owns the reset)");
             }
         }
-        CHECK(fails == FIR_REAPPLY_MAX - 1, "issue 2 setup: one edge short of the give-up budget");
-        /* the pick lands DURING the final tick's reconcile - the fake
-         * shell's synchronous injection point for the real between-ticks
-         * window (the give-up re-check must see it and hand off) */
-        h_pick_during_sub = "Digital Filter' 4";
-        h_pick_during_val = 5;
-        irq_fixture(610);
-        CHECK(fir_reapply_step(&cur, &b, &fails) == 0,
-              "issue 5: the give-up handed the chip to the newer pick (no stop, no reconcile-stomp, no firchar=0)");
-        CHECK(firchar_state() == 5,
-              "issue 5: the give-up did NOT reset the mid-window pick's state");
-        h_pick_during_sub = NULL;
+        CHECK(g_actx.retries == AUDIO_RETRY_MAX - 1, "issue 2 setup: one edge short of the give-up budget");
+        /* the pick lands mid-window - between the last failed edge and the
+         * give-up.  The converted world's single ctx->mx serializes the
+         * pick's transaction against the boot loop by construction (the
+         * old check-between-locks window cannot reappear), so the honest
+         * model is the pick as its OWN request: it supersedes the pending
+         * boot intent, commits its own change, and resets the budget -
+         * the give-up never fires and never stomps the pick */
         h_sh_exit_code = 0; h_sh_fail_sub = NULL;
+        fake_rails = 1;                        /* the rails come up as the user picks */
+        kmem_recreate();
+        fir_apply(5);                          /* the mid-window pick - its OWN transaction */
+        CHECK(firchar_state() == 5,
+              "issue 5: the give-up did NOT reset the mid-window pick's state (it never fired)");
+        CHECK(!g_actx.pending && g_actx.committed.fir == 5,
+              "issue 5: the give-up handed the chip to the newer pick (no stop, no reconcile-stomp)");
+        CHECK(g_actx.retries == 0,
+              "issue 5: the pick RESET the retry budget (the pick does not inherit the failed character's attempts)");
         irq_fixture(611);
-        CHECK(fir_reapply_step(&cur, &b, &fails) == 0,
-              "issue 5: the next step adopts the pick (the boot loop follows the state file)");
-        CHECK(fails == 0,
-              "issue 5: the adopt RESET the retry budget (the pick does not inherit the failed character's attempts)");
+        audio_reconcile(&g_actx, AUDIO_EDGE, &bst);
+        CHECK(bst.code == AUDIO_APPLIED && chip[37] == 0x05,
+              "issue 5: the next edge re-applies NOTHING (the pick's verified commit stands)");
         firchar_write(0);
-        fake_rails = 1;
         kmem_recreate();
         fir_kmem_gate_clear();
     }
@@ -2699,15 +3390,30 @@ static void review54_scenario(void)
     kmem_recreate();
     fir_kmem_gate_clear();
     firchar_write(0);
-    orig_get = cap_get; cap_get_ret = 4;      /* the user re-picked the DF row to Apodizing at t+5.9 */
-    dcache[7] = (dcache[7] & 0x1F) | (2 << 5); /* the pick's own cset landed: shape 2 */
-    chip[7] = dcache[7];
-    boot_audio_apply(2);                      /* the boot thread's STALE read: saved filter 2 */
-    fake_drain_testnode();
-    CHECK((dcache[7] & 0xE0) == (2 << 5),
-          "F8b: the stale saved-filter cset was SKIPPED (the pick's shape stands - VER 53's guard checked only firchar and missed a pure DF pick)");
-    CHECK((dcache[12] >> 4) == 0xF,
-          "F8b: the skip is surgical - the DPLL row still asserted");
+    orig_get = cap_get; cap_get_ret = 2;      /* the boot thread's STALE read: saved filter 2 */
+    {
+        struct audio_status bst;
+        char bpath[256];
+        int d33;
+        audio_state_path(bpath, sizeof bpath);
+        unlink(bpath);
+        dpsmod_actx_init();
+        d33 = orig_get(33);
+        CHECK(audio_boot_load_ex(&g_actx, d33, d33 >= 0, 1) == 0,
+              "F8b: the boot intent captured with the STALE saved filter 2");
+        CHECK(g_actx.requested.df_shape == 2, "F8b: the boot intent claims the saved filter 2");
+        cap_get_ret = 4;                      /* the user re-picked the DF row to Apodizing at t+5.9 */
+        dcache[7] = (dcache[7] & 0x1F) | (2 << 5); /* the pick's own cset landed: shape 2 */
+        chip[7] = dcache[7];
+        audio_reconcile(&g_actx, AUDIO_BOOT, &bst);
+        fake_drain_testnode();
+        CHECK((dcache[7] & 0xE0) == (2 << 5),
+              "F8b: the stale saved-filter cset was SKIPPED (the pick's shape stands - the moved data33 is adopted AS TRUTH)");
+        CHECK((dcache[12] >> 4) == 0xF,
+              "F8b: the skip is surgical - the DPLL row still asserted");
+        CHECK(g_actx.requested.df_shape == 4 && g_actx.committed.df_shape == 4,
+              "F8b: the moved data33 owns both views (diff = 0, the budget reset)");
+    }
 
     printf("== VER 54: a failed gated raw-NOS pick restores the volumes ==\n");
     fake_chip_reset(1);
@@ -2798,4 +3504,276 @@ static void review54_scenario(void)
     /* leave the harness's no-hooks state */
     orig_get = NULL; cap_get_ret = 2;
     fir_kmem_gate_clear();
+}
+
+/* ================= 207 Phase 1 (step 3): the reconciler over the REAL legacy
+ * route (audio_hw_legacy_ops).  the VER 53/54 fix scenarios assert the shipped CALLERS'
+ * end states; this scenario drives the SAME legs through audio_request()
+ * and asserts BOTH surfaces: the chip (chip[]/dcache[]/fake_ram) and the
+ * new committed/persisted state (audio.conf), so the step-4 caller
+ * conversion can flip to the reconciler with the end states already
+ * pinned.  The status vocabulary differs from the shipped callers (they
+ * have no status enum); the END STATES must not. */
+#define RQ_FIR(v) (&(struct audio_change){ AUDIO_CH_FIR, (v), 0, 0, 0, 0 })
+static void reconciler_legacy_scenario(void)
+{
+    struct audio_ctx actx;
+    struct audio_status ast;
+    char apath[256];
+    audio_state_path(apath, sizeof apath);
+    unlink(apath);                       /* a clean state slate for the scenario */
+    rmdir(MODDIR "/state/legacy");
+
+    printf("== 207: the reconciler engages via the real kernel-table route ==\n");
+    fake_chip_reset(1);
+    kmem_recreate();
+    fir_kmem_gate_clear();
+    orig_get = cap_get; cap_get_ret = 4;  /* the saved DF shape for the closes */
+    audio_ctx_init(&actx, &audio_hw_legacy_ops);
+    audio_request(&actx, RQ_FIR(2), AUDIO_USER, &ast);
+    CHECK(ast.code == AUDIO_APPLIED, "reconciler: the pick applied through fir_apply_seq");
+    CHECK(chip[37] == 0x05, "reconciler: the chip answers ENGAGED (reg37 == 5)");
+    CHECK(fake_ram_is(2), "reconciler: the cave uploaded OUR table (the kmem swap -> cset 8 chain)");
+    CHECK(actx.committed.fir == 2 && actx.disk.cfg.fir == 2,
+          "reconciler: committed + the PERSISTED state both claim character 2");
+    CHECK(actx.disk.generation == 1,
+          "reconciler: the logical change is ONE committed write (generation 1)");
+    CHECK(actx.observed.engaged == -1 && actx.observed.table_unverified,
+          "reconciler: the LEGACY observation is honest - reg37 cannot name the table (the §29.13 residual, spec §5 last row)");
+    {   /* 207 step 5: the runtime/status snapshot under the REAL route */
+        char sp[300], b[1200];
+        snprintf(sp, sizeof sp, "%s/runtime/status", DPSMOD_STATE_DIR);
+        FILE *f = fopen(sp, "r");
+        size_t n = f ? fread(b, 1, sizeof b - 1, f) : 0;
+        if (f) fclose(f);
+        b[n] = 0;
+        CHECK(n > 0 && strstr(b, "audio_code=applied\n") &&
+              strstr(b, "audio_effective_fir=2\n") &&
+              strstr(b, "audio_generation=1\n"),
+              "reconciler: runtime/status tracks the commit (the step-5 snapshot)");
+        CHECK(n > 0 && strstr(b, "audio_table_unverified=1\n"),
+              "reconciler: the snapshot reports the legacy table-identity residual honestly");
+    }
+
+    printf("== 207: the failed pick KEEPS the engaged character (the\n"
+           "   VER-54 failed-pick rule, through the reconciler) ==\n");
+    h_sh_exit_code = 1;
+    h_sh_fail_sub = "Digital Filter' 8";  /* the kernel-table route's cave cset */
+    audio_request(&actx, RQ_FIR(4), AUDIO_USER, &ast);
+    h_sh_exit_code = 0; h_sh_fail_sub = NULL;
+    CHECK(ast.code == AUDIO_KEPT_PREV,
+          "reconciler: the failed pick's status is KEPT_PREV");
+    CHECK(actx.committed.fir == 2 && actx.disk.cfg.fir == 2,
+          "reconciler: the kept character is committed AND persisted (the row claims what plays)");
+    CHECK(chip[37] == 0x05,
+          "reconciler: the chip still answers ENGAGED (reg37 == 5, the verify just ran)");
+    CHECK((dcache[7] & 0xE0) == 0,
+          "reconciler: the disengaging stock-shape close was SKIPPED (the kept character survives)");
+    CHECK(fake_ram_is(4),
+          "reconciler: the documented residual - the failed cave uploaded pick 4's table behind reg37; the kept state claims 2, degraded, never disengaged");
+
+    printf("== 207: the Standard close lands through the reconciler ==\n");
+    audio_request(&actx, RQ_FIR(0), AUDIO_USER, &ast);
+    CHECK(ast.code == AUDIO_APPLIED, "reconciler: the Standard close applied");
+    CHECK(actx.committed.fir == 0, "reconciler: Standard committed");
+    CHECK(chip[37] == 0x00, "reconciler: the chip answers DISENGAGED (reg37 == 0)");
+    CHECK((dcache[7] & 0xE0) == (4 << 5),
+          "reconciler: the close re-asserted the SAVED DF shape (cap_get 4 -> shape bits 100)");
+
+    printf("== 207: the identity-refused route falls back to the script\n"
+           "   (the VER-53 stock-table leg, through the reconciler) ==\n");
+    {
+        FILE *f = fopen(FIR_KMEM_PATH, "wb");
+        if (f) { fseek(f, 0x41d5a4, SEEK_SET); fwrite(fir_tab_of[6], 4, 128, f); fclose(f); }
+        unlink(MODDIR "/fir.sh");
+        audio_request(&actx, RQ_FIR(3), AUDIO_USER, &ast);
+        CHECK(ast.code == AUDIO_APPLIED,
+              "reconciler: the stock table was REFUSED, the script route engaged");
+        CHECK(chip[37] == 0x05, "reconciler: the script route engaged the character");
+        unsigned int tbl[128];
+        FILE *kf = fopen(FIR_KMEM_PATH, "rb");
+        int untouched = 0;
+        if (kf) {
+            fseek(kf, 0x41d5a4, SEEK_SET);
+            if (fread(tbl, 4, 128, kf) == 128)
+                untouched = memcmp(tbl, fir_tab_of[6], sizeof tbl) == 0;
+            fclose(kf);
+        }
+        CHECK(untouched,
+              "reconciler: the stock kernel's rodata survived (NOTHING was written)");
+    }
+
+    printf("== 207: a FAILED persisted write retries on\n"
+           "   the next commit - the disk view never claims a write that did not\n"
+           "   land ==\n");
+    {
+        struct stat sst;
+        CHECK(stat(MODDIR "/state", &sst) == 0,
+              "the state dir exists (the earlier commits created it)");
+        int gen_before = actx.disk.generation;
+        CHECK(chmod(MODDIR "/state", 0555) == 0,
+              "the state dir goes read-only (the forced save failure)");
+        audio_request(&actx, RQ_FIR(2), AUDIO_USER, &ast);
+        CHECK(ast.code == AUDIO_APPLIED,
+              "the pick applies through the chip route (the save failure is orthogonal)");
+        CHECK(actx.committed.fir == 2, "in-memory committed moved to 2");
+        CHECK(actx.disk.cfg.fir == 3,
+              "the FAILED save ROLLED the disk view back (still 3, not 2)");
+        CHECK(actx.disk.generation == gen_before,
+              "the generation did not advance on the failed write");
+        chmod(MODDIR "/state", 0755);
+        audio_request(&actx, RQ_FIR(2), AUDIO_USER, &ast);
+        CHECK(actx.disk.cfg.fir == 2 && actx.disk.generation == gen_before + 1,
+              "the retried identical commit persists (exactly one more committed write)");
+        {
+            FILE *f = fopen(apath, "r");
+            char b[256];
+            size_t nn = f ? fread(b, 1, sizeof b - 1, f) : 0;
+            if (f) fclose(f);
+            b[nn] = 0;
+            CHECK(nn > 0 && strstr(b, "fir=2\n") && strstr(b, "generation=") != NULL,
+                  "the file on disk really holds the retried state (fir=2)");
+        }
+    }
+
+    /* leave the harness's clean state for the batteries below */
+    kmem_recreate();
+    fir_kmem_gate_clear();
+    orig_get = NULL; cap_get_ret = 2;
+    unlink(apath);
+    /* the transitional mirror's files too (the batteries below assume
+     * their own baselines; leave nothing behind) */
+    unlink(MODDIR "/firchar"); unlink(MODDIR "/iir"); unlink(MODDIR "/dpll");
+    unlink(MOD13_JIT); unlink(MOD13_DITH); unlink(MOD13_THD);
+}
+
+/* 207 Phase 3 §5 step 4: the kernel FIR ABI route.  The same §5 end
+ * states as the legacy scenario, driven through the ABI backend selected
+ * by audio_hw_detect (the fake ABI node model above), plus the ABI-only
+ * legs: the selection fallback, the NAMED observation (the §29.13
+ * residual closed), the refused record (nothing ran), and the
+ * mid-transaction failure over a kept character (the kernel NAMES it -
+ * legacy reg 37 could not). */
+static void reconciler_kernel_scenario(void)
+{
+    struct audio_ctx actx;
+    struct audio_status ast;
+    char apath[256];
+    audio_state_path(apath, sizeof apath);
+    unlink(apath);
+    rmdir(MODDIR "/state/legacy");
+
+    printf("== 207 Phase 3: the kernel FIR ABI - selection + the route ==\n");
+    fake_chip_reset(1);
+    orig_get = cap_get; cap_get_ret = 4;    /* the saved DF shape (4) for closes */
+
+    /* (1) the missing node: the detect falls back to LEGACY (one transport line) */
+    unlink(DPSMOD_FIR_SYSFS_ROOT "/fir_status");
+    khw_ready = 0;                          /* same TU: re-run the detect */
+    CHECK(audio_hw_detect() == &audio_hw_legacy_ops,
+          "abi: a missing fir_status keeps the LEGACY ops");
+    CHECK(!strcmp(audio_hw_transport(), "legacy"),
+          "abi: the transport line says legacy");
+
+    /* (2) fir_status reports ABI 1: the kernel table activates - the
+     * table-transaction ops overridden, the row/DF ops stay legacy */
+    mkdir(DPSMOD_FIR_SYSFS_ROOT, 0755);
+    memset(&fabi, 0, sizeof fabi);
+    fabi_reject = fabi_i2c_fail = fabi_fail_volumes = fabi_writes = 0;
+    fabi_status_write();
+    khw_ready = 0;
+    const struct audio_hw_ops *kh = audio_hw_detect();
+    CHECK(kh != &audio_hw_legacy_ops && kh->fir_apply_seq == khw_fir_apply_seq,
+          "abi: fir_status abi=1 selects the KERNEL backend");
+    CHECK(!strcmp(audio_hw_transport(), "kernel-abi1"),
+          "abi: the transport line says kernel-abi1");
+    CHECK(kh->apply_df_shape == lhw_apply_df_shape,
+          "abi: the row/DF ops stay the LEGACY adapters (the transaction-only override)");
+
+    audio_ctx_init(&actx, kh);
+
+    /* (3) a personality pick: ONE record write; the status NAMES the table */
+    audio_request(&actx, RQ_FIR(3), AUDIO_USER, &ast);
+    CHECK(ast.code == AUDIO_APPLIED, "abi: the pick applied through fir_apply");
+    CHECK(fabi_writes == 1, "abi: the apply was ONE sysfs record write (the process budget)");
+    CHECK(fabi.active == 1 && fabi.personality == 3 && fabi.reg37 == 5,
+          "abi: the fake kernel engaged personality 3");
+    CHECK(actx.committed.fir == 3 && actx.disk.cfg.fir == 3,
+          "abi: committed + the PERSISTED state both claim character 3");
+    CHECK(actx.observed.engaged == 3 && !actx.observed.table_unverified,
+          "abi: the observation NAMES the table - the §29.13 residual CLOSED");
+    CHECK(kh->fir_verify_engaged(kh->ctx, 3) == 0 &&
+          kh->fir_verify_engaged(kh->ctx, 2) != 0,
+          "abi: the engaged verify is CONCLUSIVE per personality (legacy reg 37 could not)");
+    {   /* the runtime/status snapshot reports the closed residual */
+        char sp[300], b[1200];
+        snprintf(sp, sizeof sp, "%s/runtime/status", DPSMOD_STATE_DIR);
+        FILE *f = fopen(sp, "r");
+        size_t n = f ? fread(b, 1, sizeof b - 1, f) : 0;
+        if (f) fclose(f);
+        b[n] = 0;
+        CHECK(n > 0 && strstr(b, "audio_table_unverified=0\n"),
+              "abi: runtime/status reports the table VERIFIED (legacy says 1)");
+    }
+
+    /* (4) the Standard close: REVERT folds into the same node */
+    audio_request(&actx, RQ_FIR(0), AUDIO_USER, &ast);
+    CHECK(ast.code == AUDIO_APPLIED, "abi: the Standard close applied (REVERT)");
+    CHECK(fabi.active == 0 && fabi.reg37 == 0, "abi: the fake kernel disengaged");
+    CHECK(fabi_writes == 2, "abi: the close was ONE more record write");
+    CHECK(actx.committed.fir == 0, "abi: Standard committed");
+
+    /* (5) a refused record (the write REJECTED): nothing ran, the state stands */
+    fabi_reject = 1;
+    audio_request(&actx, RQ_FIR(5), AUDIO_USER, &ast);
+    fabi_reject = 0;
+    CHECK(ast.code == AUDIO_REFUSED,
+          "abi: the refused record leaves REFUSED (nothing ran)");
+    CHECK(actx.committed.fir == 0 && fabi.personality == 0,
+          "abi: the committed state + the chip stand");
+
+    /* (6) a mid-transaction I2C failure over a kept character: the kernel
+     * NAMES the survivor - legacy reg 37 could only say "a character" */
+    audio_request(&actx, RQ_FIR(3), AUDIO_USER, &ast);
+    CHECK(ast.code == AUDIO_APPLIED, "abi: character 3 re-engaged");
+    fabi_i2c_fail = 1;
+    audio_request(&actx, RQ_FIR(2), AUDIO_USER, &ast);
+    fabi_i2c_fail = 0;
+    CHECK(ast.code == AUDIO_KEPT_PREV,
+          "abi: the failed apply KEPT the engaged character (the §5 row-1 policy)");
+    CHECK(actx.committed.fir == 3 && actx.observed.engaged == 3 &&
+          !actx.observed.table_unverified,
+          "abi: the kept character is NAMED by the kernel status (the residual closed)");
+    CHECK(fabi.last_error == -121 && fabi.generation >= 4,
+          "abi: the failure is in the STATUS (no dmesg parsing), the generation counted the attempt");
+
+    /* (7) the degraded volume restore: the table landed, the apply is
+     * NOT clean - the reconcile must not claim a verified commit */
+    fabi_fail_volumes = 1;
+    audio_request(&actx, RQ_FIR(5), AUDIO_USER, &ast);
+    fabi_fail_volumes = 0;
+    CHECK(ast.code != AUDIO_APPLIED,
+          "abi: the degraded restore is never an APPLIED");
+    CHECK(actx.committed.fir == 5 && actx.observed.engaged == 5,
+          "abi: the §5 row-3 reconcile commits the NAMED engagement (the chip claims what plays)");
+    CHECK(fabi.active == 1 && fabi.personality == 5,
+          "abi: the fake kernel engaged 5 despite the degraded restore");
+
+    /* (8) the saved-NOS disengage exception: active=0 + reg37==5 (the
+     * kernel's stock NOS) verifies with data33 == 7 */
+    fabi.active = 0; fabi.personality = 0; fabi.reg37 = 5;
+    fabi_status_write();
+    cap_get_ret = 7;
+    CHECK(kh->fir_verify_disengaged(kh->ctx) == 0,
+          "abi: the saved-NOS disengage verifies (the kernel stock NOS, reg37 == 5)");
+    cap_get_ret = 4;
+    CHECK(kh->fir_verify_disengaged(kh->ctx) != 0,
+          "abi: a plain saved shape (4) does NOT verify a reg37==5 chip as disengaged");
+
+    /* hygiene: leave the fake ABI idle for any later scenario */
+    memset(&fabi, 0, sizeof fabi);
+    fabi_status_write();
+    unlink(apath);
+    unlink(MODDIR "/firchar"); unlink(MODDIR "/iir"); unlink(MODDIR "/dpll");
+    unlink(MOD13_JIT); unlink(MOD13_DITH); unlink(MOD13_THD);
 }

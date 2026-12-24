@@ -1,0 +1,43 @@
+# tests/oracle/EXPECTED_FAILURES — the Phase-0 conformance ledger (build 207,
+# the Phase-0 oracle).  One case name per line; '#' comments to end of line.
+#
+# The check is GREEN iff the set of cases where the scale harness's
+# mini-shell diverges from real dash EQUALS this list.  These are the
+# KNOWN modeling defects of the fake shell;
+# a case NOT in this list that diverges is a NEW regression, and a
+# listed case that passes means a defect was FIXED — remove its entry
+# in the fixing commit so the wall stays honest.
+#
+# The later phase replaces the mini-shell with real-dash execution
+# for the generated/init scripts, at which point this ledger empties.
+
+# `A || B` with A succeeding: real dash runs only A; the mini-shell
+# (fake_sh_run) executes BOTH alternatives - the known defect
+# "executes both sides of `||`".
+or_success
+
+# `A || B` with A failing, B succeeding: dash exits 0 (B carried it);
+# the mini-shell's waitpid STATUS SEAM reports failure for the whole
+# script (per-script status, not per-command).  The known defect "applies
+# outer status only after running the whole script".
+or_fail
+
+# `set -e` plus a mid-script failure: dash aborts at the failing
+# command (the node write never happens); the mini-shell treats
+# `set ` as a no-op and runs everything - the known defect
+# "fake shell ignores `set -e`".
+set_e_abort
+
+# ---- the SAME three defects, on REAL emitted lines (Phase 0, round 2) ----
+# The mod's actual sh() vocabulary (libdpsmod fir_write_script + the row
+# workers), so the model cannot silently diverge on production shapes:
+
+# fir.sh's rail wait `usleep 200000 2>/dev/null || sleep 1` (the
+# both-sides class: usleep succeeds, so real dash never runs sleep 1;
+# the mini-shell runs both).
+fir_prelude
+
+# the gated cset-8 close `cset 8 || cset 9+iir` (report §29.13: while the
+# kernel table is latched dirty, cset 8 is refused and the IIR cave
+# carries the restore) — the both-sides class again.
+saved_nos_close

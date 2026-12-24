@@ -1,12 +1,16 @@
 # DPS-L2 audio state & reconciler spec (settings v2 state layer — build 207)
 
-Status: **draft — normative for the 207 refactor** (`dpsmod_refactor.md`
-workstream 1 / Phase 1). Nothing shipped depends on this yet; it pins the
-contract the implementation and the model tests are built against.
-Sources: the plan §4 (architecture) + `dps_l2_report.md` §29.13 (the three
-review rounds' failure semantics — this spec is the normative restatement)
-+ §33 (kernel-side facts). Where this spec and the plan disagree, the owner
-decides and this spec is corrected; the shipped v1 surface remains
+Status: **SHIPPED in build 207 (the pair flip, report §34)** — normative
+for the reconciler that is now the production audio writer
+(`DPSMOD_RECONCILER` default-on; `audio_request` is the only write path:
+FIR/DF pickers, IIR/DPLL scale rows, reg-13 toggles, the boot/edge
+machinery). The legacy hardware backend remains selected until the
+kernel-ABI pair has device validation; the transitional legacy
+mirrors keep the v1 readers coherent (Phase 7 retires them).
+Sources: the 207 refactor architecture + `dps_l2_report.md` §29.13 (the
+failure semantics — this spec is the normative restatement) + §33
+(kernel-side facts). Where this spec and the shipped code disagree, the
+owner decides and this spec is corrected; the shipped v1 surface remains
 documented by `settings_v1_spec.md`.
 
 ## 0. Scope and document map
@@ -16,7 +20,7 @@ documented by `settings_v1_spec.md`.
 | Row/UI surface, patcher map, shipped v1 semantics | `settings_v1_spec.md` |
 | FIR personality tables, audible semantics, legacy delivery routes | `fir_personality_spec.md` |
 | Kernel FIR ABI (WS2 transport) | `fir_kernel_abi_spec.md` |
-| Architecture, phasing, migration policy | `dpsmod_refactor.md` §4/§11/§12 |
+| Architecture, phasing, migration policy | the 207 refactor's architecture/phasing/migration records |
 | **This spec** | state schema, ownership, transaction and failure-commit rules, process budget, backend selection |
 
 ## 1. The state file
@@ -57,7 +61,20 @@ Rules (normative):
 - **Legacy migration (once):** import `firchar`, `iir`, `dpll`, `jit`,
   `dith`, `thd` + `data33`; verify the written file; archive the old
   files under `state/legacy/`. Legacy read compatibility is kept for one
-  release.
+  release. **Owner decision §15.4 (2026-12-20): ONE-WAY ARCHIVE — no
+  best-effort write-back mirror for downgrade; a downgrade lands on the
+  documented defaults (every shipped reader's absent-file path IS its
+  documented default, and the fresh-boot contract scenario is that
+  state's regression test) and the user reapplies. The one wrinkle the
+  cycle 207 → downgrade → re-pick → 207-again exposed: `audio.conf`
+  already exists on the second 207 boot, so the fresh picks would be
+  silently lost. Rule: a legacy file NEWER than the last commit
+  re-imports ITS FIELD ONLY (absent/older files keep the conf's
+  values); the generation counter continues (monotonic). The
+  transitional COMMIT-side mirror (step 4's conversion scaffolding,
+  removed with the Phase 7 legacy cleanup) is a separate, internal
+  concern — it must be gone before the boot migration archives the
+  files.
 
 ## 2. Ownership invariants
 
@@ -77,7 +94,7 @@ Rules (normative):
   `audio_display_resolve(config, observed)`. Saved vs effective vs
   pending must never be conflated; a pending boot retry shows an
   explicit pending/error marker, not an unqualified active label
-  (plan §15 open decision 3 governs the exact presentation).
+  (the open decision on the exact presentation governs).
 
 ## 4. Transaction contract
 
@@ -91,18 +108,18 @@ phase produces an apply long enough to matter):
    Stale requests (generation mismatch) are skipped, never applied.
    The boot reconcile re-reads `data33` at t+6 (the mid-boot-pick
    adoption, §29.13).
-3. Build an idempotent plan (stock shape / cave / raw settings / FIR
-   route; which transitions need mute/restore).
+3. Build an idempotent apply sequence (stock shape / cave / raw
+   settings / FIR route; which transitions need mute/restore).
 4. Execute; record per-step status.
 5. Verify what is verifiable; commit `committed`/`observed` **only after
    verification**.
 6. On failure: apply §5. UI refreshes only from the committed snapshot.
 
-## 5. Failure-commit policy (normative — the round-3 semantics)
+## 5. Failure-commit policy (normative — the VER-54 semantics)
 
 The rules below are the re-anchored post-VER-53 semantics
-(§29.13 third review round). The refactor must implement exactly these;
-the harness scenarios `review53_scenario`/`review54_scenario` assert them.
+(report §29.13). The refactor must implement exactly these;
+the harness scenarios `ver53_fixes_scenario`/`ver54_fixes_scenario` assert them.
 
 | Situation | Committed state must be |
 |---|---|
@@ -145,7 +162,7 @@ Normative for converted paths; asserted by the harness:
 |---|---|
 | §1 schema/defaults/migration | persistence unit tests (crash/corrupt/legacy import); factory-reset contract in the fresh-boot scenario |
 | §4 transaction order | model tests: stale-generation skip, t+6 `data33` re-read |
-| §5 failure table | the `prev × requested × failure-point` matrix; `review53/review54` scenarios stay green with their re-anchored assertions |
+| §5 failure table | the `prev × requested × failure-point` matrix; the VER 53/54 fix scenarios stay green with their re-anchored assertions |
 | §6 budget | fake-shell spawn counter; real-shell `fir.sh` gate |
 | §7 selection | fake ABI backend model + legacy backend dual-run |
 

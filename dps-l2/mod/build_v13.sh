@@ -1,5 +1,13 @@
 #!/bin/bash
 # DPS-L2 V1.3 mod build (run as root in WSL):  bash mod/build_v13.sh
+#
+# **DEPRECATED (build 207, Phase 2):** the tracked, reproducible builder is
+# `dps-l2/mod/build_206r4.sh` (run under `nix develop .#fwbuild`; it builds
+# from git-tracked sources only and is gated by `tests/firmware_audit.sh
+# --rebuild`). This script predates the 206 campaign: it builds the OLD v9
+# `.so` from a WSL-era layout and its outputs are NOT the shipped pair.
+# Kept for history until the Phase-2 descriptor engine replaces it; do not
+# use it to produce images.
 #   base    : stock V1.3 (L2-V1.3/update.upt, extracted to /root/dpsl2_13)
 #   kernel  : IIR 47.44k + ES9038 fixes 1-4 (from the V1.1 mod) + NOS    patch_kernel_v13.py
 #   player  : libdpsmod v9 (7 filters + NOS, labels, 60-frame reels, button remap) LD_PRELOAD

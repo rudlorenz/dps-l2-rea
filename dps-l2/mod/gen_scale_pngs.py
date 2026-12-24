@@ -42,21 +42,34 @@ TAN = (217, 133, 49, 255)      # the tan bracket + baseline
 TICK = (0, 150, 198, 255)      # the blue ticks
 
 
-def build(src_path, out_dir):
+def build(src_path, out_dir, font_path=None):
     src = Image.open(src_path).convert("RGBA")
     w, h = src.size
     assert (w, h) == (320, 30), f"unexpected dsd_scale.png size {w}x{h}"
     px = src.load()
 
+    # 207 Phase 6: the font lookup used THREE dirnames, which
+    # resolves to <res>/litegui/fonts/ - a directory that does not exist.
+    # It then fell back SILENTLY to Pillow's bitmap default font, and the
+    # shipped iir/dpll scale bars carry its labels (md5 f7529b52…/46f053ee…
+    # vs the msyh-rendered 28914efe…/94f77446…).  Fixed: FOUR dirnames ->
+    # <res>/fonts/, and no silent fallback - a missing font is an error.
     font = None
-    for cand in ("msyh.ttf", "Korean.ttf"):
-        p = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
-            src_path))), "fonts", cand)   # <res>/fonts/<font>
-        if os.path.exists(p):
-            font = ImageFont.truetype(p, 9)
-            break
+    if font_path:
+        font = ImageFont.truetype(font_path, 9)
+    else:
+        for cand in ("msyh.ttf", "Korean.ttf"):
+            p = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+                os.path.dirname(src_path)))), "fonts", cand)   # <res>/fonts/<font>
+            if os.path.exists(p):
+                font = ImageFont.truetype(p, 9)
+                break
     if font is None:
-        font = ImageFont.load_default()
+        raise SystemExit(
+            "gen_scale_pngs: no UI font found (<res>/fonts/msyh.ttf|Korean.ttf "
+            f"for {src_path!r}); pass --font PATH.  Refusing to draw the "
+            "fallback bitmap font silently (that is how the 206 scale bars "
+            "shipped with the wrong labels).")
 
     for fname, values, tick_x, _ in SCALES:
         im = Image.new("RGBA", (320, 30))
@@ -89,8 +102,11 @@ def build(src_path, out_dir):
 
 if __name__ == "__main__":
     theme_dir = sys.argv[1] if len(sys.argv) > 1 else "."
+    font_path = None
+    if "--font" in sys.argv:
+        font_path = sys.argv[sys.argv.index("--font") + 1]
     src = os.path.join(theme_dir, SRC)
-    build(src, os.path.join(theme_dir, "adjust"))
+    build(src, os.path.join(theme_dir, "adjust"), font_path=font_path)
     print("pointer x tables for the .so (tick - 3):")
     for fname, _, tick_x, ptr_x in SCALES:
         print(f"  {fname}: {{{', '.join(str(p) for p in ptr_x)}}}")

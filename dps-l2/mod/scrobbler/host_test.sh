@@ -46,7 +46,7 @@ echo "== source greps (the removed 1.3 machinery must stay gone)"
 # v1.6 note: these were `! grep -q` one-liners, which set -e NEVER fires on
 # (errexit is suppressed for `!`-inverted commands) - dead assertions that
 # passed while the patterns matched comments.  Live form: if grep; fail.
-# v1.7 (the second review round): the greps run on a COMMENT-STRIPPED copy
+# v1.7: the greps run on a COMMENT-STRIPPED copy
 # (-fpreprocessed -dD -E -P) - the v1.6 form scanned comments too, so
 # future prose mentioning a removed construct ("settime.txt", "length/2",
 # "240") would fail CI without any code change.  Compiled STRINGS still
@@ -125,8 +125,15 @@ db.execute("INSERT INTO HISTORY_TABLE (path,name,album,artist,begin_time,end_tim
 db.commit()
 EOF
 }
-waitfor() { # waitfor <needle> <seconds> <file>
-    local n="$1" i=$(( $2 * 5 )) f="$3"
+waitfor() { # waitfor <needle> <seconds> <file>  (integer seconds only)
+    local n="$1" i f="$3"
+    # 207 §7.1 lesson: a fractional seconds argument used to die inside
+    # $(( )) arithmetic, the function aborted, and - because the caller
+    # ran it as a plain statement under set -e, which the abort did NOT
+    # trigger - the assertion SILENTLY PASSED without checking anything
+    # (the v1.6 dead-grep class again).  Validate loudly instead.
+    case "$2" in ''|*[!0-9]*) echo "FAIL: waitfor seconds '$2' is not an integer" >&2; exit 1;; esac
+    i=$(( $2 * 5 ))
     while [ "$i" -gt 0 ]; do
         if [ -f "$f" ] && grep -q -- "$n" "$f"; then return 0; fi
         sleep 0.2
@@ -507,7 +514,7 @@ stop_daemon; stop_bumper
 # ================= scenario M (v1.7): the scheduler CPU budget =================
 echo "== scenario M: no busy-spin - CPU ~0 pending-paused, stalled, and playing; stall->resume->scrobble"
 new_env M
-# v1.7 (the second review round): production-CONSISTENT RATIOS (the main
+# v1.7: production-CONSISTENT RATIOS (the main
 # battery's -DSAMPLE_MS=500 masks the 1.5 spin entirely; the v1.6 build kept
 # the production values but STALL_MS=1500 < SAMPLE_MS=5000 meant the
 # "playing" window transiently stalled and the paused window ended before
@@ -551,6 +558,150 @@ start_bumper 100                       # finish the 30 s (here 6 s) rule -> the 
 waitfor "SCROBBLED Artist Q - Title Q" 12 "$S/scrobbled.log"
 ok "resume-to-scrobble: the stalled track scrobbles after resuming (the v1.7 near-threshold re-arm held)"
 echo "  M ok"
+stop_daemon; stop_bumper
+
+# ============ scenario N (207 §7.1): the stalled probe deadline ============
+echo "== scenario N: a stalled candidate track falls back to wall-clock AT the probe deadline (not the next idle tick)"
+new_env N
+# PHASE-LOCKED DESIGN - two earlier drafts were wrong, measured both times:
+# (1) the OLD scheduler's transition fires at the first IDLE HOUSEKEEPING
+#     TICK at/after the probe expiry (the v1.7 resume watcher refreshes
+#     probe_expired there), NOT "never"; its tick grid is anchored at
+#     daemon startup (t_house = boot, +HOUSE_IDLE_MS while idle) - the
+#     first draft's PROBE_MS=6000 landed the expiry right on a tick;
+# (2) a fractional `waitfor ... 1.5` silently passed without checking
+#     anything (arithmetic abort) - waitfor now validates integers.
+# The lock: the grid origin is the "database ok" boot line (logged right
+# before t_house is armed).  Adopt at origin+0.2 s, stall at
+# ~origin+2.0-2.5+0.2 s (BEFORE the origin+4 s grid tick, so the grid
+# never re-arms at the ACTIVE 200 ms cadence), probe expiry at
+# adoption+9.5 s = ~origin+9.9 s - strictly between the origin+8 s and
+# origin+12 s grid ticks.  The OLD scheduler therefore provably
+# transitions at ~origin+12 s; the fix wakes AT the deadline.  The
+# assertion point, origin+~10.9 s (fixed sleeps from the boot line, no
+# waitfor-relative drift), sits between them.  The red side was measured
+# with this exact scenario against the pre-§7.1 build: transition at
+# origin+12.0 s, assertion window closes ~1 s earlier.
+cc -O2 -Wall -Wextra -Wno-misleading-indentation -DSCROBBLED_TEST \
+   -DSCROBBLE_MS=3000 -DSAMPLE_MS=500 -DHOUSE_MS=200 -DHOUSE_IDLE_MS=4000 \
+   -DPROBE_MS=9500 -DSTALL_MS=2000 -DBUSY_RETRY_MS=100 \
+   ${SCROBBLED_EXTRA_CFLAGS:-} scrobbled.c minisql.c tags.c -o "$BASE/scrobbled_probe"
+"$BASE/scrobbled_probe" -d "$T" -m "$S" -i "$IRQ" -a "$E/no-alsa" -o "$SDLOG" -f > "$E/n.out" 2>&1 &
+D=$!
+waitfor "database ok, history empty" 8 "$S/scrobbled.log"   # the phase origin: t_house arms right after this line
+sleep 0.2
+insert "Artist R" "Title R"          # NO bumper: candidate mode stays silent
+sleep 10.6                            # -> ~origin+10.9 s: past the probe deadline, before the origin+12 s tick
+grep -q "now playing: Artist R - Title R" "$S/scrobbled.log" || die "scenario N: no adoption"
+grep -q "track stalled" "$S/scrobbled.log" || die "scenario N: never stalled"
+n=0; while [ $n -lt 5 ]; do
+    grep -q "playback detection: no audio interrupt moved - counting wall-clock time" "$S/scrobbled.log" && break
+    sleep 0.1; n=$((n+1))
+done
+[ $n -lt 5 ] || die "scenario N: the stalled probe expiry did not fire AT the deadline (the old scheduler would sleep to the ~origin+12 s idle tick)"
+ok "the stalled probe expiry fires AT the deadline (the old scheduler slept to the ~origin+12 s idle tick)"
+waitfor "playback resumed after a stall" 3 "$S/scrobbled.log"
+waitfor "SCROBBLED Artist R - Title R" 6 "$S/scrobbled.log"
+ok "wall-clock counting carries the stalled track across the 30 s (here 3 s) rule"
+echo "  N ok"
+stop_daemon
+
+# ============ scenario O (207 §7.5): the lock + the bounded shutdown ============
+echo "== scenario O: single-instance lock, stale-lock takeover, prompt SIGTERM exit"
+new_env O
+start_bumper 0
+"$BASE/scrobbled" -d "$T" -m "$S" -i "$IRQ" -a "$E/no-alsa" -o "$SDLOG" -f > "$E/o1.out" 2>&1 &
+D1=$!
+waitfor "scrobbled 1.7 start" 5 "$S/scrobbled.log"
+insert "Artist S" "Title S"
+waitfor "now playing: Artist S - Title S" 5 "$S/scrobbled.log"
+[ -f "$S/scrobbler.lock/pid" ] || die "scenario O: no lock pid while running"
+ok "the running daemon holds the lock (scrobbler.lock/pid)"
+# a second instance in the SAME state dir must refuse and exit 0 (the
+# desired state - a running scrobbled - is already satisfied)
+"$BASE/scrobbled" -d "$T" -m "$S" -i "$IRQ" -a "$E/no-alsa" -o "$SDLOG" -f > "$E/o2.out" 2>&1
+RC2=$?
+[ "$RC2" -eq 0 ] || die "scenario O: the second instance exited rc=$RC2 (want 0)"
+waitfor "another scrobbled instance (pid" 3 "$S/scrobbled.log" || die "scenario O: no another-instance line"
+kill -0 "$D1" 2>/dev/null || die "scenario O: the FIRST instance died"
+ok "the second instance refuses the lock and exits 0; the first keeps running"
+# a SIGKILL leaves the lock behind: the next start must detect the dead
+# pid, clean it, and run (the crashed-daemon recovery path)
+kill -9 "$D1" 2>/dev/null; wait "$D1" 2>/dev/null || true
+[ -d "$S/scrobbler.lock" ] || die "scenario O: the SIGKILLed daemon's lock vanished (test broken)"
+"$BASE/scrobbled" -d "$T" -m "$S" -i "$IRQ" -a "$E/no-alsa" -o "$SDLOG" -f > "$E/o3.out" 2>&1 &
+D=$!
+waitfor "scrobbler lock stale" 3 "$S/scrobbled.log" || die "scenario O: no stale-lock line"
+insert "Artist T" "Title T"
+waitfor "now playing: Artist T - Title T" 5 "$S/scrobbled.log" || die "scenario O: the takeover daemon never adopted"
+ok "a stale lock (dead pid) is cleaned and taken over"
+stop_daemon
+[ ! -e "$S/scrobbler.lock" ] || die "scenario O: the lock outlived a clean SIGTERM stop"
+ok "a clean stop releases the lock"
+# the bounded shutdown PIN: an IDLE daemon (no track, HOUSE_IDLE_MS=8000)
+# must act on SIGTERM within ~1 s.  Honest scope: this is GREEN on the
+# pre-§7.5 build too - signal(7) lists poll(2) among the calls NEVER
+# restarted even with SA_RESTART (the first draft's "SA_RESTART linger"
+# claim was measured wrong); the sigaction install in 207 just makes the
+# property explicit, and this leg pins it against regressions
+cc -O2 -Wall -Wextra -Wno-misleading-indentation -DSCROBBLED_TEST \
+   -DSCROBBLE_MS=3000 -DSAMPLE_MS=500 -DHOUSE_MS=200 -DHOUSE_IDLE_MS=8000 \
+   -DBUSY_RETRY_MS=100 -DRETRY_MS=400 -DMIRROR_MS=800 -DPROBE_MS=8000 \
+   ${SCROBBLED_EXTRA_CFLAGS:-} scrobbled.c minisql.c tags.c -o "$BASE/scrobbled_term"
+new_env O2
+"$BASE/scrobbled_term" -d "$T" -m "$S" -i "$IRQ" -a "$E/no-alsa" -o "$SDLOG" -f > "$E/o4.out" 2>&1 &
+D=$!
+waitfor "scrobbled 1.7 start" 5 "$S/scrobbled.log"
+waitfor "database ok" 3 "$S/scrobbled.log"
+sleep 0.5                                  # it is inside the 8 s idle poll now
+T0=$(date +%s.%N)
+kill -TERM "$D"
+wait "$D" 2>/dev/null || true
+T1=$(date +%s.%N)
+el=$(python3 -c "print(f'{$T1-$T0:.2f}')")
+ok "SIGTERM during the idle poll exits in ${el}s (bound 1.5 s - a PIN, green on HEAD too: poll is never restarted even under SA_RESTART)"
+python3 -c "import sys; sys.exit(0 if $el < 1.5 else 1)" || die "scenario O: SIGTERM exit took ${el}s - the SA_RESTART linger is back"
+echo "  O ok"
+
+# ======== scenario P (207): the resolved-probe deadline ========
+echo "== scenario P: a RESOLVED detector must not busy-spin after the probe deadline"
+new_env P
+# The probe_until defect: armed at adoption (candidate
+# mode) used to clear ONLY at the scrobble or the next adoption.  When
+# det_mode resolved DURING the probe window (the bumper moves an IRQ count)
+# and the track then pended (paused) past the deadline, the wait term
+# `probe_until && now >= probe_until -> timeout = 0` forced poll(...,0)
+# EVERY iteration - the §29.13 busy-spin class, reintroduced, for the rest
+# of the track.  Scenario M never sees it: its build keeps PROBE_MS at the
+# production 60 s, far past the scenario's ~15 s.  Here the window is 4 s.
+# Shape: resolve via the IRQ path at ~t0+1 s, pause at ~t0+2 s (pending,
+# never scrobbled), expiry at t0+4 s, stall at ~t0+5 s; measure t0+6..9.
+cc -O2 -Wall -Wextra -Wno-misleading-indentation -DSCROBBLED_TEST \
+   -DSCROBBLE_MS=6000 -DSAMPLE_MS=1000 -DHOUSE_MS=200 -DHOUSE_IDLE_MS=1000 \
+   -DPROBE_MS=4000 -DSTALL_MS=3000 -DBUSY_RETRY_MS=100 \
+   ${SCROBBLED_EXTRA_CFLAGS:-} scrobbled.c minisql.c tags.c -o "$BASE/scrobbled_probe2"
+ticks() { awk '{print $14+$15}' "/proc/$D/stat" 2>/dev/null || echo 0; }
+start_bumper 100                          # the IRQ counts move: det_mode resolves
+"$BASE/scrobbled_probe2" -d "$T" -m "$S" -i "$IRQ" -a "$E/no-alsa" -o "$SDLOG" -f > "$E/p.out" 2>&1 &
+D=$!
+waitfor "scrobbled 1.7 start" 5 "$S/scrobbled.log"
+insert "Artist U" "Title U"
+waitfor "now playing: Artist U - Title U" 5 "$S/scrobbled.log"   # adoption: probe_until armed (candidate)
+waitfor "playback detection: audio DMA interrupt" 5 "$S/scrobbled.log" \
+    || die "scenario P: the detector never resolved (fixture broken)"
+ok "the detector RESOLVED during the probe window (the spin's precondition)"
+stop_bumper                                # pause: the track pends, never scrobbled
+sleep 4.5                                  # -> past the 4 s probe expiry, into the stall
+grep -q "track stalled" "$S/scrobbled.log" || die "scenario P: never stalled (fixture broken)"
+grep -q "SCROBBLED Artist U" "$S/scrobbled.log" && die "scenario P: scrobbled early (fixture broken)"
+t0=$(ticks); sleep 3; t1=$(ticks)          # the window: post-resolution, post-expiry, pending+stalled
+d=$((t1 - t0))
+if [ "$d" -lt 50 ]; then ok "resolved+expired: $d CPU ticks over 3 s (the unfixed spin: hundreds)"; else
+    fail "resolved+expired: $d CPU ticks over 3 s - probe_until outlived the resolution (the busy-spin is back)"; fi
+start_bumper 100                           # closure: the paused track still scrobbles
+waitfor "SCROBBLED Artist U - Title U" 15 "$S/scrobbled.log" || die "scenario P: no scrobble after the resume"
+ok "the paused-past-deadline track still scrobbles after resuming"
+echo "  P ok"
 stop_daemon; stop_bumper
 
 # ================= verdict =================

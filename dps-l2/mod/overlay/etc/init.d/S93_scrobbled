@@ -1,12 +1,31 @@
 #!/bin/sh
-# DPS-L2 mod: offline scrobbler (scrobbled 1.4: event-driven, timeless logs
+# DPS-L2 mod: offline scrobbler (scrobbled 1.7: event-driven, timeless logs
 # only, no clock machinery).  Default OFF (build 206): starts only when
 # /data/.dpsmod/scrobble is 1.  The Playback Settings row 15 toggles it live
 # (the .so runs "S93 start" / killall); the state file survives reboots and
 # version resets (S92 never deletes it).
+# 207 §7.5: one shared lifecycle path.  scrobbled enforces single-instance
+# itself via the mkdir-atomic /data/.dpsmod/scrobbler.lock (the shipped
+# busybox has no flock); this script coordinates through the lock's pid:
+#   stop    - killall, then a BOUNDED wait on the lock pid
+#   start   - the stage/state gates, then a live leftover (the toggle's
+#             killall may still be mid-exit in the daemon) is TERMed and
+#             waited the same bound before launching
+#   restart - stop + start;  status - the lock pid says
+# The 206r2 liveness probe now runs in the BACKGROUND: the UI toggle calls
+# start and must not block on the 1 s sleep.
 # Runs at nice 19: never competes with the player (single-core CPU).
 
 M=/data/.dpsmod
+LOCK=$M/scrobbler.lock
+
+# 207 §8.1: the shared shell library (one migration at a time - this script's
+# lock/pid helpers ARE the library's, verbatim semantics: the mkdir-atomic
+# lock with the pid file, kill -0 liveness, the bounded 3 s 0.1 s-step wait).
+# shellcheck disable=SC1091   # the library is a separate unit (checked on its own)
+. /usr/lib/dpsmod.sh
+export DPSMOD_M=$M
+
 case "$1" in
   start)
 	mkdir -p $M
@@ -17,29 +36,70 @@ case "$1" in
 	    echo "$(date) scrobbled disabled (scrobble state Off)" >> $M/boot.log
 	    exit 0
 	fi
+	# 207 step 5: honor noscrobble - the player crash net sets it (2 early
+	# exits in a row) so a crash-looping player also suppresses the daemon;
+	# S92's modon recovery and the next version reset both clear it
+	if [ -f $M/noscrobble ]; then
+	    echo "$(date) scrobbled suppressed (noscrobble: the player crash net)" >> $M/boot.log
+	    exit 0
+	fi
+	# a live lock at start: either the UI toggle's killall is still
+	# mid-exit in the old daemon, or the daemon is already up.  TERM the
+	# pid (idempotent on an already-TERMed process) and wait bounded;
+	# if it will not go, the desired state - a running scrobbled - is
+	# satisfied, leave it.
+	if dpsmod_pid_alive "$(dpsmod_lock_pid "$LOCK")"; then
+	    p=$(dpsmod_lock_pid "$LOCK")
+	    echo "$(date) scrobbled start: stopping the old instance (pid $p)" >> $M/boot.log
+	    kill -TERM "$p" 2>/dev/null
+	    if ! dpsmod_wait_gone "$p"; then
+		echo "$(date) scrobbled start: pid $p did not exit in 3 s - leaving it running" >> $M/boot.log
+		exit 0
+	    fi
+	fi
 	[ -x /usr/bin/scrobbled ] && nice -n 19 /usr/bin/scrobbled
-	echo "$(date) scrobbled started rc=$?" >> $M/boot.log
-	# 206r2 (§29.9): the round-5 debug line - did the daemon survive its own
-	# startup?  (scrobbled self-daemonizes; this settles "gate ok but daemon
-	# dead" in the boot log without adb.)
-	sleep 1
+	rc=$?
+	echo "$(date) scrobbled started rc=$rc" >> $M/boot.log
+	# 206r2 (§29.9): the round-5 debug line - did the daemon survive its
+	# own startup?  (scrobbled self-daemonizes; this settles "gate ok but
+	# daemon dead" in the boot log without adb.)  207 §7.5: backgrounded
+	# (the toggle caller returns at once; the line lands a second later).
+	( sleep 1
 	if pidof scrobbled >/dev/null 2>&1; then
 	    echo "$(date) scrobbled alive after start" >> $M/boot.log
 	else
 	    echo "$(date) scrobbled NOT running 1s after start" >> $M/boot.log
-	fi
+	fi ) &
 	;;
   stop)
 	killall scrobbled >/dev/null 2>&1
+	if dpsmod_pid_alive "$(dpsmod_lock_pid "$LOCK")"; then
+	    p=$(dpsmod_lock_pid "$LOCK")
+	    if dpsmod_wait_gone "$p"; then
+		echo "$(date) scrobbled stopped (pid $p)" >> $M/boot.log
+	    else
+		# bounded shutdown: never hang the caller on a stuck daemon.
+		# The lock is KEPT - the daemon removes it at its own exit.
+		echo "$(date) scrobbled stop: pid $p did not exit in 3 s - leaving it (it exits on its own)" >> $M/boot.log
+		exit 0
+	    fi
+	fi
+	rm -rf "$LOCK"		# a dead lock must not burden the next start
 	;;
   restart|reload)
-	killall scrobbled >/dev/null 2>&1
-	if [ "$(cat $M/scrobble 2>/dev/null)" = "1" ] && [ -x /usr/bin/scrobbled ]; then
-	    nice -n 19 /usr/bin/scrobbled
+	"$0" stop
+	"$0" start
+	;;
+  status)
+	if dpsmod_pid_alive "$(dpsmod_lock_pid "$LOCK")"; then
+	    echo "scrobbled running (pid $(dpsmod_lock_pid "$LOCK"))"
+	    exit 0
 	fi
+	echo "scrobbled not running"
+	exit 3
 	;;
   *)
-	echo "Usage: $0 {start|stop|restart}"
+	echo "Usage: $0 {start|stop|restart|status}"
 	exit 1
 esac
 exit 0

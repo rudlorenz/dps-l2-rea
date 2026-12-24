@@ -37,9 +37,22 @@ static uint8_t *page(struct db *d, uint32_t n)
     return d->pg;
 }
 
+/* 207 §7.4: pre-read validation.  Every on-page count/offset is hostile
+ * until proven: the usable size must be a legal SQLite page (>= 480,
+ * fileformat2 §1.6), a cell count must leave room for its pointer array
+ * inside the page, and a cell/interior pointer must fall inside the
+ * usable region BEFORE anything dereferences it.  All checks run before
+ * the read they guard; a violation means "busy/corrupt - retry later",
+ * the caller contract. */
+static int ncell_fits(uint32_t ncell, uint32_t ptr_base, uint32_t usable)
+{
+    return (uint64_t)ncell * 2 + ptr_base <= usable;
+}
+
 /* collect the payload of a table-leaf cell (follows overflow pages) */
 static uint8_t *payload(struct db *d, const uint8_t *cell, const uint8_t *pend, int64_t *rowid, int64_t *plen)
 {
+    if (cell >= pend) return NULL;
     int64_t P;
     int n = varint(cell, pend, &P); if (n < 0 || P < 0 || P > (1 << 24)) return NULL;
     cell += n;
@@ -47,11 +60,15 @@ static uint8_t *payload(struct db *d, const uint8_t *cell, const uint8_t *pend, 
     cell += n;
     int64_t U = d->usable, X = U - 35, M = ((U - 12) * 32 / 255) - 23, K = M + ((P - M) % (U - 4));
     int64_t local = P <= X ? P : (K <= X ? K : M);
-    if (cell + local > pend) return NULL;
+    if (local < 0 || cell + local > pend) return NULL;
     uint8_t *buf = malloc(P + 1);
     if (!buf) return NULL;
     memcpy(buf, cell, local);
-    uint32_t ovf = local < P ? be32(cell + local) : 0;
+    uint32_t ovf = 0;
+    if (local < P) {
+        if (cell + local + 4 > pend) { free(buf); return NULL; }  /* the overflow pointer */
+        ovf = be32(cell + local);
+    }
     int64_t got = local;
     int hops = 0;
     while (got < P) {
@@ -77,8 +94,9 @@ static uint8_t *last_row(struct db *d, uint32_t root, int64_t *rowid, int64_t *p
         uint32_t ncell = be16(h + 3);
         if (h[0] == 0x05) { pn = be32(h + 8); continue; }       /* interior table: right-most child */
         if (h[0] != 0x0D || ncell == 0) return NULL;          /* leaf table */
+        if (!ncell_fits(ncell, 8 + (pn == 1 ? 100 : 0), d->usable)) return NULL;   /* the pointer array must fit the page */
         uint32_t off = be16(h + 8 + 2 * (ncell - 1));
-        if (off >= d->psz) return NULL;
+        if (off >= d->usable) return NULL;
         return payload(d, p + off, p + d->usable, rowid, plen);
     }
     return NULL;
@@ -165,6 +183,7 @@ int ms_newest_row(const char *dbfile, const char *table, uint32_t *cc, struct ms
     d.psz = be16(hdr + 16); if (d.psz == 1) d.psz = 65536;
     if (d.psz < 512 || (d.psz & (d.psz - 1))) goto out;
     d.usable = d.psz - hdr[20];
+    if (d.usable < 480) goto out;               /* fileformat2 §1.6: the minimum */
     d.enc = be32(hdr + 56); if (d.enc < 1 || d.enc > 3) d.enc = 1;
     off_t fsz = lseek(d.fd, 0, SEEK_END);
     d.npages = fsz / d.psz;
@@ -189,19 +208,27 @@ int ms_newest_row(const char *dbfile, const char *table, uint32_t *cc, struct ms
         uint8_t *h = p + (pn == 1 ? 100 : 0);
         uint32_t ncell = be16(h + 3);
         if (h[0] == 0x05) {
-            if (sp + ncell + 1 > 64) goto out;
+            if (!ncell_fits(ncell, 12 + (pn == 1 ? 100 : 0), d.usable) || sp + ncell + 1 > 64) goto out;
             stack[sp++] = be32(h + 8);
-            for (uint32_t i = 0; i < ncell; i++) stack[sp++] = be32(p + be16(h + 12 + 2 * i));
+            for (uint32_t i = 0; i < ncell; i++) {
+                uint32_t cptr = be16(h + 12 + 2 * i);
+                if (cptr + 4 > d.usable) goto out;             /* the child pointer must fit the page */
+                stack[sp++] = be32(p + cptr);
+            }
             continue;
         }
         if (h[0] != 0x0D) goto out;
+        if (!ncell_fits(ncell, 8 + (pn == 1 ? 100 : 0), d.usable)) goto out;
         uint8_t *copy = malloc(d.psz);           /* payload() reuses d.pg for overflow pages */
         if (!copy) goto out;
         memcpy(copy, p, d.psz);
         h = copy + (pn == 1 ? 100 : 0);
         for (uint32_t i = 0; i < ncell && !root; i++) {
             int64_t rid, plen;
-            uint8_t *pl = payload(&d, copy + be16(h + 8 + 2 * i), copy + d.usable, &rid, &plen);
+            uint32_t cptr = be16(h + 8 + 2 * i);
+            if (cptr >= d.usable) { free(copy); goto out; }    /* payload() re-checks, but the
+                                                                 * varint cursor must start in-page */
+            uint8_t *pl = payload(&d, copy + cptr, copy + d.usable, &rid, &plen);
             struct ms_row m = {0};
             if (pl && decode(&d, pl, plen, &m) == 0 && m.ncol >= 4 && m.text[0] && m.text[1] &&
                 !strcmp(m.text[0], "table") && !strcmp(m.text[1], table))

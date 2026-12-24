@@ -98,198 +98,52 @@
 #include <errno.h>
 #include <time.h>
 
-#define VER 54   /* build 206r4 (report §29.13, the THIRD review round):
-                   * the VER 53 tree re-rolled before any flash with the
-                   * third review's fixes (issues 1, 2, 4, 5; the scrobbler
-                   * STALL issue 3 is ACCEPTED AS-IS, the owner's call -
-                   * documented in §29.13):
-                   * (1) STATE-AWARE FAILED-PICK RECONCILE: a failed pick
-                   * re-reads reg 37 under the lock before reconciling -
-                   * a previous character still verified-engaged (5) is
-                   * KEPT (the old unconditional stock-shape reconcile
-                   * DISengaged it and left the row claiming a character
-                   * the chip stopped playing); a verified DISENGAGED (0)
-                   * commits the row to Standard + the saved-shape
-                   * reconcile; an unreadable reg 37 keeps the VER 53
-                   * reconcile.  The failed boot tick reconciles through
-                   * the same helper.
-                   * (2) THE TICK RECONCILES PER FAILED EDGE: the boot
-                   * reapply reconciles (state-aware) under the SAME lock
-                   * hold on every rc == -2 apply, not only at give-up - a
-                   * one-edge-then-pause session no longer leaves the
-                   * volumes raw-muted / the shape bits cleared for 24 h.
-                   * (3) SCROBBLER: the STALL resume-discard issue is
-                   * deliberately KEPT AS-IS (accepted tradeoff, the
-                   * owner's call - scrobbled stays 1.7; see §29.13).
-                   * (4) THE KERNEL-TABLE GATE IS A PERSISTENT, TWO-CAUSE
-                   * STATE: an identity refusal or a /dev/mem read failure
-                   * now ARMS the gate too (a stock/junk/crashed table
-                   * must never be uploaded by a later `cset 8`), the gate
-                   * is PERSISTED to /data/.dpsmod/kmemgate so it survives
-                   * player restarts (checked at init, cleared only on a
-                   * read-verified pass), and the UNTRUSTED arm is NEVER
-                   * repaired (a blind unity write into a stock kernel's
-                   * rodata is exactly the VER 53 catastrophe; only the
-                   * DIRTY arm - our own broken swap - re-attempts the
-                   * verified repair).  The post-cset restore and the
-                   * partial-write repair now run the READ-VERIFIED
-                   * fir_kmem_repair() (write + read + memcmp), so a write
-                   * that reports success but leaves stale bytes latches
-                   * the gate instead of leaving a personality table in
-                   * kernel memory.
-                   * (5) THE REMAINING TOCTOU/FALLBACK WINDOWS: the boot
-                   * give-up re-reads the firchar state under the lock and
-                   * hands the chip to a newer pick instead of stomping it
-                   * (and the retry budget RESETS on adopt); the t+6
-                   * saved-filter guard re-reads data33 under the lock (a
-                   * Digital Filter pick at t+5.9 is no longer overwritten
-                   * by the stale saved cset); a gated Digital-Filter NOS
-                   * pick whose raw script fails runs the volume/iir
-                   * restore cset before returning; and the IIR / DPLL /
-                   * reg-13 / scale workers commit their state files only
-                   * after a successful apply (a failed cset no longer
-                   * leaves the row claiming a value the chip never got).
-                   * VER 53 = build 206r4 (report §29.13, the SECOND review round):
-                  * the VER 52 tree re-rolled before any flash with the
-                  * second review's fixes:
-                  * (1) IDENTITY: fir_hiby_ref is EXCLUDED from the
-                  * kernel-table allow-list - it is the stock V1.3 table
-                  * verbatim (by design: the personality reproduces HiBy's
-                  * own pulse), so admitting it admitted an unpatched
-                  * STOCK kernel, whose rodata the route would corrupt.
-                  * A crashed HiBy-Ref swap self-heals via the script.
-                  * (2) TRANSACTIONAL LOCKING: fir_apply holds fir_mx
-                  * across the state read + write + apply + verify + the
-                  * failure reconcile (no unlock window for a newer pick
-                  * to be stomped by a stale reconcile); the boot tick
-                  * locks BEFORE its state re-check and honors the apply
-                  * return; filt_apply commits data33/firchar only after
-                  * a successful cset.
-                  * (3) FAILED PICKS ROLL BACK: the state file returns to
-                  * the previous character when a pick does not land -
-                  * the row claims what plays.  Standard failures are
-                  * handled too, and the disengage is VERIFIED (reg37==0;
-                  * reg37==5 for saved-NOS, which re-engages kernel NOS).
-                  * (4) THE DIRTY TABLE IS A STATE: the unity restore is
-                  * retried and read-verified; the dead latch re-attempts a
-                  * VERIFIED repair before every refusal (self-heal); and
-                  * while gated every cset-8 path (filt 7, the reconciles,
-                  * Standard-with-saved-NOS, the boot saved-7 cset) is
-                  * redirected away from the kernel cave (the raw NOS
-                  * engage, or a skip + log at rails-down boot).
-                  * (5) BOOT: the give-up reconcile (shape re-asserted,
-                  * row back to Standard), the F8 early-pick guard under
-                  * fir_mx before the t+6 saved-filter cset, and the
-                  * saved-NOS-boot skip while gated (the audio-edge retry
-                  * stays the 207 work item).
-                  * (6) fir.sh IS FAIL-FAST: set -e - a failed raw write
-                  * can no longer be masked by the closing amixer cset;
-                  * the saved-NOS close carries a volume-restore fallback.
-                  * VER 52 = build 206r4 (report §29.13, the PRE-FLASH review round):
-                  * the kernel-table route (VER 51) plus the review's
-                  * correctness fixes, none of which have shipped:
-                  * (1) SERIALIZATION: a process-wide fir_mx now covers
-                  * every FIR apply (the /dev/mem table swap -> the cave
-                  * cset -> the unity restore), the Digital Filter pick's
-                  * cset, and the boot reapply's saved-filter cset - the
-                  * review's race: an uncoordinated cset 8 during a table
-                  * swap makes the cave upload a mixed/wrong table and
-                  * both appliers "succeed" (the reg-37 verify cannot see
-                  * WHICH table is engaged).  The boot tick also re-reads
-                  * firchar_state() AFTER its 500 ms resume wait and
-                  * abandons the apply if the pick moved (the stale-fv
-                  * stomp window).  The Digital Filter pick resets the
-                  * firchar state BEFORE its cset now (the boot thread
-                  * could re-apply a dead personality in the old order's
-                  * window).
-                  * (2) TABLE-SWAP SAFETY: a pre-write identity read - the
-                  * kernel table must match the unity pulse or one of our
-                  * personalities before the fast path runs (a wrong
-                  * address / a foreign kernel / a crash-mid-swap leaves
-                  * it as "unexpected" -> refuse, script fallback, never
-                  * blind-write); a partial write ALWAYS attempts the
-                  * unity restore; a failed restore sets fir_kmem_dead for
-                  * the session (script route only after that).
-                  * (3) REAL STATUS: sh() loops on waitpid only for EINTR
-                  * (the old `while (waitpid() < 0);` spun forever on
-                  * ECHILD) and returns the DECODED exit status; the cave
-                  * cset failing now fails the apply instead of logging
-                  * and returning 0; a menu pick VERIFIES the engagement
-                  * (the two-pass dmesg count: a NACKed readback that
-                  * printks nothing can never be confirmed by a stale
-                  * ring line) and, on failure, re-asserts the saved
-                  * Digital Filter shape (FIR_EN(1) clears the cache's
-                  * shape bits even when every I2C NACKed - a failed pick
-                  * must not leave the chip at shape 000).
-                  * (4) THE STANDARD RECONCILIATION: Standard's script now
-                  * closes with the SAVED Digital Filter shape's cset
-                  * (mixer_of[data33], or 8 = kernel NOS when the saved
-                  * filter IS NOS) and only falls back to the IIR cave
-                  * when the saved index is unknown - the old unconditional
-                  * 9+iir closing left the chip at shape 000 (Fast Linear)
-                  * while the row/label still claimed the saved shape, a
-                  * regression the kernel-table route introduced (the old
-                  * script route never cleared the shape bits).
-                  * (5) THE FRESH-BOOT CONTRACT: the boot reapply now
-                  * ALWAYS asserts DPLL + the reg-13 pattern (absent state
-                  * files = the displayed defaults, DPLL 15 / all-off
-                  * 0xC0) instead of skipping when no pick exists - the
-                  * shipped kernels' cache defaults are the A2l set
-                  * (reg12 0x1A = DPLL 1, reg13 0xE0 = jitter ON), so a
-                  * fresh boot lied about both rows; an out-of-range saved
-                  * filter skips only the filter cset now (the whole
-                  * reapply no longer aborts); the DPLL parse rides
-                  * dpll_state() (the old local parse defaulted corrupt
-                  * files to 1 while the row clamped to 15).
-                  * (6) SMALL: filt_apply bounds-guards its index (the
-                  * harness called it with 8 = real OOB UB); scale_open
-                  * loads only the row's own bar image (the old code
-                  * loaded iir_scale.png on every open and leaked it for
-                  * the DPLL row; the dialog-create failure path leaked
-                  * all three).
-                  * VER 51 = build 206r4 (report §29.13): the round-7 device
-                  * probe + re-disassembly.  (1) The FIR apply routes through the
-                  * re-disassembly.  (1) The FIR apply routes through the
-                  * KERNEL's own NOS cave: our 128-word stage-1 table is
-                  * written into the kernel table via /dev/mem (phys
-                  * 0x41d5a4; lseek+write, never mmap - the kernel's copy
-                  * runs through its own cached direct-map alias, the same
-                  * one Audio_FIR_Init reads, so there is no user/kernel
-                  * cache-alias pair; the O_SYNC mmap route would instead
-                  * create an uncached alias and a stale-cache hazard),
-                  * `amixer cset ...Digital Filter 8` fires the cave
-                  * (ALL-EIGHT-reg setter mute -> 200 ms -> Audio_FIR_Init
-                  * at kernel speed -> FIR_EN(1): reg37=5 + shape bits 000
-                  * in the cache -> 200 ms -> restore), then the unity
-                  * pulse is written back so the stock DF->NOS entry stays
-                  * honest.  ~6.5-9 s of test-node echo writes become
-                  * ~0.5-1 s.  The old script route (with the corrected
-                  * mute set, below) stays as the automatic fallback when
-                  * /dev/mem cannot be opened.
-                  * (2) The fallback script's mute is now ALL EIGHT
-                  * volume regs (16-23 <- 0xFF).  The round-7 probe
-                  * (reg-20 readback 0xFF while playback continued at
-                  * normal level) + the complete setter re-disassembly
-                  * (es9038pro_set_lrch_volume 0x8034b96c chip-writes regs
-                  * 0x14/0x16/0x10/0x12 = 20/22/16/18; 0x8034b8d8 mirrors
-                  * with 21/23/17/19 - the round-5 decode stopped after the
-                  * first two calls and missed the post-epilogue pair)
-                  * settled it: the setters touch every volume reg, the
-                  * cave's closing cset mutes and restores all eight from
-                  * the driver cache, so the full raw mute is exactly
-                  * invertible.  The old 20-23-only mute was INAUDIBLE
-                  * (half the converter set).  Corrected in place: the
-                  * round-5 "stuck mute" was NOT the volume registers -
-                  * the flashed 206 carried the §29.10 scrambled emit, the
-                  * garbage filter was the silence, and the stream-start
-                  * filter re-assert (stub 3, reg37<-0) is what cleared it.
-                  * VER 50 = build 206r3 (report §29.12): the value-parsed
-                  * reg-37 verify (the kernel printk does not zero-pad),
-                  * the per-tick state re-read + FIR_REAPPLY_MAX budget,
-                  * the stock absent-state defaults, S38, and the §29.10
-                  * LSB-first emit fix.  Supersedes VER 49 (206r2), 48 (the
-                  * unflashed first r2 candidate), 47 (206). S92 -> 54 */
-#define GP 0x772060u
+/* 207: the VER constant and the About UI string come from
+ * dpsmod_version.h - GENERATED from dps-l2/mod/VERSION (the one source of
+ * version truth) by gen_version.py; the generated header always carries
+ * whatever VERSION says (regenerated by build_207.sh before every build -
+ * never restate the values here). */
+#include "dpsmod_version.h"
+/* build 206r4 shipped VER 54 (the 206r4 pre-flash re-roll);
+ * the 207 pair flip (2026-12-23) ships VER 55 with the armed
+ * DPSMOD_RECONCILER/DPSMOD_UI_V2 seams.  The per-round changelog that used
+ * to live here is RETIRED - the report is the record: dps_l2_report.md
+ * §29.13 documents every VER 47 (206) through 54 (206r4) round (the
+ * state-aware failed-pick reconcile, the per-failed-edge tick reconcile,
+ * the persistent two-cause kernel-table gate, the F8/F8b boot guards, the
+ * scrobbler STALL policy ACCEPTED AS-IS at the owner's call); the 207
+ * flip itself is §34/the release section.  The version constants live in
+ * dpsmod_version.h (GENERATED from dps-l2/mod/VERSION -
+ * the one source of version truth). */
+
+/* 207: every hiby_player fact - the gp base, the GOT slots,
+ * the framework function/object addresses, the widget record and the
+ * whole-binary FINGERPRINT - lives in the versioned profile header.
+ * The constants moved here VERBATIM (same names, same tokens): the
+ * shipped .so stays byte-identical.  tests/player_profile_check.py
+ * validates the profile against the extracted stock player (the
+ * firmware audit's H section); the constructor gate is DPSMOD_UI_V2. */
+#include "player_profile.h"
+
+/* 207 (THE PAIR FLIP, 2026-12-23): the two workstream seams are now
+ * DEFAULT-ON in the production build - the armed code IS the shipped
+ * code.  DPSMOD_RECONCILER: every audio write path rides the reconciler
+ * (one writer; the legacy backend emits the byte-identical commands).
+ * DPSMOD_UI_V2: the structural play-settings identification, the
+ * token-based scale swallow, the bounded-chunk HD reel, and the
+ * whole-binary player fingerprint gate.  The #ifndef arms keep an
+ * explicit -D override working (the harness's own defines and the
+ * wall's -DDPSMOD_UI_V2 compile flags ride through unchanged); the
+ * retired stock arms were dead-code-swept at the flip (report §34.5).
+ * The 206r4 shipped pair (the audit ledger's byte stream,
+ * libdpsmod.so md5 c8b81b19fbfc112c1ca9efffed3a6ffb) stays tracked in
+ * git as the pre-refactor record; the 207 build re-pins the ledger. */
+#ifndef DPSMOD_RECONCILER
+#define DPSMOD_RECONCILER 1
+#endif
+#ifndef DPSMOD_UI_V2
+#define DPSMOD_UI_V2 1
+#endif
 
 /* build 206: the state directory moved /data/mod -> /data/.dpsmod (hidden from
  * mass-storage browsing of any /data export, one naming story with the SD
@@ -406,7 +260,7 @@ static int my_tv(void *obj, int type, const void *text, int extra)
         if (vp[0] == u'E' && vp[1] == u'V' && vp[2] == u'1' &&
             vp[3] == u'.' && vp[4] == u'3' && vp[5] == 0) {
             L("TRACE version: 'EV1.3' rebranded to 2.0.3 (ra=%p)", __builtin_return_address(0));
-            text = u"2.0.3";
+            text = DPSMOD_UI_TEXT;
         }
     }
     if (pending && type == 8) {
@@ -467,7 +321,7 @@ static int sh(const char *cmd)
     posix_spawnattr_setflags(&at, POSIX_SPAWN_USEVFORK);
     if (posix_spawn(&pid, "/bin/sh", NULL, &at, argv, envp) == 0) {
         pid_t rc;
-        /* VER 52 (the pre-flash review): loop ONLY on EINTR - the old
+        /* VER 52: loop ONLY on EINTR - the old
          * `while (waitpid() < 0);` spun forever on ECHILD (SIGCHLD
          * ignored/reaped elsewhere hung the calling thread for good). */
         do { rc = waitpid(pid, &st, 0); } while (rc < 0 && errno == EINTR);
@@ -511,7 +365,8 @@ static int sh(const char *cmd)
  * the boot reapply ASSERTS the displayed defaults into the driver cache on
  * every fresh boot (the shipped kernels' raw cache defaults are the A2l set
  * - reg12 0x1A, reg13 0xE0 - so absent files can no longer mean "leave the
- * A2l values live while the rows claim stock"; see boot_audio_apply). */
+ * A2l values live while the rows claim stock"; see the boot conversion's
+ * one-shot assert - dpsmod_boot_body at the seam). */
 static const char *const iir_khz[4] = { "47.44", "50", "60", "70" };
 
 static int flag_state(const char *path, int dflt)
@@ -545,7 +400,7 @@ static int dpll_state(void)
 #define MOD13_JIT  MODDIR "/jit"
 #define MOD13_DITH MODDIR "/dith"
 #define MOD13_THD  MODDIR "/thd"
-/* VER 54 (the third review round, issue 5): the pattern apply RETURNS its
+/* VER 54: the pattern apply RETURNS its
  * real status so the row worker commits its state file only when the
  * pattern actually landed (a failed/NACKing write no longer leaves the row
  * claiming a value the chip/driver cache never got).  reg13_apply_pattern
@@ -578,23 +433,39 @@ static void firchar_write(int v);              /* VER 53: the boot give-up reset
 static int  fir_apply_only(int v);             /* 206r3: the apply without the state write */
 static void fir_apply(int v);
 static void df_shape_reconcile(void);          /* VER 53: the boot give-up re-asserts the saved shape */
-static void fir_failed_reconcile(int prev);    /* VER 54: the state-aware variant - a failed pick/tick */
 static int  nos_engage_script(void);           /* VER 53: NOS without the kernel cave (the gated-table fallback) */
 static void fir_kmem_gate_load(void);          /* VER 54: the persistent gate's boot read */
-/* VER 52 (the pre-flash review): every path that can fire the NOS cave or
- * touch the kernel table serializes on fir_mx - the UI pick (fir_apply),
- * the boot reapply (fir_reapply_tick), the Digital Filter pick's cset
- * (filt_apply, whose value-7 NOS entry fires the cave), and the boot
- * reapply's saved-filter cset (boot_audio_apply).  Without it two appliers
+/* VER 52: every path that can fire the NOS cave or
+ * touch the kernel table serializes on fir_mx - the UI pick (fir_apply,
+ * now a reconciler request), the boot reapply's tick + saved-filter cset
+ * (dpsmod_boot_body at the seam, running the same backend ops), and the
+ * Digital Filter pick's cset (filt_apply, whose value-7 NOS entry fires
+ * the cave).  Without it two appliers
  * can interleave a 512-byte table swap with a cave upload (a mixed table
  * engaged, both "succeed", and the reg-37 verify cannot see WHICH table
- * is in the RAM).  Lock ordering note (VER 53, the second review round):
+ * is in the RAM).  Lock ordering note (VER 53):
  * lmx (the log mutex, taken by L()) MAY be nested UNDER fir_mx - every
  * L() call inside a fir_mx section does that - so the reverse order is
  * FORBIDDEN: never take fir_mx while holding lmx (the boot cget block is
  * the one place that could: it releases lmx before the fir_mx section). */
 static pthread_mutex_t fir_mx = PTHREAD_MUTEX_INITIALIZER;
-/* VER 53 (the second review round): the kernel-table route's dirty
+/* 207 Phase 1 (step 3): the seam-captured filt_apply cset outcome, read
+ * by the legacy backend adapter (audio_hw_legacy.c, included at the
+ * reconciler seam below). */
+static int lhw_filt_last_st = -1;
+/* 207 Phase 1 (step 4): the caller adapters, DEFINED at the reconciler
+ * seam below (after the backend statics exist).  Every converted caller
+ * above the seam reaches the reconciler through these.  The int-returning
+ * adapters report 0 = applied, -1 = not (the workers guard their label
+ * updates on it, exactly like the old commit-on-success rule). */
+static void dpsmod_request_fir(int v);
+static void dpsmod_request_df(int shape);
+static int  dpsmod_request_iir(int v);
+static int  dpsmod_request_dpll(int v);
+static int  dpsmod_request_reg13(int composed);
+static void dpsmod_actx_init(void);      /* the lazy ctx init (the seam below) */
+static void *dpsmod_boot_body(void);     /* the converted boot thread body (the seam below) */
+/* VER 53: the kernel-table route's dirty
  * latch - set when a swap left the kernel table in an unknown state
  * (a partial write whose unity repair failed, or a failed post-cset
  * restore).  A latched route is a persistent STATE, not a life
@@ -603,10 +474,10 @@ static pthread_mutex_t fir_mx = PTHREAD_MUTEX_INITIALIZER;
  * `cset 8` path is redirected away from the kernel cave (the cave would
  * upload the unknown table as "NOS") - the raw script engages NOS
  * instead, or the rails-down boot cset is skipped with a log (the
- * audio-edge retry is the 207 work item).  Defined up here:
- * boot_audio_apply reads it long before the route block. */
+ * audio-edge retry is the 207 work item).  Defined up here so the boot
+ * body's backend ops read it long before the route block. */
 static int fir_kmem_dead;
-/* VER 54 (the third review round): the gate's CAUSE.  1 = DIRTY: our own
+/* VER 54: the gate's CAUSE.  1 = DIRTY: our own
  * swap broke the table mid-way (a partial write, a failed restore) - the
  * kernel is known-patched (we wrote to it), so the read-verified unity
  * repair is legitimate and self-heals.  0 = UNTRUSTED: an identity
@@ -651,7 +522,7 @@ static unsigned long audio_irq_sum(void)
  * 0x0 when disengaged), so the 206r2 literal-substring "data:0x05"
  * could never match and the boot reapply retried forever.  Parse the
  * hex value after "data:0x" instead - padding-independent. */
-/* VER 53 (the second review round): the same two-pass freshness check for
+/* VER 53: the same two-pass freshness check for
  * ANY expected reg-37 value - Standard's disengage must be verified too
  * (reg37 == 0), not just an engagement.  The false-negative direction of
  * the line-count compare (a dmesg ring wrap dropping old index:37 lines
@@ -660,7 +531,7 @@ static unsigned long audio_irq_sum(void)
  * check prevents - the safe asymmetry, documented in §29.13. */
 static int fir_verify_reg37(int want)
 {
-    /* VER 52 (the pre-flash review): the TWO-PASS count check.  The old
+    /* VER 52: the TWO-PASS count check.  The old
      * single `dmesg | grep | tail -n 1` could confirm off a STALE ring
      * line whenever the fresh read NACKs and printks nothing (a pick
      * taken while the codec rails are down, with a previous engagement
@@ -703,281 +574,15 @@ static int fir_verify_reg37(int want)
     return 0;
 }
 
-static int fir_verify_engaged(void)
-{
-    return fir_verify_reg37(0x05);
-}
-
-/* 206r2 (§29.9): one wait/apply/verify round of the FIR boot reapply.
- * base = the last-seen audio irq sum; returns 1 when the engagement is
- * verified, 0 = keep waiting.  Extracted from reapply() so the harness
- * can drive the state machine tick by tick against fixture irq tables
- * and the fake es9038 driver.
- * 206r3 (§29.12): the tick applies through fir_apply_only - the 206r2
- * loop called the full fir_apply, whose firchar_write() re-wrote the
- * BOOT-TIME value into the state file on every cycle, actively
- * reverting the user's in-menu picks mid-playback.  The tick must
- * never touch the state file; the loop's own re-read is the single
- * source of truth. */
-static int fir_reapply_tick(int fv, unsigned long *base)
-{
-    unsigned long s = audio_irq_sum();
-    if (s == *base) return 0;                   /* no new activity */
-    *base = s;
-    usleep(500 * 1000);        /* let resume_es9038_pro_status's re-sync land */
-    /* VER 53 (the second review round): the state re-read AND the apply
-     * AND the verify all happen under fir_mx now.  VER 52 checked the
-     * state before taking the lock, leaving the exact window the check
-     * was meant to close (a pick writing state + applying between the
-     * check and the lock was stomped by the stale fv apply below), and
-     * it also discarded fir_apply_only()'s return.  Return 2 = "state
-     * moved" (the caller re-reads, nothing counted); 1 = verified; 0 =
-     * not confirmed yet (counts against the retry budget). */
-    pthread_mutex_lock(&fir_mx);
-    if (firchar_state() != fv) {
-        pthread_mutex_unlock(&fir_mx);
-        L("reapply: firchar moved during the resume wait - abandoning this apply");
-        return 2;
-    }
-    int rc = fir_apply_only(fv);
-    if (rc != 0) {
-        /* VER 54 (the third review round, issue 2): reconcile the failed
-         * edge NOW, under the SAME lock hold, not only at give-up.  The
-         * old code released fir_mx and returned - a session with ONE
-         * failed edge followed by a pause (no further audio activity for
-         * 24 h of polling) left all eight volumes raw-muted (a script
-         * that died mid-mute) or the cache shape bits cleared (a cave
-         * cset that NACKed) while the row kept claiming the character.
-         * rc == -2 means something RAN on the chip; the state-aware
-         * reconcile decides what the chip actually holds.  rc == -1 =
-         * nothing reached the chip at all - nothing to reconcile. */
-        if (rc == -2) fir_failed_reconcile(fv);
-        pthread_mutex_unlock(&fir_mx);
-        L("reapply: the apply FAILED (rc %d)%s - retry at the next edge",
-          rc, rc == -2 ? " - the shape/volumes reconciled under the lock" : "");
-        return 0;
-    }
-    int ok = fir_verify_engaged();
-    pthread_mutex_unlock(&fir_mx);
-    return ok;
-}
-
-/* 206r3 (§29.12): the reapply loop's per-second decision, extracted so the
- * harness can drive the wait/adopt/cancel/budget state machine tick by tick
- * (the same reason fir_reapply_tick exists).  *cur is the loop's adopted
- * character - re-read from the state file on EVERY call, so a FIR pick
- * mid-wait or the Digital Filter pick's firchar reset (filt_apply) always
- * wins over the boot-time value.  *fails counts unverified applies (quiet
- * seconds cost nothing).  Returns 1 = engaged (done), 0 = keep waiting,
- * -1 = stop (Standard was picked, or the retry budget is spent). */
-static int fir_reapply_step(int *cur, unsigned long *base, int *fails)
-{
-    int st = firchar_state();
-    if (st == 0) { L("reapply: firchar -> Standard - the boot apply is cancelled"); return -1; }
-    if (st != *cur) {
-        L("reapply: firchar state -> %d (adopting)", st);
-        *cur = st;
-        *base = audio_irq_sum();      /* skip the in-flight edge */
-        /* VER 54 (the third review round, issue 5): the retry budget is
-         * the FAILED CHARACTER's, not the loop's - without this reset a
-         * newly picked character inherited the four failures of the one
-         * it replaced and got a single unverified attempt before the
-         * give-up. */
-        *fails = 0;
-    }
-    unsigned long b0 = *base;
-    int rc = fir_reapply_tick(*cur, base);
-    if (rc == 1) return 1;
-    if (rc == 2) return 0;          /* VER 52: the state moved mid-tick - the next step re-reads and adopts */
-    if (*base != b0 && ++*fails >= FIR_REAPPLY_MAX) {
-        pthread_mutex_lock(&fir_mx);
-        /* VER 54 (the third review round, issue 5): re-read the state
-         * UNDER the lock before stomping it.  A pick that landed between
-         * the last failed tick and this give-up applied itself (fir_apply
-         * is its own transaction) - reconciling to the saved shape and
-         * writing firchar=0 would disengage a correctly engaged newer
-         * pick.  The pick owns the chip; the loop keeps waiting and
-         * adopts it on the next step. */
-        int now = firchar_state();
-        if (now != *cur) {
-            pthread_mutex_unlock(&fir_mx);
-            L("reapply: firchar -> %d before the give-up - a newer pick owns the chip; no reconcile, no reset (the loop adopts it)", now);
-            return 0;
-        }
-        /* VER 53 (the second review round): the give-up must not leave
-         * the row claiming a character the chip never played - repeated
-         * failed applies can also have cleared the cache's shape bits
-         * (a cave cset ran per attempt), so re-assert the saved DF shape
-         * and drop the state back to Standard.  A later pick applies
-         * normally. */
-        df_shape_reconcile();
-        firchar_write(0);
-        pthread_mutex_unlock(&fir_mx);
-        L("reapply: firchar %d - %d unverified applies, giving up: the saved DF shape re-asserted, the row back to Standard (re-pick to retry)",
-          *cur, *fails);
-        return -1;
-    }
-    return 0;
-}
-
-/* VER 52 (the pre-flash review): the boot audio assert, extracted from
- * reapply() so the harness can drive it directly against the fake chip.
- * v = the saved Digital Filter index (data 33) or -1 = out of range /
- * unreadable (ONLY the filter cset is skipped - the old code aborted the
- * whole boot reapply, leaving IIR/DPLL/reg-13/FIR unapplied too).
- * The fresh-boot contract fix: DPLL and the reg-13 pattern are now asserted
- * UNCONDITIONALLY with the displayed defaults when no pick exists.  The
- * shipped kernels' driver-cache defaults are the A2l set (patch hunk 9:
- * reg12 0x1A = DPLL 1, reg13 0xE0 = jitter eliminator ON - tuned by ear in
- * the §V21 rounds), while the 206r3 UI displays the stock defaults
- * (DPLL 15, JET Off).  The old "apply only when picked" meant a fresh
- * flash / factory-reset boot ran the chip at the A2l values with the rows
- * claiming stock - the rows must never lie, so whatever they DISPLAY is
- * what gets asserted into the driver cache at boot (the codec rails are
- * still down at t+6: both land through the cache and ride the first
- * stream's resume burst, exactly like the IIR merge always has). */
-static void boot_audio_apply(int v)
-{
-    char cmd[160];
-    if (v >= 0 && v < NFILT) {
-        if (dlog) {
-            snprintf(cmd, sizeof cmd, "amixer cget " MIXER " 2>&1 | grep ': values=' >> " MODDIR "/dpsmod.log");
-            L("reapply: saved filter %d -> mixer %d; mixer before:", v, mixer_of[v]);
-            uint32_t t0 = now_ms();
-            pthread_mutex_lock(&lmx); fflush(dlog);
-            int cst = sh(cmd);
-            pthread_mutex_unlock(&lmx);
-            L("reapply: amixer cget status %d (%u ms)", cst, now_ms() - t0);
-        }
-        snprintf(cmd, sizeof cmd, "amixer -q cset " MIXER " %d", mixer_of[v]);
-        pthread_mutex_lock(&fir_mx);   /* serialize with FIR applies - value 8 fires the cave */
-        /* VER 53 (the second review round, F8): re-check the firchar state
-         * UNDER THE LOCK right before the cset.  A FIR character picked in
-         * the first 6 s would be disengaged by this saved-shape cset (every
-         * stock shape path runs the FIR-disable branch) - the early pick
-         * wins, the reapply loop owns the chip, and the saved filter rides
-         * the next stream from the driver cache anyway.
-         * VER 54 (the third review round, issue 5): re-read data33 under
-         * the lock too.  reapply() read it BEFORE this function locked, so
-         * a Digital Filter pick that committed data33 in that window
-         * (filt_apply runs its own cset under the same lock) was
-         * overwritten by the STALE saved cset here - the guard checked
-         * only firchar and missed a pure DF pick.  Any change skips the
-         * cset: the pick already applied it. */
-        int fv = firchar_state();
-        int vnow = orig_get ? orig_get(33) : v;
-        uint32_t t0 = now_ms();
-        int st;
-        if (vnow != v) {
-            st = -1;
-            L("reapply: the saved Digital Filter moved (%d -> %d) before the cset - skipped (the pick already applied it)", v, vnow);
-        } else if (fv != 0) {
-            st = -1;
-            L("reapply: a FIR character (%d) was picked before t+6 - the saved-filter cset skipped (the early pick wins)", fv);
-        } else if (v == 7 && fir_kmem_dead) {
-            st = -1;
-            L("reapply: saved filter NOS but the kernel table is gated - the boot NOS cset skipped (raw writes cannot land at rails-down); re-pick NOS during playback (the audio-edge retry is the 207 work item)");
-        } else {
-            st = sh(cmd);
-        }
-        pthread_mutex_unlock(&fir_mx);
-        if (st != 0) L("reapply: WARNING - the saved filter %d cset status %d (the row may disagree until the next pick)", v, st);
-        L("reapply: saved filter %d -> mixer %d applied (status %d, %u ms)",
-          v, mixer_of[v], st, now_ms() - t0);
-    } else {
-        L("reapply: saved filter %d out of range - the filter cset skipped (the other rows still apply)", v);
-    }
-    /* dps-l2-rea: re-apply the saved IIR bandwidth through the es9038_test
-     * reg-7 merge (kernel patch 0b folds the bits into the cache; the chip
-     * itself picks it up at the first powered stream start) */
-    int iv = iir_state();
-    iir_apply(iv);
-    L("reapply: iir %d (%s kHz) applied via es9038_test", iv, iir_khz[iv]);
-    /* the fresh-boot contract: dpll_state() carries the absent-file default
-     * (15 = the stock cache value 0xFA), so absent = asserted stock - and a
-     * corrupt file now clamps to the same value the ROW displays (the old
-     * local parse defaulted it to 1: hardware and UI disagreed forever) */
-    int dv = dpll_state();
-    snprintf(cmd, sizeof cmd, "amixer -q cset " MIXER_DPLL " %d", dv);
-    int st = sh(cmd);
-    L("reapply: dpll %d asserted at boot (status %d)", dv, st);
-    /* the same for reg 13: reg13_apply() composes the displayed pattern
-     * (absent = 0xC0, all three off - the stock value).  VER 54: the
-     * status is logged so a failed assert is visible in the boot log. */
-    int rs13 = reg13_apply();
-    L("reapply: reg13 pattern asserted at boot (status %d)", rs13);
-}
 
 static void *reapply(void *arg)
 {
-    (void)arg;
-    sleep(6);
-    int v = orig_get(33);                      /* plain read of the loaded sysdata struct */
-    boot_audio_apply((v < 0 || v >= NFILT) ? -1 : v);
-    /* build 206: the FIR personality boot reapply (fir_personality_spec §5) -
-     * only when the user has picked one (absent file = Standard = the chip's
-     * power-on state, nothing to do).  Runs the same script path as a pick,
-     * mutes included - harmless at boot (no audio yet).  Suspend/resume
-     * volatility is unprobed: after a resume the chip falls back to the
-     * built-in shape until the next cold boot or re-pick. */
-    /* 206r3 (§29.12, the 206r2 device session): the loop now (a) re-reads
-     * firchar_state() EVERY second (the 206r2 loop held its boot-time
-     * snapshot, so a FIR pick mid-wait or the Digital Filter pick's
-     * firchar reset was stomped at the next audio edge - Standard cancels
-     * the boot apply outright); (b) bounds its failed-verify retries at
-     * FIR_REAPPLY_MAX - the 206r2 zero-padding verify bug meant the loop
-     * re-applied the stale character every ~10 s of playback for the full
-     * 24 h budget.  On give-up the last apply stays engaged and coherent -
-     * only the confirmation is missing.  Both live in fir_reapply_step so
-     * the harness drives them tick by tick. */
-    {
-        int fv = firchar_state();
-        if (fv > 0) {
-            /* 206r2 (§29.9, round 5): the codec rails power up only at the
-             * first stream ("its I2C only ACKs once playback has begun"),
-             * so the old t+6 one-shot upload NACKed silently unless
-             * playback had already started - the owner's "sometimes the
-             * character applies a couple of seconds into the track" was
-             * exactly that lottery, and when playback started later the
-             * character silently never engaged at all.  Wait for audio
-             * DMA activity (the same /proc/interrupts signal scrobbled
-             * rides), let the stream-start register re-sync land, then
-             * apply - verified through the reg-37 readback, retried at
-             * the next activity edge if the chip was not reachable yet.
-             * The engagement is audible on the first track (a
-             * RAM-volatile FIR has no other userspace route; the
-             * kernel-NOS reapply at t+6 has the same property), but it
-             * is now reliable on every boot. */
-            unsigned long base = audio_irq_sum();
-            int engaged = 0, fails = 0;
-            L("reapply: firchar %d - waiting for the codec rails (audio DMA irq sum %lu)", fv, base);
-            for (long t = 0; !engaged && t < 24L * 3600; t++) {  /* <= 24 h of 1 s polls */
-                sleep(1);
-                int rc = fir_reapply_step(&fv, &base, &fails);
-                if (rc > 0) engaged = 1;
-                else if (rc < 0) break;
-            }
-            if (engaged) L("reapply: firchar %d engaged (reg37 readback ok)", fv);
-        }
-    }
-#if !DPSMOD_FINAL
-    /* dps-l2-rea v13 proof (HBC2500-forced kernel): harvest the first-stream
-     * companion-chip choreography from dmesg.  The program_ram attempts fire
-     * when playback starts; sample dmesg at ~+56/106/156 s and mirror the log
-     * to the card every round so the evidence lands on the SD without a
-     * second boot.  Expected on the proof kernel: 'hbc3000 id code:0x...'
-     * answers, 'id code error' x3, the power cycles, NO 'user code ok', and
-     * afterwards the 2500 lane's rate sets - or silence, which is itself the
-     * answer (the board cannot clock the DAC from the 2500 alone). */
-    for (int round = 1; round <= 3; round++) {
-        sleep(50);
-        L("v13 proof: HBC dmesg harvest round %d:", round);
-        sh("dmesg | grep -aiE 'hbc|id code|user code|samplerate' >> " MODDIR "/dpsmod.log");
-        sh("cp " MODDIR "/*.log " SDMODDIR "/ 2>/dev/null; sync");
-        L("v13 proof: HBC dmesg harvest round %d end", round);
-    }
-#endif
-    return NULL;
+    /* 207 Phase 1 (step 4, the boot conversion - the pair flip made it
+     * THE production arm): the t+6 thread IS the reconciler driver - the
+     * body lives at the seam (dpsmod_boot_body: the ratified one-shot
+     * assert + the FIR edge loop; the retired shipped machine is
+     * dead-code-swept, report §34.5). */
+    return dpsmod_boot_body();
 }
 
 static int verify(const struct patch *p, unsigned n, const char *what)
@@ -1010,6 +615,7 @@ static int apply(const struct patch *p, unsigned n)
 #define PL_IMG    196         /* plane: 16 stock frame handles */
 typedef char *(*res_str_t)(int id, char *buf);            /* lg_get_res_str 0x41e020 */
 typedef void *(*img_load_t)(const char *path, int cmode); /* lg_image_load  0x45e5e0 */
+typedef void (*img_unload_t)(void *bmp);                  /* lg_image_unload 0x45e660 */
 static void *hd_img[HD_N];
 static int hd_fps = 60;       /* frames per second = frames per revolution, divides HD_N */
 static int hd_skip = 1;       /* use every hd_skip-th HD frame */
@@ -1018,36 +624,68 @@ static uint32_t hd_last_ms, hd_phase;
 static int hd_last_f = -1;
 static void *hd_last_p;
 
-static void hd_load(void)
+
+/*
+ * 207 (report §33.6; the pair flip made it the production arm): bounded-chunk
+ * predecode + partial-failure cleanup.  The retired one-shot hd_load is
+ * dead-code-swept (report §34.5).  Two defects fixed:
+ *
+ *   - the one-shot load decoded up to 60 PNGs SYNCHRONOUSLY inside the
+ *     first UI timer tick (a visible first-play stall; the log even
+ *     measured it).  This arm loads HD_CHUNK frames per tick and
+ *     serves the STOCK animation on every tick until the last chunk
+ *     lands, so no single tick stalls.
+ *
+ *   - a mid-load failure used to leave every already-decoded frame
+ *     loaded forever (~1.2 MB of bitmaps at 60 fps).  This arm
+ *     unloads them all before falling back (the harness's leak gate
+ *     asserts the balance).
+ *
+ * hd_ok: 0 = not started / in progress (stock served), 1 = HD ready,
+ * -1 = failed permanently (stock forever - the shipped semantics).
+ */
+#define HD_CHUNK 4
+static char hd_base[320];              /* the validated resource prefix incl. the separator */
+static int hd_next;                    /* the next frame index to load */
+
+static void hd_load_chunk(void)
 {
-    char path[320];
-    memset(path, 0, sizeof path);
-    ((res_str_t)0x41e020)(RES_TT1, path);       /* z:\litegui\theme1\playing\turntable\1.png */
-    size_t n = strlen(path);
-    if (n < 6 || n > 260 || strcmp(path + n - 5, "1.png") || (path[n - 6] != '\\' &&path[n - 6] != '/')) {
-        L("anim: unexpected resource path '%s' - stock animation", path);
-        hd_ok = -1;
-        return;
+    if (hd_ok == -1) return;           /* failed once: stock forever */
+    if (!hd_base[0]) {                 /* first chunk: validate the resource path once */
+        char path[320];
+        memset(path, 0, sizeof path);
+        ((res_str_t)0x41e020)(RES_TT1, path);
+        size_t n = strlen(path);
+        if (n < 6 || n > 260 || strcmp(path + n - 5, "1.png") ||
+            (path[n - 6] != '\\' && path[n - 6] != '/')) {
+            L("anim: unexpected resource path '%s' - stock animation", path);
+            hd_ok = -1;
+            return;
+        }
+        memcpy(hd_base, path, n - 5);
     }
-    char sep = path[n - 6];
-    uint32_t t0 = now_ms();
-    for (int i = 0; i < HD_N; i += hd_skip) {
-        snprintf(path + n - 5, sizeof path - (n - 5), "hd%c%02d.png", sep, i);
-        if (!(hd_img[i] = ((img_load_t)0x45e5e0)(path, 0))) {
+    char path[320];
+    for (int k = 0; k < HD_CHUNK && hd_next < HD_N; k++, hd_next += hd_skip) {
+        snprintf(path, sizeof path, "%shd%02d.png", hd_base, hd_next);
+        if (!(hd_img[hd_next] = ((img_load_t)0x45e5e0)(path, 0))) {
             L("anim: cannot load %s - stock animation", path);
+            for (int i = 0; i < HD_N; i += hd_skip)
+                if (hd_img[i]) ((img_unload_t)0x45e660)(hd_img[i]);
+            memset(hd_img, 0, sizeof hd_img);
             hd_ok = -1;
             return;
         }
     }
-    L("anim: %d frames loaded in %u ms (%d fps, last %s)", hd_fps, now_ms() - t0, hd_fps, path);
+    if (hd_next < HD_N) return;        /* still loading: stock serves this tick */
     hd_ok = 1;
+    L("anim: %d frames loaded in bounded chunks of %d (last %s)", hd_fps, HD_CHUNK, path);
 }
 
 /* called from the patched frame-step block (GUI thread, timer 14) */
 static void *hd_step(uint8_t *pl, int state)
 {
-    if (!hd_ok) hd_load();
-    if (hd_ok < 0) {                            /* stock behaviour */
+    if (hd_ok == 0) hd_load_chunk();   /* bounded: no 60-frame tick stall */
+    if (hd_ok != 1) {                  /* still loading OR failed: stock */
         int i = (*(int *)(pl + PL_IDX) + (state == 2 ? 15 : 1)) & 15;
         *(int *)(pl + PL_IDX) = i;
         return *(void **)(pl + PL_IMG + 4 * i);
@@ -1120,12 +758,8 @@ static struct patch anim_patches[] = {
  *     killed the reapply thread on every boot with a garbage client).
  * Also: the displayed firmware version "EV1.3" is rebranded to 2.0.3.
  */
-#define GP_APP      0x772060u           /* hiby_player gp (non-PIE) */
-#define TR_CREATE_OBJ 0x45b240          /* lg_create_object */
-#define TR_VGROUP_STR 0x6815c8          /* "lg_viewgroup" */
-#define TR_GET_CHILD  0x4769a0          /* lg_viewgroup_get_child_view */
-#define TR_STK_CASES  0x695274          /* the stock click case table: table[row] */
-#define TR_EXIT_STUB  0x4a6688          /* the click handler's return-0 epilogue */
+/* GP_APP, TR_CREATE_OBJ, TR_VGROUP_STR, TR_GET_CHILD, TR_STK_CASES and
+ * TR_EXIT_STUB moved to player_profile.h (207) - verbatim. */
 
 typedef void *(*tr_create_obj_t)(int cls, const void *name);
 typedef void *(*tr_getchild_t)(void *vg, int idx);
@@ -1198,22 +832,19 @@ static void iir_case_worker(void)
     if (now - last_toggle < 300) return;
     last_toggle = now;
     int v = (iir_state() + 1) & 3;              /* settings v1 §2.1: cycle 0->1->2->3->0 */
-    /* VER 54 (the third review round, issue 5): apply FIRST, commit the
+    /* VER 54: apply FIRST, commit the
      * state file and the title only on success - a failed/NACKing cset no
      * longer leaves the row claiming a bandwidth the chip never got (the
-     * review's coherence rule: the row claims what plays). */
-    char cmd[128];
-    snprintf(cmd, sizeof cmd, "amixer -q cset " MIXER " %d", 9 + v);
-    uint32_t t0 = now_ms();
-    int st = sh(cmd);
-    if (st != 0) {
-        L("IIR: row click -> %s kHz FAILED (cset status %d) - the state file and the title keep %s kHz",
-          iir_khz[v], st, iir_khz[iir_state()]);
+     * coherence rule: the row claims what plays). */
+    /* 207 step 4: the row pick IS a reconciler request - the cave cset,
+     * the commit-on-success, and the transitional mirror (the iir file
+     * the label below reads) all live behind audio_request now */
+    if (dpsmod_request_iir(v) != 0) {
+        L("IIR: row click -> %s kHz FAILED (the reconciler request) - the state and the title keep %s kHz",
+          iir_khz[v], iir_khz[iir_state()]);
         return;
     }
-    FILE *f = fopen(MODDIR "/iir", "w");
-    if (f) { fprintf(f, "%d\n", v); fclose(f); }
-    L("IIR: row click -> %s kHz (cset %u ms, status %d)", iir_khz[v], now_ms() - t0, st);
+    L("IIR: row click -> %s kHz (the reconciler request)", iir_khz[v]);
     if (orig_tv && tr_row_vg[9]) {
         void *tv = ((tr_getchild_t)TR_GET_CHILD)(tr_row_vg[9], 0);
         if (tv) orig_tv(tv, 3, iir_lbl[v], 1);
@@ -1245,12 +876,6 @@ static void iir_case_worker(void)
  * title is ours, but no "IIR: row click" line).  Give row 9's viewgroup
  * OUR listener directly from tr_create: the tap calls the worker, no
  * selection/interceptor/node-store involvement at all. */
-static void row9_touch(void *view, int a, int b, int c)
-{
-    (void)view; (void)a; (void)b; (void)c;
-    iir_case_worker();
-}
-
 /* ---------------- dps-l2-rea settings v1 (spec §2.3/§2.4): rows 10..13 --------
  * Row 10 DPLL Bandwidth (picker {15,10,5,1,Off} -> amixer 'ES9038_PRO Set
  * Dpll', kernel H3 accepts 0, H4 gives the readback), rows 11..13 the three
@@ -1366,7 +991,7 @@ static void reg13_case_worker(int which)     /* 0 = jit, 1 = dith, 2 = thd */
     static const char *const path[3] = { MOD13_JIT, MOD13_DITH, MOD13_THD };
     static const int dflt[3] = { 0, 0, 0 };   /* 206r3: absent = Off for all three (stock 0xC0) */
     int v = flag_state(path[which], dflt[which]) ^ 1;
-    /* VER 54 (the third review round, issue 5): apply the NEW pattern
+    /* VER 54: apply the NEW pattern
      * FIRST (this row's new value composed with the other rows' saved
      * state), commit the state file only on success - a failed/NACKing
      * es9038_test write no longer leaves the row claiming a value the
@@ -1376,12 +1001,14 @@ static void reg13_case_worker(int which)     /* 0 = jit, 1 = dith, 2 = thd */
     int dith = which == 1 ? v : flag_state(MOD13_DITH, 0);
     int thd  = which == 2 ? v : flag_state(MOD13_THD, 0);
     L("reg13: row %d -> %s (compose + es9038_test)", 11 + which, v ? "On" : "Off");
-    if (reg13_apply_pattern((dith ? 0 : 0x80) | (thd ? 0 : 0x40) | (jit ? 0x20 : 0)) != 0) {
-        L("reg13: the apply FAILED - the state file and the title keep the previous value");
+    /* 207 step 4: the row pick IS a reconciler request - the composed
+     * byte through es9038_test, the commit-on-success, and the
+     * transitional mirror (the three state files the label reads) all
+     * live behind audio_request now */
+    if (dpsmod_request_reg13((dith ? 0 : 0x80) | (thd ? 0 : 0x40) | (jit ? 0x20 : 0)) != 0) {
+        L("reg13: the apply FAILED (the reconciler request) - the state file and the title keep the previous value");
         return;
     }
-    FILE *f = fopen(path[which], "w");
-    if (f) { fprintf(f, "%d\n", v); fclose(f); }
     int row = 11 + which;
     if (orig_tv && tr_row_vg[row]) {
         void *tv = ((tr_getchild_t)TR_GET_CHILD)(tr_row_vg[row], 0);
@@ -1441,23 +1068,8 @@ static const char *const filt8_name[8] = {
     "Apodizing", "Hybrid", "Brickwall", "NOS",
 };
 typedef int (*data_set_t)(int key, int val);
-#define TR_DATA_SET 0x4209c0               /* lg_system_data_set */
-#define TR_ROW_BOUND 0x4a6214              /* sltiu v0,s2,9 inside the row-create
-                                             dispatcher (0x4a5c00): rows < 9 get
-                                             the stock per-row WIDGET wiring;
-                                             poked to a 0-bound while the picker
-                                             lives so every row takes the plain
-                                             viewgroup+title path (the one that
-                                             builds the IIR row daily) */
-#define TR_ROW_BOUND_9 0x2e420009           /* the stock instruction word */
-#define TR_ROW_BOUND_0 0x2e420000           /* sltiu v0,s2,0 - never true */
-#define TR_SET_CONTENT 0x457e80            /* lg_activity_set_content_view: the
-                                             tail of stock's "Up..." case - THE
-                                             screen-level repaint after an
-                                             in-place LV reconfigure.  The
-                                             instance comes from the app's own
-                                             chain (see picker_show), never a
-                                             build-time address. */
+/* TR_DATA_SET, TR_ROW_BOUND(+9/+0) and TR_SET_CONTENT moved to
+ * player_profile.h (207) - verbatim, comments included. */
 
 static int picker_active;
 
@@ -1672,7 +1284,7 @@ static void picker_close(void *lv)
 /* settings v1 §2.3: the FILTER instance's apply (was picker_apply) */
 static void filt_apply(int i)
 {
-    /* VER 52 (the pre-flash review): the bounds guard - mixer_of/filt8_name
+    /* VER 52: the bounds guard - mixer_of/filt8_name
      * are NFILT-sized and were indexed unguarded (the harness itself called
      * this with 8 = a real OOB read). */
     if (i < 0 || i >= NFILT) return;
@@ -1680,7 +1292,7 @@ static void filt_apply(int i)
     char cmd[128];
     snprintf(cmd, sizeof cmd, "amixer -q cset " MIXER " %d", mixer_of[i]);
     pthread_mutex_lock(&fir_mx);
-    /* VER 53 (the second review round): the cset runs FIRST and the state
+    /* VER 53: the cset runs FIRST and the state
      * (data33 + the firchar reset) commits only on success - VER 52 wrote
      * both before/around the cset, so a failed cset left the UI claiming
      * the new filter + Standard while the old filter/FIR still played.
@@ -1692,7 +1304,7 @@ static void filt_apply(int i)
         st = nos_engage_script();
         if (st == 0) L("v12: saved NOS engaged via the raw script (the kernel table is gated)");
         else {
-            /* VER 54 (the third review round, issue 5): the raw script
+            /* VER 54: the raw script
              * mutes ALL EIGHT volume regs before it can die under set -e
              * - restore them through the IIRAPPLY cave before returning
              * (it restores the volumes + the iir bits and never touches
@@ -1708,6 +1320,10 @@ static void filt_apply(int i)
     } else {
         st = sh(cmd);
     }
+    /* 207 Phase 1 (step 3): the seam-captured cset outcome for the
+     * legacy backend adapter (audio_hw_legacy.c) - filt_apply itself
+     * reports nothing. */
+    lhw_filt_last_st = st;
     if (st != 0) {
         pthread_mutex_unlock(&fir_mx);
         L("v12: filter %d ('%s') apply FAILED (status %d) - the state is unchanged, the row still claims the previous filter",
@@ -1781,28 +1397,19 @@ static int dpll_cur(void)
 static void dpll_apply(int i)
 {
     if (i < 0 || i >= 5) return;
-    /* VER 54 (the third review round, issue 5): apply FIRST, commit the
-     * state file only on success - a failed/NACKing cset no longer leaves
-     * the row claiming a bandwidth the chip never got. */
-    char cmd[128];
-    snprintf(cmd, sizeof cmd, "amixer -q cset " MIXER_DPLL " %d", dpll_val[i]);
-    uint32_t t0 = now_ms();
-    int st = sh(cmd);
-    if (st != 0) {
-        L("v13: DPLL %d apply FAILED (status %d) - the state file keeps the previous value", dpll_val[i], st);
+    /* 207 Phase 1 step 4 (the deferred scale axis): the DPLL
+     * picker's apply rides the reconciler too - one writer, the same
+     * byte-identical cset, the same commit-on-success file rule. */
+    if (dpsmod_request_dpll(dpll_val[i]) != 0) {
+        L("v13: DPLL %d apply FAILED - the state file keeps the previous value", dpll_val[i]);
         return;
     }
-    FILE *f = fopen(MODDIR "/dpll", "w");  /* written only when the user picks */
-    if (f) { fprintf(f, "%d\n", dpll_val[i]); fclose(f); }
-    L("v13: applied DPLL %d (status %d, %u ms)", dpll_val[i], st, now_ms() - t0);
-#if !DPSMOD_FINAL
-    L("v13: reg12 readback window (expect dpll nibble %X):", dpll_val[i]);
-    sh("echo 12 > " TESTNODE ";dmesg | tail -n 3 >> " MODDIR "/dpsmod.log");
-    L("v13: reg12 readback window end");
-#endif
+    L("v13: applied DPLL %d (request)", dpll_val[i]);
 }
 
-static const picker_inst_t filt_inst = { NFILT, filt_entry_lbl, filt_cur, filt_apply, 1 };
+static const picker_inst_t filt_inst = { NFILT, filt_entry_lbl, filt_cur,
+                                         dpsmod_request_df,   /* 207 step 4: the DF pick IS a request */
+                                         1 };
 static const picker_inst_t dpll_inst = { 5,     dpll_entry_label, dpll_cur, dpll_apply, 10 };
 
 /* ---------------- build 206: the FIR personality picker instance -----------
@@ -1810,120 +1417,13 @@ static const picker_inst_t dpll_inst = { 5,     dpll_entry_label, dpll_cur, dpll
  * stage-1 RAM image = 128 Q31 words, stage-2 = the vendor's 16-word image,
  * uploaded unchanged with every personality (report §26.3). */
 static void picker_open(const picker_inst_t *inst);   /* defined below (the v12 machinery) */
-/* stage-1 RAM image: nos_pulse (gen_fir_personalities.py) */
-static const unsigned int fir_nos_pulse[128] = {
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x7FFFFFFF, 0x7FFFFFFF, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-};
-/* stage-1 RAM image: nos_mild (gen_fir_personalities.py) */
-static const unsigned int fir_nos_mild[128] = {
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x53B14334, 0x3A95AF0A, 0x290260ED, 0x1CB4DD73, 0x1418349D, 0x0E10F1A1, 0x09D8A924,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-};
-/* stage-1 RAM image: nos_soft (gen_fir_personalities.py) */
-static const unsigned int fir_nos_soft[128] = {
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x3884BFE8, 0x300A6FEB, 0x28D5ABEE, 0x22B59EF1, 0x1D80C71A, 0x1913DC6F, 0x1550E1C5,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-};
-/* stage-1 RAM image: zoh (gen_fir_personalities.py) */
-static const unsigned int fir_zoh[128] = {
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x24924922, 0x24924925, 0x24924925, 0x24924925, 0x24924925, 0x24924925, 0x24924925,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-};
-/* stage-1 RAM image: deep_soft (gen_fir_personalities.py) */
-static const unsigned int fir_deep_soft[128] = {
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x570A3D71, 0x23D70A3D, 0x051EB852, 0x051EB852, 0x23D70A3D, 0x570A3D71, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-};
-/* stage-1 RAM image: hiby_ref (gen_fir_personalities.py) */
-static const unsigned int fir_hiby_ref[128] = {
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x1B1C4DA5, 0x5378435D, 0x5B174C51, 0x2AF75D0C, 0x0A646235, 0x01905F97, 0xFF6803D5,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-};
+/* 207 (source hygiene, report §34.5): the six per-pick stage-1 RAM images
+ * are GENERATED - emit -> include.  gen_fir_personalities.py --inc
+ * writes fir_tables.inc (tracked, content-stable) and the hand-copied
+ * blocks are GONE, so a hand-typed word can never ship again (build-206
+ * once shipped a hand-typed table wrong).  checks.fir-gen-golden parses
+ * the .inc and verifies every word against the generator's dB model. */
+#include "fir_tables.inc"
 
 /* the vendor's stage-2 image (all zero but idx 12/13 = 0x77CA8D00 x0.9359):
  * uploaded unchanged with EVERY personality - we follow the loader, not the
@@ -1972,8 +1472,8 @@ static int fir_write_script(int which)
 {
     FILE *f = fopen(MODDIR "/fir.sh", "w");
     if (!f) { L("firchar: cannot write " MODDIR "/fir.sh - apply aborted"); return -1; }
-    fprintf(f, "#!/bin/sh\n# libdpsmod build 206r4: FIR personality apply (the /dev/mem fallback route)\n");
-    /* VER 53 (the second review round): fail-fast.  The old script's exit
+    fprintf(f, "#!/bin/sh\n# libdpsmod build 207: FIR personality apply (the /dev/mem fallback route)\n");
+    /* VER 53: fail-fast.  The old script's exit
      * status was the LAST command's - a failed raw write (disengage or an
      * upload word) was masked by the successful closing amixer cset, so
      * fir_apply_only() returned 0 for a half-applied filter.  set -e
@@ -2008,7 +1508,7 @@ static int fir_write_script(int which)
     if (which == 0) {
         int saved = orig_get ? orig_get(33) : -1;
         if (saved == 7 && fir_kmem_dead) {
-            /* VER 53 (the second review round): the saved filter is NOS but
+            /* VER 53: the saved filter is NOS but
              * the kernel table is in an unknown state - NEVER fire the cave
              * (it would upload the corrupt/personality table as "NOS").
              * Engage NOS through the raw upload instead: the unity pulse
@@ -2046,7 +1546,7 @@ static int fir_write_script(int which)
         fprintf(f, "echo \"37 0x05\" > $T\n");              /* engage: prog_en | stage2_even */
     }
     fprintf(f, "usleep 200000 2>/dev/null || sleep 1\n");
-    /* v52 (the pre-flash review's issue 5): the closing cset.  For a
+    /* v52: the closing cset.  For a
      * PERSONALITY apply this is purely the volume restore (the IIR cave,
      * all eight regs from the driver cache) - the raw route never cleared
      * the cache's shape bits, so the cave re-asserts the user's own shape
@@ -2100,7 +1600,7 @@ static int fir_write_script(int which)
 #endif
 #define FIR_TBL1_PHYS 0x41d5a4u   /* the kernel stage-1 table's physical addr (kseg0 0x8041d5a4) */
 
-/* VER 52 (the pre-flash review): the table-swap route is now a checked
+/* VER 52: the table-swap route is now a checked
  * TRANSACTION (fir_kmem_dead is defined with fir_mx above - VER 53 made
  * it a self-healing state; see there). */
 
@@ -2155,7 +1655,7 @@ static int fir_kmem_xfer(const unsigned int *tbl_out, unsigned int *tbl_in, size
  * cset, so proceeding is the repair).  Anything else = the address is
  * wrong or a foreign kernel lives here: REFUSE, never blind-write 512
  * bytes of arbitrary physical memory.
- * VER 53 (the second review round): fir_hiby_ref is EXCLUDED - it is the
+ * VER 53: fir_hiby_ref is EXCLUDED - it is the
  * stock V1.3 stage-1 table VERBATIM (audit section F asserts it: the
  * "HiBy Ref" personality reproduces HiBy's own designed pulse, BY
  * DESIGN), so a content check that admits it also admits an UNPATCHED
@@ -2174,7 +1674,7 @@ static int fir_table_known(const unsigned int *t)
     return 0;
 }
 
-/* VER 53 (the second review round): the verified unity repair - write the
+/* VER 53: the verified unity repair - write the
  * pulse, read it back, memcmp.  Used both to heal a latched-dead route
  * (each refusal re-attempts one repair: /dev/mem half-broken at the
  * failed swap may be whole again later in the session) and to retry the
@@ -2189,7 +1689,7 @@ static int fir_kmem_repair(void)
     return 0;
 }
 
-/* VER 54 (the third review round, issue 4): the gate is a PERSISTENT,
+/* VER 54: the gate is a PERSISTENT,
  * two-cause state.  fir_kmem_dead gates every `cset 8` path for the
  * session; fir_kmem_repairable records WHY (see its comment at the
  * declaration), and the kmemgate state file carries the latch across
@@ -2276,7 +1776,7 @@ static int fir_kmem_route(int i)
                 return -1;
             }
         } else {
-            /* VER 54 (the third review round, issue 4): the UNTRUSTED arm
+            /* VER 54: the UNTRUSTED arm
              * - an identity refusal or a read failure latched the gate.
              * NEVER write (the table may be a stock kernel's rodata - the
              * VER 53 catastrophe); re-evaluate READ-ONLY on every apply:
@@ -2317,7 +1817,7 @@ static int fir_kmem_route(int i)
     if (fir_kmem_xfer(fir_tab[i], NULL, &moved) == 0) {
         int st = sh("amixer -q cset " MIXER " 8");
         int rr = -1;
-        /* VER 54 (the third review round): the post-cset restore is
+        /* VER 54: the post-cset restore is
          * READ-VERIFIED now (write + read + memcmp via fir_kmem_repair).
          * VER 53's plain xfer loop checked only the write() return, so a
          * write that reported success but left stale bytes latched
@@ -2338,9 +1838,9 @@ static int fir_kmem_route(int i)
          * would trigger a shape reconcile that DISengages a correctly
          * engaged character.  The dirty table itself is carried by
          * fir_kmem_dead, which now gates every cset-8 path and
-         * re-attempts the repair - the second review's "do not report
-         * success when the restore failed" is answered by making the
-         * dirty state persistent, visible, and self-healing instead. */
+         * re-attempts the repair: a failed restore is never reported
+         * as success - the dirty state is made persistent, visible,
+         * and self-healing instead. */
         return 0;
     }
     /* a partial or failed write: ALWAYS attempt the unity repair before
@@ -2368,7 +1868,7 @@ static int fir_kmem_route(int i)
  * 206r4 (§29.13): personalities route through the kernel-table path
  * (above); the script stays for Standard's disengage and as the
  * automatic fallback whenever /dev/mem cannot be written.
- * VER 52 (the pre-flash review): callers hold fir_mx; both routes now
+ * VER 52: callers hold fir_mx; both routes now
  * RETURN their real status - a failed cset/script is a failed apply
  * (the old code logged the status and returned 0 unconditionally,
  * leaving the state file claiming a personality that never engaged).
@@ -2395,7 +1895,7 @@ static int fir_apply_only(int i)
     return 0;
 }
 
-/* VER 52 (the pre-flash review): re-assert the SAVED Digital Filter shape.
+/* VER 52: re-assert the SAVED Digital Filter shape.
  * The cave cset (value 8) clears the driver cache's reg-7 shape bits to
  * 000 - EVEN when every I2C write NACKed (the rails are down) - so any
  * apply that does not leave the programmable FIR engaged must put the
@@ -2428,51 +1928,163 @@ static void df_shape_reconcile(void)
     (void)sh(cmd);
 }
 
-/* VER 54 (the third review round, issue 1): the STATE-AWARE failure
- * reconcile, shared by fir_apply's failed pick and the boot tick's
- * failed apply (issue 2).  Callers hold fir_mx.  Re-reads reg 37 (the
- * two-pass freshness-verified readback) BEFORE reconciling:
- *   - prev != 0 and reg37 == 5 VERIFIED: the previous character survived
- *     the failed apply - KEEP it (the state file goes back to prev; the
- *     row claims what plays).  The old unconditional stock-shape
- *     reconcile ran the stock DF path, which DISengages the
- *     programmable FIR (reg37 <- 0) and left the row claiming a
- *     character the chip stopped playing - the review's HIGH issue 1.
- *     Because rc == -2 means something RAN on the chip, the cave/script
- *     mutes (all eight volume regs) may be down - restore them through
- *     the IIRAPPLY cave alone (it never touches reg 37 or the shape
- *     bits, so the engaged character survives it).
- *   - reg37 == 0 VERIFIED: the chip IS on the built-in shape (the failed
- *     Standard script's raw reg37 <- 0 landed before it died, or a
- *     failed personality cave left it disengaged) - commit the row to
- *     Standard and reconcile the saved shape; claiming prev would lie.
- *   - neither verifies (rails down, NACK - no fresh readback line): the
- *     VER 53 behavior stands (rollback to prev + reconcile the saved
- *     shape + the volume restore): the chip is unreachable, the shape
- *     bits may have moved, and the give-up/budget logic owns the row. */
-static void fir_failed_reconcile(int prev)
+
+/* ================= build 207 Phase 1 (WS1): the reconciler seam =============
+ * The state/reconciler core (audio_state.c / audio_reconcile.c) and the
+ * legacy backend adapters (audio_hw_legacy.c) compile into this TU only
+ * under DPSMOD_RECONCILER - since the pair flip the seam is DEFAULT-ON
+ * (report §34.1; the audit's md5 ledger gates the armed build).  The
+ * harness (tests/scale_harness.c) defines the seam so its scenarios
+ * drive the reconciler over the REAL legacy route.
+ *
+ * The block sits HERE - after every backend static it wraps
+ * (fir_apply_only, df_shape_reconcile, filt_apply, fir_verify_reg37,
+ * reg13_apply_pattern, iir_state, firchar_write, ...) and BEFORE the
+ * callers it converts (fir_apply below, the picker instances, the row
+ * workers, the boot paths).
+ *
+ * Include order matters: the pure state layer first, then the
+ * reconciler core, then the backend adapters (they reference this
+ * file's statics, all defined above).  AS_LOG routes both layers'
+ * warnings into the mod log (the audio_mx-outer/fir_mx-and-lmx-nested
+ * ordering rule is documented in audio_reconcile.h). */
+#ifndef DPSMOD_STATE_DIR
+#define DPSMOD_STATE_DIR MODDIR          /* the harness override rides the same seam */
+#endif
+#define AS_LOG(...) L(__VA_ARGS__)
+#include "audio_state.c"
+#include "audio_reconcile.c"
+#include "audio_hw_legacy.c"
+#include "audio_hw_kernel.c"   /* Phase 3 §5 step 4: the ABI backend + the
+                               * legacy/ABI selection (audio_hw_detect) */
+
+/* ---- the step-4 caller adapters ---------------------------------------
+ * The converted callers above/below reach the reconciler through these
+ * (forward-declared with fir_mx).  Lazy init: the ctx must exist before
+ * the first request and the click thread is its only caller until the
+ * boot converts.  The int-returning adapters report 0 = applied so the
+ * workers can guard their label updates exactly like the old
+ * commit-on-success rule. */
+static struct audio_ctx g_actx;
+static int g_actx_ready;
+
+static void dpsmod_actx_init(void)
 {
-    if (prev != 0 && fir_verify_reg37(0x05)) {
-        firchar_write(prev);              /* the state file currently holds the failed pick */
-        char cmd[128];
-        snprintf(cmd, sizeof cmd, "amixer -q cset " MIXER " %d", 9 + iir_state());
-        (void)sh(cmd);                    /* the volume/iir restore - never reg 37 / the shape bits */
-        L("firchar: the failed apply left character %d ENGAGED (reg37=5 verified) - the state kept at %d, the stock-shape reconcile SKIPPED (it would disengage it)",
-          prev, prev);
-        return;
+    if (!g_actx_ready) {
+        /* Phase 3 §5 step 4: the backend is SELECTED, not assumed - the
+         * kernel ABI activates only when fir_status reports ABI 1, else
+         * legacy (one clear transport line at the first init) */
+        const struct audio_hw_ops *hw = audio_hw_detect();
+        static int transport_logged;
+        if (!transport_logged) {
+            L("fir_transport=%s", audio_hw_transport());
+            transport_logged = 1;
+        }
+        audio_ctx_init(&g_actx, hw);
+        g_actx_ready = 1;
     }
-    if (prev != 0 && fir_verify_reg37(0x00)) {
-        firchar_write(0);                  /* the chip plays the built-in shape: the row says Standard */
-        df_shape_reconcile();             /* the saved DF shape bits + the volume restore */
-        L("firchar: the failed apply DISENGAGED character %d (reg37=0 verified) - the state to Standard, the saved shape reconciled (the row claims what plays)",
-          prev);
-        return;
-    }
-    firchar_write(prev);                   /* rollback: the row claims what played before the pick */
-    df_shape_reconcile();                  /* the shape bits + the volume restore */
 }
 
-/* VER 53 (the second review round): the pick as ONE transaction under
+static void dpsmod_request_fir(int v)
+{
+    dpsmod_actx_init();
+    struct audio_change ch = { AUDIO_CH_FIR, v, 0, 0, 0, 0 };
+    struct audio_status st;
+    audio_request(&g_actx, &ch, AUDIO_USER, &st);
+}
+
+static void dpsmod_request_df(int shape)
+{
+    dpsmod_actx_init();
+    struct audio_change ch = { AUDIO_CH_DF_SHAPE, 0, shape, 0, 0, 0 };
+    struct audio_status st;
+    audio_request(&g_actx, &ch, AUDIO_USER, &st);
+}
+
+static int dpsmod_request_iir(int v)
+{
+    dpsmod_actx_init();
+    struct audio_change ch = { AUDIO_CH_IIR, 0, 0, v, 0, 0 };
+    struct audio_status st;
+    audio_request(&g_actx, &ch, AUDIO_USER, &st);
+    return st.code == AUDIO_APPLIED ? 0 : -1;
+}
+
+static int dpsmod_request_dpll(int v)
+{
+    dpsmod_actx_init();
+    struct audio_change ch = { AUDIO_CH_DPLL, 0, 0, 0, v, 0 };
+    struct audio_status st;
+    audio_request(&g_actx, &ch, AUDIO_USER, &st);
+    return st.code == AUDIO_APPLIED ? 0 : -1;
+}
+
+static int dpsmod_request_reg13(int composed)
+{
+    dpsmod_actx_init();
+    struct audio_change ch = { AUDIO_CH_REG13, 0, 0, 0, 0, composed };
+    struct audio_status st;
+    audio_request(&g_actx, &ch, AUDIO_USER, &st);
+    return st.code == AUDIO_APPLIED ? 0 : -1;
+}
+
+/* ---- the BOOT CONVERSION (step 4, the ratified §5 semantics) ----------
+ * The t+6 thread body (reapply's seam arm calls this).  The transitional
+ * boot load (§15.4: import the saved view IN MEMORY - the one-way
+ * archive waits for Phase 7's reader retirement), then the AUDIO_BOOT
+ * reconcile (the unconditional row assert + the guarded saved-shape
+ * cset - audio_reconcile's BOOT leg), then the FIR wait loop with the
+ * shipped edge discipline: quiet seconds attempt NOTHING, an audio DMA
+ * edge triggers the EDGE reconcile after the 500 ms stream-start
+ * re-sync, failures consume the AUDIO_RETRY_MAX budget, the give-up
+ * persists the verified state (§5 row 6).  A mid-window pick supersedes
+ * through audio_request (the converted picker callers): the boot intent
+ * is dropped and the pick's own transaction owns the chip. */
+static void *dpsmod_boot_body(void)
+{
+    sleep(6);
+    dpsmod_actx_init();
+    {
+        int d33 = orig_get ? orig_get(33) : -1;   /* the boot thread's sysdata read */
+        if (audio_boot_load_ex(&g_actx, d33, d33 >= 0, 1) != 0)
+            L("boot: the state import FAILED - the boot apply runs from defaults");
+        struct audio_status st;
+        audio_reconcile(&g_actx, AUDIO_BOOT, &st);
+        L("boot: the t+6 assert + reconcile: code %d, fir %d, pending %d, retries %u",
+          st.code, g_actx.requested.fir, g_actx.pending, st.retries);
+        if (g_actx.pending) {
+            unsigned long base = audio_irq_sum();
+            L("boot: fir %d pending - waiting for the codec rails (audio DMA irq sum %lu)",
+              g_actx.requested.fir, base);
+            for (long t = 0; t < 24L * 3600; t++) {  /* <= 24 h of 1 s polls */
+                sleep(1);
+                unsigned long s = audio_irq_sum();
+                if (s == base) continue;      /* quiet second: nothing attempted */
+                base = s;
+                usleep(500 * 1000);           /* let the stream-start re-sync land (the shipped tick) */
+                audio_reconcile(&g_actx, AUDIO_EDGE, &st);
+                if (!g_actx.pending) break;   /* applied / gave up / superseded */
+            }
+            if (!g_actx.pending && g_actx.committed.fir == g_actx.requested.fir &&
+                g_actx.committed.fir > 0)
+                L("boot: fir %d engaged (reg37 readback ok)", g_actx.committed.fir);
+        }
+    }
+#if !DPSMOD_FINAL
+    /* the v13-proof dmesg harvest (unchanged - the same rounds the
+     * shipped body runs; active only on the proof kernels) */
+    for (int round = 1; round <= 3; round++) {
+        sleep(50);
+        L("v13 proof: HBC dmesg harvest round %d:", round);
+        sh("dmesg | grep -aiE 'hbc|id code|user code|samplerate' >> " MODDIR "/dpsmod.log");
+        sh("cp " MODDIR "/*.log " SDMODDIR "/ 2>/dev/null; sync");
+        L("v13 proof: HBC dmesg harvest round %d end", round);
+    }
+#endif
+    return NULL;
+}
+
+/* VER 53: the pick as ONE transaction under
  * fir_mx - state read, state write, apply, verify, and the failure
  * reconcile all happen inside a single lock hold (the VER 52 code
  * released the mutex between the verify and the reconcile, so a newer
@@ -2490,26 +2102,16 @@ static void fir_failed_reconcile(int prev)
 static void fir_apply(int i)
 {
     if (i < 0 || i >= FIRCHARN) return;
-    pthread_mutex_lock(&fir_mx);
-    int prev = firchar_state();
-    firchar_write(i);                          /* the state file: the row title + boot reapply read it */
-    int rc = fir_apply_only(i);
-    int engaged;
-    if (i == 0) {
-        int saved = orig_get ? orig_get(33) : -1;
-        engaged = (rc == 0) && fir_verify_reg37(saved == 7 ? 0x05 : 0x00);
-    } else {
-        engaged = (rc == 0) && fir_verify_engaged();
-    }
-    if (!engaged) {
-        L("firchar: %s%s did NOT land (apply rc %d, prev %d) - the state-aware reconcile",
-          i == 0 ? "Standard (disengage) " : "", rc, prev);
-        if (rc == -2 || rc == 0)
-            fir_failed_reconcile(prev);   /* a cave cset/script ran (or died mid-mute): the chip may have moved - re-read reg 37 and reconcile what is actually there */
-        else
-            firchar_write(prev);          /* nothing reached the chip: the row keeps claiming the previous character */
-    }
-    pthread_mutex_unlock(&fir_mx);
+    /* 207 Phase 1 (step 4): the picker's apply IS a reconciler request -
+     * the one transaction (lock, apply, verify, the §5 failure policy,
+     * the persisted commit) lives behind audio_request now; the legacy
+     * surface stays coherent through the transitional sync/mirror.  The
+     * VER 53/54 fix scenarios run THIS branch and their end-state
+     * assertions must hold through it (the conversion's gate).  The
+     * retired in-place transaction (the sweep's #else) is dead code:
+     * the §5 semantics live in audio_reconcile.c (fir_failed_reconcile
+     * is the backend's reconcile op now). */
+    dpsmod_request_fir(i);
 }
 
 static const char16_t *firchar_entry_lbl(int i)
@@ -2735,18 +2337,8 @@ static void dpll_picker_case_worker(void)
  * would recreate the play-set adapter and lose our v12 poke); instead the
  * row title is refreshed through the proven TR_GET_CHILD/orig_tv idiom.
  */
-#define LG_IMAGE_LOAD      0x45e5e0    /* (path, 0): path mode -> bitmap    */
-#define LG_IMAGE_UNLOAD    0x45e660    /* (bitmap)                          */
-#define LG_VW_SET_BG       0x476320    /* (view, bitmap)                     */
-#define LG_VW_ADD_VIEW     0x476c20    /* (viewgroup, view)                 */
-#define LG_VW_SET_VISIBLE  0x476680    /* (view, on) - bit1 of view+0x4c     */
-#define LG_VW_REDRAW       0x4762c0    /* (view)                            */
-#define LG_VW_RANGE2       0x4764c0    /* (view, x, y, w, h)                */
-#define LG_DLG_SET_TIMEOUT 0x477580    /* (dialog, ms)                      */
-#define LG_DLG_MSG_STR     0x680c6c    /* "lg_dialog_msg"                   */
-#define LG_IMAGEVIEW_STR   0x680680    /* "lg_imageview"                    */
-#define LG_TEXTVIEW_STR    0x680664    /* "lg_textview"                     */
-#define LG_RING_PRED       0x472120    /* the stock dialog ring predicate   */
+/* The LG_* framework constants moved to player_profile.h (207) -
+ * verbatim. */
 #define RES_PREFIX "z:\\litegui\\theme1\\adjust\\"
 
 typedef struct {
@@ -2762,6 +2354,16 @@ typedef struct {
 static scale_t sc;
 static int scale_active;
 static uint32_t scale_open_ms;
+static int scale_enter_swallowed;   /* 207 §9.3: the opening-release TOKEN -
+                                    * swallow exactly the first ENTER release
+                                    * after an open, whenever it arrives (the
+                                    * shipped 400 ms window let a long ENTER
+                                    * hold's late release close the freshly
+                                    * opened dialog - the rule: "a long
+                                    * ENTER hold must not close it").  Same tradeoff
+                                    * as the picker's v12.3 guard: if the
+                                    * opening release is ever skipped, one
+                                    * extra tap, harmless, and logged. */
 
 /* the pointer x tables = tick_x - 3 (stock: tick 59 -> pointer 56) */
 static const int iir_ptr_x[4]  = { 56, 136, 216, 296 };
@@ -2792,31 +2394,25 @@ static void scale_lbl_update(void)
 /* live apply per step - the stock DSD move applies immediately */
 static void scale_apply(void)
 {
-    char cmd[128];
-    /* VER 54 (the third review round, issue 5): apply FIRST, commit the
-     * state file only on success - a failed/NACKing cset no longer leaves
-     * the row claiming a value the chip never got (the review's coherence
-     * rule; the dialog pointer may move but the row title re-reads the
-     * state at close). */
+    /* 207 Phase 1 step 4 (the deferred scale axis
+     * scale/toggles -> audio_request"): the live per-step apply goes
+     * through the reconciler - ONE writer.  The backend adapters are
+     * byte-identical commands (lhw_apply_iir = the same
+     * "cset 'ES9038_PRO Digital Filter' 9+idx", lhw_apply_dpll = the
+     * same "cset 'ES9038_PRO Set Dpll' value"), and the reconciler's
+     * commit-on-success contract IS the VER 54 coherence rule (a
+     * failed cset keeps the previous state AND file; the dialog
+     * pointer may move but the row title re-reads the state at
+     * close).  The transitional commit_notify mirror keeps the legacy
+     * files (MODDIR/iir, MODDIR/dpll) in step with every commit. */
     if (sc.row == 9) {
-        snprintf(cmd, sizeof cmd, "amixer -q cset " MIXER " %d", 9 + sc.cur);
-        int st = sh(cmd);
-        if (st == 0) {
-            FILE *f = fopen(MODDIR "/iir", "w");
-            if (f) { fprintf(f, "%d\n", sc.cur); fclose(f); }
-        }
-        L("scale: IIR -> %s kHz (cset status %d%s)", iir_khz[sc.cur], st,
-          st == 0 ? "" : " - the state file keeps the previous value");
+        int st = dpsmod_request_iir(sc.cur);
+        L("scale: IIR -> %s kHz (request %s)", iir_khz[sc.cur],
+          st == 0 ? "applied" : "FAILED - the state keeps the previous value");
     } else {
-        int v = dpll_val[sc.cur];
-        snprintf(cmd, sizeof cmd, "amixer -q cset " MIXER_DPLL " %d", v);
-        int st = sh(cmd);
-        if (st == 0) {
-            FILE *f = fopen(MODDIR "/dpll", "w");
-            if (f) { fprintf(f, "%d\n", v); fclose(f); }
-        }
-        L("scale: DPLL -> %d (cset status %d%s)", v, st,
-          st == 0 ? "" : " - the state file keeps the previous value");
+        int st = dpsmod_request_dpll(dpll_val[sc.cur]);
+        L("scale: DPLL -> %d (request %s)", dpll_val[sc.cur],
+          st == 0 ? "applied" : "FAILED - the state keeps the previous value");
     }
 }
 
@@ -2847,7 +2443,11 @@ static int scale_key(void *view, void *ev)
         if (code == 16 || code == 0x1000 || code == 0x2000 || code == 32) {
             /* the opening ENTER's release arrives at the fresh listener
              * (the v12.3 lesson): swallow the first one after the open */
-            if (code == 16 && now_ms() - scale_open_ms < 400) return 1;
+            if (code == 16 && !scale_enter_swallowed) {
+                scale_enter_swallowed = 1;
+                L("v12.3+: scale opening ENTER-release swallowed (token)");
+                return 1;
+            }
             ((void (*)(void *)) * (void **)((char *)sc.dlg + 0x40))(sc.dlg);
             return 1;
         }
@@ -2938,7 +2538,7 @@ static int scale_open(int row)
     sc.row = row;
     sc.n   = row == 9 ? 4 : 5;
     sc.cur = row == 9 ? iir_state() : dpll_cur();
-    /* VER 52 (the pre-flash review): load ONLY the row's own bar image.
+    /* VER 52: load ONLY the row's own bar image.
      * The old code always loaded iir_scale.png and then overwrote the
      * pointer for the DPLL row without unloading - a decoded-bitmap leak
      * on every DPLL-scale open (a 32 MB box). */
@@ -2982,6 +2582,7 @@ static int scale_open(int row)
     ((int (*)(void *, int))LG_DLG_SET_TIMEOUT)(dlg, 3000);
     scale_active = 1;
     scale_open_ms = now_ms();
+    scale_enter_swallowed = 0;       /* 207 §9.3: arm the opening-release token */
     L("scale: row %d opened (%d steps, cur %d, dlg %p)",
       row, sc.n, sc.cur, dlg);
     return 1;
@@ -3024,7 +2625,7 @@ static int row9_enter_wrap(void *a, void *b)
     int sel = tr_lv ? *(int *)((char *)tr_lv + 0x74) : -1;
     L("v11.12: widget dispatch, sel=%d", sel);
     if (sel >= 9 && sel <= 15) { row_enter_dispatch(sel); return 0; }
-    return ((int (*)(void *, void *))0x4a6600)(a, b);
+    return ((int (*)(void *, void *))PP_ROW1_HANDLER)(a, b);
 }
 
 /* v11.3: the ENTER key path.  The listview's key handler (0x47e420, the
@@ -3230,8 +2831,21 @@ static int tr_count(void *lv)
     tr_vmethod_t lbl = *(tr_vmethod_t *)((char *)adapter + 0x2c);
     int n = cnt(adapter, 0);
     if (n == 9) {
-        const uint16_t *s = (const uint16_t *)(void *)lbl(adapter, 0);
-        if (s && s[0] == u'U' && s[1] == u'p') {
+        /* 207 (report §33.6): STRUCTURAL identification (the pair flip made
+         * it the production arm).
+         * The screen's on_create (0x4a7020) installs the row-create
+         * dispatcher (0x4a5c00, PP_LV_ROW_CREATE) into THIS listview's
+         * +0x98 slot right after wiring the adapter (lv+0x94 <- the
+         * 9-row lg_list, whose object lands at lv+0x68).  No other
+         * screen's listview carries it, so the English "Up" label match
+         * - which breaks on localized builds (play_set.ini row titles
+         * follow the UI language) - is retired under the seam arm.
+         * RE-verified against the shipped binary: the profile carries
+         * 0x4a5c00's prologue word as a sentinel (audit H).
+         * The n==9 gate stays: while the picker is open its swapped
+         * slots make the count read 8, so the re-poke guard below keeps
+         * exactly its v13 behavior. */
+        if (*(tr_vmethod_t *)((char *)lv + 0x98) == (tr_vmethod_t)PP_LV_ROW_CREATE) {
             if (cnt != (tr_vmethod_t)tr_wrap_cnt) {
                 tr_poked_adapter = adapter;
                 tr_orig_cnt = cnt;
@@ -3282,7 +2896,7 @@ static int tr_count(void *lv)
                 for (int i = 0; i < 6 && !wrapped; i++) {
                     if (!cand[i][0]) continue;
                     void **slot = (void **)((char *)cand[i][0] + (int)(intptr_t)cand[i][1]);
-                    if (*slot == (void *)0x4a6600) {
+                    if (*slot == (void *)PP_ROW1_HANDLER) {
                         tr_orig_enter = *(tr_vmethod_t *)slot;
                         *(tr_vmethod_t *)slot = (tr_vmethod_t)wrap_enter;
                         wrapped = 1;
@@ -3412,68 +3026,13 @@ static void tr_case8_log(void)
     L("v11.7: ROW-8 DISPATCH REACHED (the bound passes for 8)");
 }
 
-/* v11.8: full interceptor instrumentation.  Two detour stubs cover the
- * two exits of the bound check:
- *   - the dispatch head (0x4a66ac/b0/b4, sel < bound): tr_stub_dispatch
- *     replays `move s3,v0`, logs the dispatched sel, sets v0 = our table
- *     and continues the dispatch at 0x4a66bc (s0 already scaled by the
- *     delay-slot sll at 0x4a66b8).
- *   - the reject path (0x4a6684/88/8c, sel >= bound: the epilogue head):
- *     tr_stub_reject replays gp/v0, logs the declined sel, restores ra
- *     (the logger clobbers it) and continues the epilogue at 0x4a6694.
- * Together: every interceptor entry is now either logged as dispatched
- * or logged as rejected - the missing middle of the ENTER story. */
-static void tr_dispatch_log(void)
-{
-    int sel = tr_lv ? *(int *)((char *)tr_lv + 0x74) : -1;
-    L("v11.8: DISPATCH sel=%d (the bound passed, our table entered)", sel);
-}
-
-static void tr_reject_log(void)
-{
-    int sel = tr_lv ? *(int *)((char *)tr_lv + 0x74) : -1;
-    L("v11.8: BOUND-REJECT sel=%d (the interceptor ran but declined)", sel);
-}
-
-extern void tr_stub_dispatch(void);
-__asm__(
-    ".set noreorder\n"
-    ".globl tr_stub_dispatch\n"
-    "tr_stub_dispatch:\n"
-    "move $s3, $v0\n"                   /* replay the replaced 0x4a66ac */
-    "lui  $t9, 0\n"                     /* patched: %hi(tr_dispatch_log) */
-    "ori  $t9, $t9, 0\n"                /* patched: %lo */
-    "jalr $t9\n"
-    "nop\n"
-    "lui  $v0, 0\n"                     /* patched: %hi(my_click_table) */
-    "ori  $v0, $v0, 0\n"                /* patched: %lo */
-    "lui  $t9, 0x4a\n"                  /* continue the dispatch: 0x4a66bc */
-    "ori  $t9, $t9, 0x66bc\n"
-    "jr   $t9\n"
-    "nop\n"
-    ".set reorder\n"
-);
-
-extern void tr_stub_reject(void);
-__asm__(
-    ".set noreorder\n"
-    ".globl tr_stub_reject\n"
-    "tr_stub_reject:\n"
-    "lw   $gp, 0x18($sp)\n"            /* replay the replaced 0x4a6684 */
-    "move $v0, $zero\n"                 /* replay the replaced 0x4a6688 */
-    "lui  $t9, 0\n"                     /* patched: %hi(tr_reject_log) */
-    "ori  $t9, $t9, 0\n"                /* patched: %lo */
-    "jalr $t9\n"
-    "nop\n"
-    "lw   $gp, 0x18($sp)\n"            /* the logger set its own gp - restore */
-    "lw   $ra, 0x34($sp)\n"            /* replay the replaced 0x4a668c */
-    "lui  $t9, 0x4a\n"                  /* continue the epilogue: 0x4a6694 */
-    "ori  $t9, $t9, 0x6694\n"
-    "jr   $t9\n"
-    "nop\n"
-    ".set reorder\n"
-);
-
+/* v11.8's interceptor detour stubs (tr_stub_dispatch/tr_stub_reject +
+ * their loggers) are DEAD-CODE-SWEPT at the 207 flip (report §34.5): the
+ * stubs were the exploratory instrumentation of the row-bound check's
+ * two exits, never installed by any patch table (the ENTER story was
+ * finished by the +0x8c pass-through and the case dispatch), and the
+ * compiler proves the loggers unreferenced.  Report §34.5 records the
+ * sweep. */
 static struct patch row_patches[] = {
     /* create block: tr_create(row, listview) */
     { 0x4a6170, 0x8f8580c8, 0 },                    /* lui  t9,%hi(tr_create) */
@@ -3633,10 +3192,43 @@ static void anim_init(void)
 
 #include "keymap.inc"
 
+/*
+ * 207 Phase 6: the whole-binary fingerprint gate (the pair
+ * flip made it the production arm).  Before ANY hook or patch runs - including the
+ * keymap read() interposer - the constructor validates that this
+ * really is the profile's player build: the exact ELF size plus every
+ * profile sentinel word at its address.  On mismatch: a clear status
+ * error (MODDIR "/player_profile_mismatch", plus the L() line - L() is
+ * compiled out of FINAL builds, the status FILE is not), all risky
+ * patches/hooks disabled, the stock player keeps running untouched.
+ */
+static const struct pp_sentinel pp_sentinels[PP_SENTINELS_N] = PP_SENTINELS;
+
+static const char *player_profile_check(void)
+{
+    struct stat st;
+    if (stat("/proc/self/exe", &st) != 0) return "stat /proc/self/exe failed";
+    if ((uint32_t)st.st_size != PP_PLAYER_SIZE) return "player ELF size mismatch";
+    for (int i = 0; i < PP_SENTINELS_N; i++)
+        if (*(uint32_t *)(uintptr_t)pp_sentinels[i].addr != pp_sentinels[i].word)
+            return pp_sentinels[i].what;
+    return NULL;
+}
+
 __attribute__((constructor)) static void dpsmod_init(void)
 {
     char exe[256] = {0};
-    if (readlink("/proc/self/exe", exe, sizeof exe - 1) <= 0 || !strstr(exe, "hiby_player")) return;
+    if (readlink("/proc/self/exe", exe, sizeof exe - 1) <= 0 || !strstr(exe, PP_PLAYER_NAME)) return;
+    {   /* the fingerprint gate: BEFORE any hook or patch (see above) */
+        const char *why = player_profile_check();
+        if (why) {
+            FILE *pf = fopen(MODDIR "/player_profile_mismatch", "w");
+            if (pf) { fprintf(pf, "reason=%s\nbuild=%s\n", why, PP_PLAYER_BUILD); fclose(pf); }
+            L("player_profile_mismatch=%s (%s build %s) - nothing patched, stock player untouched",
+              why, exe, PP_PLAYER_BUILD);
+            return;
+        }
+    }
 #if !DPSMOD_FINAL
     if (access(MODDIR "/nodebug", F_OK) != 0) {
         /* v11.4: append-mode, never truncate - a later boot's shutdown mirror
@@ -3693,15 +3285,16 @@ __attribute__((constructor)) static void dpsmod_init(void)
      * screen build registers OUR wrapper as the handler: sel==9 -> the
      * IIR toggle worker; everything else -> the stock interceptor. */
     {
-        if (*(uint32_t *)0x701318 == 0x4a6600) {
-            if (poke(0x701318, (uint32_t)(uintptr_t)row9_enter_wrap)) {
-                L("v11.13: widget record poke failed @0x701318");
+        if (*(uint32_t *)PP_WIDGET_RECORD_FN == PP_WIDGET_RECORD_FN_ORIG) {
+            if (poke(PP_WIDGET_RECORD_FN, (uint32_t)(uintptr_t)row9_enter_wrap)) {
+                L("v11.13: widget record poke failed @%#x", PP_WIDGET_RECORD_FN);
             } else {
-                L("v11.13: widget record 0x701318 -> our wrapper");
+                L("v11.13: widget record %#x -> our wrapper", PP_WIDGET_RECORD_FN);
             }
         } else {
-            L("v11.13: record 0x701318 holds %#x (expected 0x4a6600) - skipped",
-              *(uint32_t *)0x701318);
+            L("v11.13: record %#x holds %#x (expected %#x) - skipped",
+              PP_WIDGET_RECORD_FN, *(uint32_t *)PP_WIDGET_RECORD_FN,
+              PP_WIDGET_RECORD_FN_ORIG);
         }
     }
 }

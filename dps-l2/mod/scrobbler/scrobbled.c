@@ -7,9 +7,9 @@
  * -> DELETE old row + INSERT, so a (re)started track always gets a new max
  * rowid).
  *
- * 1.7 (report §29.13, the second review round): 1.6's absolute deadlines
- * fixed the 1.5 busy-spin but left three residuals, all found by the
- * review.  (a) NEAR-THRESHRESHOLD STORM: a paused (or DMA-quiet) pending
+ * 1.7 (report §29.13): 1.6's absolute deadlines
+ * fixed the 1.5 busy-spin but left three residuals, all traced
+ * before the 206r4 flash.  (a) NEAR-THRESHOLD STORM: a paused (or DMA-quiet) pending
  * track one sample short of the 30 s rule was re-armed at
  * now+sample_gap() = now+remaining - a 1 ms poll loop with a
  * playing_now() /proc read every millisecond until the stall deadline.
@@ -27,7 +27,7 @@
  * resume-to-tick interval are never counted (an undercount only - a
  * 5 s-granularity daemon cannot know the resume instant).
  *
- * 1.6 (report §29.13, the pre-flash review): the 1.5 scheduler busy-spun
+ * 1.6 (report §29.13): the 1.5 scheduler busy-spun
  * at ~100% CPU for the ENTIRE pending period of a track - the poll
  * timeout's "wake early for the threshold" condition (now + want >=
  * t_sample, with want = min(remaining, SAMPLE_MS)) is a tautology
@@ -123,6 +123,11 @@
 #include <sys/stat.h>
 #include "minisql.h"
 #include "tags.h"
+/* 207: the version string comes from scrobbler_version.h -
+ * GENERATED from dps-l2/mod/VERSION (the one source of version truth) by
+ * gen_version.py; the emitted log line is byte-identical ("scrobbled 1.7
+ * start"), so the host/qemu gates' waitfor literals are unchanged. */
+#include "scrobbler_version.h"
 
 static const char *db_path  = "/data/usrlocal_media.db";
 static const char *log_path = NULL;              /* default: SD card, fallback /data */
@@ -159,7 +164,6 @@ static const char *alsa_glob = "/proc/asound/card*/pcm*p/sub*/status";
 #ifndef STALL_MS
 #define STALL_MS     15000       /* v1.6: pending-but-silent track -> stalled  */
 #endif
-
 /* v1.6: the next-sample gap.  min(SAMPLE_MS, remaining): while far from
  * the threshold the samples run at the coarse 5 s cadence; once within one
  * sample of the 30 s rule the next sample fires exactly at the crossing
@@ -418,9 +422,97 @@ static int playing_now(void)
 
 /* --------------------------------------------------------------- the log */
 
-static void clean(char *s)          /* tabs/newlines would break the log format */
+/* 207 §7.2/§7.4: the formatting-boundary sanitizer.  Every adopted
+ * track's fields pass through here: tabs/newlines/CR become spaces (the
+ * log format is tab-separated lines), runs of whitespace collapse to
+ * one, leading/trailing space is trimmed, and invalid UTF-8 - stray
+ * continuations, truncated sequences, overlongs, lone or CESU-8
+ * surrogates, > U+10FFFF - becomes U+FFFD (one per maximal bad
+ * subsequence), so a malformed tag can never corrupt the delivery
+ * format.  The rewrite CANNOT be in place - U+FFFD expands (1 bad byte
+ * -> 3), the write cursor would overtake the read cursor and re-process
+ * its own output - so the sanitize runs into a bounded scratch and is
+ * copied back without ever splitting a sequence; a field whose sanitized
+ * form outgrows its buffer keeps the longest whole-sequence prefix. */
+static void clean(char *s, size_t cap)
 {
-    for (; *s; s++) if (*s == '\t' || *s == '\n' || *s == '\r') *s = ' ';
+    static const uint32_t lo[] = { 0, 0, 0x80, 0x800, 0x10000 };
+    /* the flat pass first: tabs/newlines never survive, whatever happens
+     * below (also the whole behavior for a caller outside the scratch's
+     * range - the production fields are exactly 512) */
+    for (char *q = s; *q; q++)
+        if (*q == '\t' || *q == '\n' || *q == '\r') *q = ' ';
+    if (cap < 2 || cap > 512) return;
+    /* U+FFFD EXPANDS (1 bad input byte -> 3 output bytes), so the sanitize
+     * can NEVER run in place (the write cursor would overtake the read
+     * cursor and re-process its own output - found the hard way).  Sanitize
+     * into the scratch (worst case: 511 input bytes -> 1533 output + NUL),
+     * then copy back WITHOUT ever splitting a sequence.  The daemon is
+     * single-threaded; clean runs only on the adoption path. */
+    static char tmp[512 * 3];
+    const unsigned char *p = (const void *)s;
+    char *w = tmp;
+    const char *lim = tmp + sizeof tmp - 1;
+    int sp = 0;                               /* a pending collapsed space */
+    while (*p) {
+        unsigned char c = *p;
+        int n = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 :
+                (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
+        uint32_t cp;
+        int ok = n > 0;
+        if (ok) {
+            cp = n == 1 ? c : c & (uint32_t)(0xFF >> (n + 1));
+            for (int i = 1; i < n; i++) {
+                if ((p[i] & 0xC0) != 0x80) { ok = 0; break; }
+                cp = (cp << 6) | (p[i] & 0x3F);
+            }
+            if (ok && (cp < lo[n] || cp > 0x10FFFF ||
+                       (cp >= 0xD800 && cp <= 0xDFFF)))
+                ok = 0;                       /* overlong / out of range / surrogate */
+        }
+        int adv;                              /* how many input bytes this step consumed */
+        if (ok) {
+            adv = n;
+        } else {
+            /* one FFFD per maximal bad subsequence: the lead byte plus
+             * whatever continuation bytes actually followed it (a
+             * truncated sequence never eats the valid byte after it) */
+            adv = 1;
+            while ((p[adv] & 0xC0) == 0x80) adv++;
+            cp = 0xFFFD;
+        }
+        if (cp == ' ') {
+            sp = 1;                           /* collapse: emit at most one, later */
+        } else {
+            int on = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+            char seq[4];
+            if (on == 1) {
+                seq[0] = (char)cp;
+            } else {
+                static const unsigned hi[] = { 0, 0, 0xC0, 0xE0, 0xF0 };
+                unsigned v2 = cp;
+                for (int i = on - 1; i > 0; i--) { seq[i] = (char)(0x80 | (v2 & 0x3F)); v2 >>= 6; }
+                seq[0] = (char)(hi[on] | v2);
+            }
+            if (w + (sp && w > tmp ? 1 : 0) + on > lim) break;
+            if (sp && w > tmp) *w++ = ' ';    /* never a leading space */
+            sp = 0;
+            for (int i = 0; i < on; i++) *w++ = seq[i];
+        }
+        p += adv;
+    }
+    *w = 0;                                   /* a trailing pending space is dropped */
+    /* the bounded copy-back: tmp holds only whole valid sequences, so the
+     * cap cut never splits one - the field keeps the longest whole
+     * sanitized prefix that fits */
+    const unsigned char *q = (const void *)tmp;
+    char *o = s, *e = s + cap - 1;
+    while (*q) {
+        int on = *q < 0x80 ? 1 : (*q & 0xE0) == 0xC0 ? 2 : (*q & 0xF0) == 0xE0 ? 3 : 4;
+        if (o + on > e) break;
+        for (int i = 0; i < on; i++) *o++ = (char)*q++;
+    }
+    *o = 0;
 }
 
 /*
@@ -454,6 +546,14 @@ static char pend_timed[256], pend_tless[256];               /* state_dir/scrobbl
 static char stat_log[256];                                  /* state_dir/scrobbled.log */
 #define INT_LOG_MAX  (512 * 1024)
 #define STAT_LOG_MAX (64 * 1024)
+/* 207 §7.3: the pending queue's bound.  While no card is inserted the
+ * queue is the only delivery record and would grow without limit; past
+ * the bound the OLDEST half is dropped (drop-oldest policy, the newest
+ * history is the valuable end) with one status line per trim.  256 KiB
+ * is ~2-3 hundred scrobble lines (a line is <= ~2 KiB): several weeks
+ * of card-less play, bounded flash use. */
+#define PEND_MAX_BYTES (256 * 1024)
+#define PEND_LINE_MAX  (8 * 1024)      /* a scrobble line is <= ~2 KiB; the reader window */
 static const char *sd_dir   = "/mnt/sd_0";
 
 /* status log: always written (not only with -v), one line per event */
@@ -560,7 +660,121 @@ static void trim_int_log(void)
     free(b);
 }
 
-/* one pending queue -> its SD card log; 1 = delivered, 0 = nothing / no card, -1 = error */
+/* ------------------------- 207 §7.3: the pending queue's hard edges -----
+ * The queue stays a plain-text line queue (no new format); these fix its
+ * failure modes directly: a power loss mid-append leaves a TORN TRAILING
+ * line (discarded once at startup - an undeliverable half-line is garbage,
+ * and delivery must never see it), an unbounded card-less growth (the
+ * drop-oldest bound below), and the whole-file slurp on delivery (streamed
+ * line-by-line now, never a full-queue allocation; on a write failure the
+ * UNdelivered tail is kept via temp+rename, so a retry resumes at the
+ * exact line instead of re-delivering the whole file). */
+
+/* truncate a torn trailing line (no final '\n'); whole-line files are
+ * left untouched.  Called once at startup for both queues, before any
+ * delivery. */
+static void pend_trim_torn(const char *pend)
+{
+    FILE *f = fopen(pend, "r+b");
+    if (!f) return;
+    if (fseek(f, 0, SEEK_END)) { fclose(f); return; }
+    long size = ftell(f);
+    if (size <= 0) { fclose(f); return; }    /* empty: nothing can be torn */
+    if (fseek(f, size - 1, SEEK_SET) != 0) { fclose(f); return; }
+    if (fgetc(f) == '\n') { fclose(f); return; }   /* whole lines */
+    long pos = size - 1;
+    char buf[4096];
+    while (pos > 0) {                       /* walk back in bounded chunks */
+        long chunk = pos > (long)sizeof buf ? (long)sizeof buf : pos;
+        long base = pos - chunk;
+        if (fseek(f, base, SEEK_SET)) break;
+        if (fread(buf, 1, chunk, f) != (size_t)chunk) break;
+        long keep = -1;
+        for (long i = chunk - 1; i >= 0; i--)
+            if (buf[i] == '\n') { keep = base + i + 1; break; }
+        if (keep >= 0) {
+            if (ftruncate(fileno(f), keep) == 0)
+                slog("pending: discarded a %ld-byte torn trailing line in %s (power loss mid-append)",
+                     size - keep, pend);
+            fclose(f);
+            return;
+        }
+        pos = base;
+    }
+    /* no newline at all: the whole file is one torn line */
+    if (ftruncate(fileno(f), 0) == 0)
+        slog("pending: discarded the %ld-byte torn %s (no complete line)", size, pend);
+    fclose(f);
+}
+
+/* replace pend with pend[off..end), streamed through a temp + rename
+ * (atomic: a crash leaves either the old or the new file, never a
+ * half-written one).  0 = ok. */
+static int pend_rewrite_tail(const char *pend, long off)
+{
+    char tmp[300];
+    if (off < 0) off = 0;
+    if (snprintf(tmp, sizeof tmp, "%s.tmp", pend) >= (int)sizeof tmp) return -1;
+    FILE *in = fopen(pend, "rb");
+    if (!in) return -1;
+    if (fseek(in, off, SEEK_SET) != 0) { fclose(in); return -1; }
+    unlink(tmp);                             /* a stale tmp from a crashed rewrite; ENOENT is fine */
+    FILE *out = fopen(tmp, "wb");
+    if (!out) { fclose(in); return -1; }
+    char buf[4096];
+    size_t r;
+    int ok = 1;
+    while (ok && (r = fread(buf, 1, sizeof buf, in)) > 0)
+        ok = fwrite(buf, 1, r, out) == r;
+    ok &= fflush(out) == 0;
+    ok &= fclose(out) == 0;
+    fclose(in);
+    if (!ok) { unlink(tmp); slog("pending: cannot rewrite %s tail (%s) - the queue is left as-is", pend, strerror(errno)); return -1; }
+    if (rename(tmp, pend) != 0) {
+        slog("pending: cannot finalize %s (%s) - the queue is left as-is", pend, strerror(errno));
+        unlink(tmp);
+        return -1;
+    }
+    return 0;
+}
+
+/* the bound: past PEND_MAX_BYTES drop the oldest half (whole lines only,
+ * the first line boundary at/after the midpoint; the forward search is
+ * bounded by PEND_LINE_MAX - a queue whose newest half contains no line
+ * boundary at all is logged and left alone, never cut mid-line). */
+static void pend_bound(const char *pend)
+{
+    struct stat st;
+    if (stat(pend, &st) || st.st_size <= PEND_MAX_BYTES) return;
+    long half = st.st_size / 2;
+    FILE *f = fopen(pend, "rb");
+    if (!f) return;
+    if (fseek(f, half, SEEK_SET) != 0) { fclose(f); return; }
+    long nl = -1, searched = 0;
+    int c;
+    while (searched < PEND_LINE_MAX && (c = getc(f)) != EOF) {
+        searched++;
+        if (c == '\n') { nl = half + searched; break; }
+    }
+    fclose(f);
+    if (nl < 0) {
+        slog("pending: %s is %ld bytes with no line boundary in its newest half - not trimmed",
+             pend, (long)st.st_size);
+        return;
+    }
+    if (pend_rewrite_tail(pend, nl) == 0)
+        slog("pending: %s exceeded the %d-byte bound (%ld) - dropped the oldest %ld bytes (drop-oldest, 207 §7.3)",
+             pend, PEND_MAX_BYTES, (long)st.st_size, nl);
+}
+
+/* one pending queue -> its SD card log; 1 = delivered, 0 = nothing / no card, -1 = error.
+ * 207 §7.3: streamed line-by-line (never a full-queue allocation).  The
+ * confirmed prefix (the bytes of fully written lines) is delivered and
+ * fsynced; on a write failure the undelivered tail is kept via
+ * temp+rename, so the RETRY_MS retry resumes at the exact line instead
+ * of appending the whole file again (at-least-once on power loss still
+ * holds: a crash between the SD fsync and the tail rewrite re-delivers
+ * the confirmed prefix). */
 static int flush_one(const char *pend, const char *name, const char *header)
 {
     struct stat st;
@@ -569,14 +783,93 @@ static int flush_one(const char *pend, const char *name, const char *header)
     if (log_path) snprintf(sdlog, sizeof sdlog, "%s%s", log_path, strcmp(name, ".scrobbler.log") ? ".timeless" : "");
     else if (sd_mounted()) snprintf(sdlog, sizeof sdlog, "%s/%s", sd_dir, name);
     else return 0;
-    size_t n; char *b = slurp(pend, &n);
-    if (!b) return -1;
-    int rc = append_lines(sdlog, b, n, header, 1);          /* the SD entry is durable */
-    free(b);
-    if (rc) return -1;
-    unlink(pend);
-    slog("delivered %zu bytes -> %s", n, sdlog);
-    return 1;
+    FILE *in = fopen(pend, "rb");
+    if (!in) return -1;
+    struct stat sst;
+    int have_sst = stat(sdlog, &sst) == 0;
+    long start_size = have_sst ? (long)sst.st_size : 0;   /* 0 covers the created-empty case too */
+    int fresh = !have_sst || sst.st_size == 0;
+    FILE *out = fopen(sdlog, "a");
+    if (!out) { slog("cannot open %s: %s", sdlog, strerror(errno)); fclose(in); return -1; }
+    char line[PEND_LINE_MAX];
+    size_t llen = 0, delivered = 0;
+    size_t chunk_conf = 0;                   /* 207: oversized-chunk bytes of the CURRENT line */
+    long durable = 0;                        /* pend bytes that reached the card durably */
+    int fail = 0;
+    if (fresh && header) {
+        size_t hn = strlen(header);
+        if (fwrite(header, 1, hn, out) != hn) fail = 1;
+    }
+    while (!fail) {
+        int c = getc(in);
+        if (c == EOF) break;
+        if (llen + 1 >= sizeof line) {       /* an oversized line: passed through
+                                              * unconfirmed (a scrobble line is <= ~2 KiB;
+                                              * legacy garbage, best effort) */
+            if (fwrite(line, 1, llen, out) != llen) { fail = 1; break; }
+            delivered += llen;               /* 207: every byte
+                                              * written to the card counts as delivered */
+            chunk_conf += llen;              /* ...and toward the line's durable offset -
+                                              * the old code never counted oversized
+                                              * chunks, so st_size never matched durable
+                                              * and the tail rewrite ran at the WRONG
+                                              * offset (before the oversized line,
+                                              * re-delivering it) */
+            llen = 0;
+        }
+        line[llen++] = (char)c;
+        if (c == '\n') {
+            if (fwrite(line, 1, llen, out) != llen) { fail = 1; break; }
+            durable += (long)(chunk_conf + llen);     /* candidate - confirmed by the flush below */
+            chunk_conf = 0;
+            delivered += llen;
+            llen = 0;
+        }
+    }
+    /* the flush decides durability: a successful fwrite is NOT enough.
+     * On any failure the card side is rolled back to the last whole-line
+     * position (a torn partial line must never ride into the delivery
+     * log) and nothing is claimed durable - the queue is re-delivered
+     * whole (at-least-once, the documented power-loss semantics). */
+    int ok = !fail && fflush(out) == 0;
+    if (ok) ok = fsync(fileno(out)) == 0;
+    if (!ok) {
+        size_t hdr = (fresh && header && !fail) ? strlen(header) : 0;
+        long keep = start_size + (long)hdr + durable;   /* the last whole-line position */
+        fflush(out);                         /* best effort, then roll back: */
+        if (ftruncate(fileno(out), keep) != 0)
+            slog("delivery failed AND %s could not be rolled back - a torn partial line may sit at its end", sdlog);
+        durable = 0;
+    }
+    int crc = fclose(out);
+    fclose(in);
+    if (!ok || crc != 0) return -1;          /* the queue is untouched */
+    if ((long)st.st_size == durable) {
+        if (unlink(pend) != 0)
+            slog("delivered %zu bytes -> %s but cannot remove it (%s) - it will re-deliver (at-least-once)",
+                 delivered, sdlog, strerror(errno));
+        else
+            slog("delivered %zu bytes -> %s", delivered, sdlog);
+        return 1;
+    }
+    if (delivered) {                         /* a torn trailing line was never delivered.
+                                              * 207: it is
+                                              * discarded NOW, not at the next boot -
+                                              * the old code kept it queued, where a
+                                              * later append could concatenate onto
+                                              * the torn bytes (a corrupt line).  The
+                                              * startup trim's own rule applied inline:
+                                              * an undeliverable half-line is garbage. */
+        if (unlink(pend) != 0) {
+            slog("delivered %zu bytes -> %s but cannot remove %s (%s) - the torn tail stays until the startup trim",
+                 delivered, sdlog, pend, strerror(errno));
+            return -1;
+        }
+        slog("delivered %zu bytes -> %s (a %ld-byte torn trailing line discarded - it was never a complete entry)",
+             delivered, sdlog, (long)st.st_size - durable);
+        return 1;
+    }
+    return 0;                                /* nothing deliverable (a single torn line) */
 }
 
 static int flush_pending(void)
@@ -618,8 +911,10 @@ static void write_entry(const char *artist, const char *album, const char *title
     int n = snprintf(line, sizeof line, "%s\t%s\t%s\t%s\t%d\tL\t0\t\n", artist, album, title, tn, len);
     if (n < 0 || n >= (int)sizeof line) { slog("entry too long - skipped: %s - %s", artist, title); return; }
     mkdir(state_dir, 0755);
-    append_lines(int_log, line, n, HDR_TIMELESS, 0);
+    if (append_lines(int_log, line, n, HDR_TIMELESS, 0))
+        slog("cannot mirror the scrobble in %s (the queue copy stands)", int_log);
     if (append_lines(pend_tless, line, n, NULL, 0)) slog("cannot queue scrobble in %s", pend_tless);
+    else pend_bound(pend_tless);               /* 207 §7.3: the drop-oldest bound */
     trim_int_log();
     int d = flush_pending();
     if (d == 1) pending_dirty = 0;
@@ -650,7 +945,12 @@ static void inotify_arm(void)
 {
     wd_db = inotify_add_watch(ifd, db_path, IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB);
     wd_dir = inotify_add_watch(ifd, db_dir, IN_CREATE | IN_MOVED_TO | IN_MOVED_FROM | IN_DELETE);
-    if (wd_db < 0)                              /* DB not there (yet): the parent watch sees it appear */
+    if (wd_db < 0 && wd_dir < 0)
+        /* 207 §7.2: do not CLAIM inotify when nothing could be watched -
+         * the watchdog poll is then the only detector (log the truth) */
+        slog("db watch: NO watch could be armed (%s) - the watchdog poll is the only detector",
+             strerror(errno));
+    else if (wd_db < 0)                          /* DB not there (yet): the parent watch sees it appear */
         slog("db watch: cannot watch %s (%s) - watching the directory only", db_path, strerror(errno));
 }
 
@@ -658,7 +958,7 @@ static void inotify_arm(void)
 static int inotify_drain(void)
 {
     char buf[4096] __attribute__((aligned(8)));
-    int db_evt = 0, rearm = 0;
+    int db_evt = 0, rearm = 0, db_appeared = 0;
     while (1) {
         ssize_t n = read(ifd, buf, sizeof buf);
         if (n <= 0) break;
@@ -667,6 +967,15 @@ static int inotify_drain(void)
             if (e->wd == wd_db) db_evt = 1;
             else if (e->wd == wd_dir && e->len && !strncmp(e->name, db_base, strlen(db_base)))
                 db_evt = 1;                     /* the DB itself, or its -journal */
+            /* 207 §7.2: the DB was created/moved IN while its own watch was
+             * down (missing at boot, or deleted+recreated): grab the watch
+             * NOW, or the daemon stays deaf to its writes - dir-level
+             * events fire only on create/move/delete, never on plain
+             * writes, so without this re-arm only the watchdog would
+             * notice subsequent tracks */
+            if (e->wd == wd_dir && e->len && !strcmp(e->name, db_base) &&
+                (e->mask & (IN_CREATE | IN_MOVED_TO)) && wd_db < 0)
+                db_appeared = 1;
             if (e->mask & IN_IGNORED) {         /* the watched file was deleted/moved */
                 if (e->wd == wd_db) wd_db = -1;
                 if (e->wd == wd_dir) wd_dir = -1;
@@ -675,7 +984,7 @@ static int inotify_drain(void)
             p += sizeof *e + e->len;
         }
     }
-    if (rearm) { inotify_arm(); db_evt = 1; }   /* the watch died: look again */
+    if (rearm || db_appeared) { inotify_arm(); db_evt = 1; }   /* (re)arm: look again */
     return db_evt;
 }
 
@@ -712,16 +1021,31 @@ static int newest(struct track *t)
     map_path(t->dbpath, t->path, sizeof t->path);
     t->source = "player database";
     t->length = -1;
-    if (!t->artist[0]) {
-        /* folder playback: the player stores only the file name - read the file's tags */
+    /* 207 §7.2: read the file's tags whenever artist OR title is missing
+     * (and for the track number, which HISTORY_TABLE does not carry),
+     * then merge ONLY the missing fields - a valid DB value is never
+     * overwritten, and an EMPTY tag field never replaces anything.
+     * Folder playback (artist empty) stays the special case: the DB's
+     * title column holds the FILE NAME there, so a real tag title
+     * always beats it; with no title tag the filename is kept (it is
+     * the DB's own metadata, better than an empty scrobble field). */
+    int folder = !t->artist[0];
+    if (folder || !t->title[0] || !t->trk) {
         static struct tags tg;
         read_tags(t->path, &tg);
-        snprintf(t->artist, sizeof t->artist, "%s", tg.artist);
-        snprintf(t->title, sizeof t->title, "%s", tg.title);
-        snprintf(t->album, sizeof t->album, "%s", tg.album);
-        t->trk = tg.track;
-        t->length = tg.length;
-        t->source = tg.source ? tg.source : "no tags";
+#define FILL(dst, src) do { if (!(dst)[0] && (src)[0]) snprintf(dst, sizeof dst, "%s", src); } while (0)
+        FILL(t->artist, tg.artist);
+        if (folder && tg.title[0])
+            snprintf(t->title, sizeof t->title, "%s", tg.title);   /* beats the filename */
+        else
+            FILL(t->title, tg.title);
+        FILL(t->album, tg.album);
+#undef FILL
+        if (!t->trk && tg.track > 0) t->trk = tg.track;
+        if (folder) {
+            if (tg.length > 0) t->length = tg.length;
+            t->source = tg.source ? tg.source : "no tags";
+        }
     }
     if (t->length < 0 || end > begin) t->length = track_length(t->path, begin, end);
     return 1;
@@ -729,6 +1053,99 @@ static int newest(struct track *t)
 
 static volatile sig_atomic_t stop;
 static void on_sig(int s) { (void)s; stop = 1; }
+
+/* --------------------------------------------------- 207 §7.5: the lock
+ * Single-instance enforcement WITHOUT flock (the shipped busybox has
+ * none): a mkdir-ATOMIC lock directory under the state dir.  mkdir(2)
+ * succeeds for exactly one concurrent caller; a crashed or SIGKILLed
+ * daemon leaves the directory behind with a DEAD pid inside, which the
+ * next start detects (pid gone, or reused by a non-scrobbled process)
+ * and cleans.  Ownership is remembered so the loser of the race - and
+ * the arg-parse failure paths, which never reach here - can never
+ * remove a lock they do not hold.  S93 start/stop coordinate through
+ * the pid file: stop TERMs and waits bounded; start TERMs a live
+ * leftover (the UI toggle's killall may still be mid-exit) and waits
+ * the same bound. */
+static char lock_dir[1024], lock_pidf[1104];
+static int  lock_owned;
+
+static int pid_is_scrobbled(int pid)
+{
+    /* Compare against OUR OWN /proc/<pid>/comm, not the literal
+     * "scrobbled": comm carries the executable's NAME (device:
+     * /usr/bin/scrobbled), so a literal compare would mis-fire for any
+     * differently-named copy of this same daemon (host tests, an
+     * alternate install path) - a second instance then mistook a LIVE
+     * lock for a stale one and took it over.  Self-comparison is
+     * rename-safe and still separates genuine pid reuse (an unrelated
+     * process has a different comm). */
+    static char mine[32];
+    if (!mine[0]) {
+        int fd = open("/proc/self/comm", O_RDONLY);
+        if (fd >= 0) {
+            ssize_t n = read(fd, mine, sizeof mine - 1);
+            close(fd);
+            if (n <= 0) mine[0] = 0;
+            else { mine[n] = 0; char *nl = strchr(mine, '\n'); if (nl) *nl = 0; }
+        }
+        if (!mine[0]) snprintf(mine, sizeof mine, "scrobbled");   /* no /proc: assume the shipped name */
+    }
+    char p[64], comm[32];
+    snprintf(p, sizeof p, "/proc/%d/comm", pid);
+    int fd = open(p, O_RDONLY);
+    if (fd < 0) return 0;                    /* gone (or no /proc) */
+    ssize_t n = read(fd, comm, sizeof comm - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    comm[n] = 0;
+    char *nl = strchr(comm, '\n');
+    if (nl) *nl = 0;
+    return !strcmp(comm, mine);
+}
+
+static void lock_release(void)
+{
+    if (!lock_owned) return;
+    unlink(lock_pidf);
+    rmdir(lock_dir);
+    lock_owned = 0;
+}
+
+/* 0 = took it, 1 = a live instance holds it, -1 = error */
+static int lock_take(void)
+{
+    if (mkdir(lock_dir, 0755) == 0) goto mine;
+    if (errno != EEXIST) return -1;
+    {
+        /* someone's lock: a dead (or reused) pid inside makes it stale -
+         * clean and retry ONCE; a live scrobbled owns it */
+        char buf[32];
+        int fd = open(lock_pidf, O_RDONLY);
+        int old = 0;
+        if (fd >= 0) {
+            ssize_t n = read(fd, buf, sizeof buf - 1);
+            close(fd);
+            if (n > 0) { buf[n] = 0; old = atoi(buf); }
+        }
+        if (old > 0 && pid_is_scrobbled(old)) return 1;
+        slog("scrobbler lock stale (pid %d not running) - removing", old);
+        if (unlink(lock_pidf) && errno != ENOENT) return -1;
+        if (rmdir(lock_dir) && errno != ENOENT) return -1;
+        if (mkdir(lock_dir, 0755) != 0) return -1;
+    }
+mine:
+    {
+        char buf[32];
+        int n = snprintf(buf, sizeof buf, "%d\n", (int)getpid());
+        int fd = open(lock_pidf, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0) { rmdir(lock_dir); return -1; }
+        if (write(fd, buf, n) < 0) { close(fd); unlink(lock_pidf); rmdir(lock_dir); return -1; }
+        close(fd);
+    }
+    lock_owned = 1;
+    return 0;
+}
+
 
 static uint64_t mono_ms(void)
 {
@@ -765,14 +1182,51 @@ int main(int argc, char **argv)
         if (!db_dir[0]) snprintf(db_dir, sizeof db_dir, "%s", "/");
     }
     if (!fg && daemon(0, 0)) return 1;
-    signal(SIGTERM, on_sig); signal(SIGINT, on_sig);
+    /* 207 §7.5: bounded shutdown, made EXPLICIT.  The old signal()
+     * installs with SA_RESTART, and the first draft of this change
+     * assumed a mid-poll SIGTERM would then linger out the whole idle
+     * timeout - WRONG, measured against HEAD: exit in 0.02 s, because
+     * signal(7) lists poll(2) among the calls NEVER restarted, even
+     * with SA_RESTART.  Installing via sigaction with sa_flags=0 keeps
+     * the prompt-exit property from depending on that exception table
+     * (the loop's stop check right after poll is the actual mechanism);
+     * scenario O pins the bound either way. */
+    {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = on_sig;
+        sigaction(SIGTERM, &sa, NULL);
+        sigaction(SIGINT, &sa, NULL);
+    }
     mkdir(state_dir, 0755);
+    /* 207 §7.5: the single-instance lock (after daemonize: both children
+     * of a racing double-start compete for the mkdir, the loser exits
+     * here - BEFORE the start line, so the log never claims a second
+     * start).  "Another instance" is SUCCESS for the caller (the
+     * desired state, a running scrobbled, is already satisfied). */
+    snprintf(lock_dir, sizeof lock_dir, "%s/scrobbler.lock", state_dir);
+    snprintf(lock_pidf, sizeof lock_pidf, "%s/pid", lock_dir);
+    {
+        int l = lock_take();
+        if (l == 1) {
+            char buf[32];
+            int fd = open(lock_pidf, O_RDONLY), old = 0;
+            if (fd >= 0) {
+                ssize_t n = read(fd, buf, sizeof buf - 1);
+                close(fd);
+                if (n > 0) { buf[n] = 0; old = atoi(buf); }
+            }
+            slog("another scrobbled instance (pid %d) is running - exiting", old);
+            return 0;
+        }
+        if (l < 0) { slog("scrobbler lock: cannot take %s (%s) - exiting", lock_dir, strerror(errno)); return 1; }
+    }
 
     int sd_present = sd_mounted();
     /* v1.5: the start line goes BEFORE the watch setup - round 5 (§29.9)
      * needed proof the daemon got past daemon(), and the first slog is
      * that proof even if everything after it dies. */
-    slog("scrobbled 1.7 start: db %s, SD %s (%s), timestamps: timeless (0)",
+    slog("scrobbled " SCROBBLER_VERSION " start: db %s, SD %s (%s), timestamps: timeless (0)",
          db_path, sd_dir, sd_present ? "mounted" : "no card yet");
 
     /* the DB watch: inotify, or the polling fallback (host tests can force it
@@ -802,12 +1256,22 @@ int main(int argc, char **argv)
             wdog_ms = strtoul(getenv("SCROBBLED_WDOG_MS"), NULL, 0);
         if (getenv("SCROBBLED_WATCHDOG_ONLY"))        /* host test: arm inotify but never read it */
             wdog_only = 1;
-        slog("db watch: inotify + watchdog poll every %llu ms%s",
+        /* 207 §7.2: say the truth about what is armed - inotify (possibly
+         * DB- or dir-only, inotify_arm logged which) or, when both watches
+         * failed, an explicit polling-fallback claim */
+        slog("db watch: %s + watchdog poll every %llu ms%s",
+             (wd_db < 0 && wd_dir < 0) ? "NO inotify watch armed (polling fallback)" :
+             (wd_db < 0) ? "inotify (directory only)" : "inotify",
              (unsigned long long)(wdog_ms ? wdog_ms : HOUSE_IDLE_MS),
              wdog_only ? " (watchdog-only test mode)" : "");
     } else {
         slog("db watch: polling fallback (inotify unavailable; 5 s active / 30 s idle)");
     }
+    /* 207 §7.3: a power loss mid-append leaves a torn trailing line -
+     * discard it before any delivery (an undeliverable half-line would
+     * otherwise ride into the SD log forever) */
+    pend_trim_torn(pend_tless);
+    pend_trim_torn(pend_timed);
     if (sd_present) flush_pending();                     /* deliver legacy queues at boot */
 
     struct track cur = {0}, nt;
@@ -844,7 +1308,7 @@ int main(int argc, char **argv)
         /* ---- the poll timeout: the earliest deadline */
         int timeout = HOUSE_IDLE_MS;
         int active = (have && !cur.done && !stalled) || pending_dirty;
-        /* v1.7 (the second review round): a STALLED track no longer holds
+        /* v1.7: a STALLED track no longer holds
          * the 5 s active housekeeping cadence - it rides the 30 s idle
          * tick (the resume check runs on every tick either way; the
          * counting restarts at the resume moment, so the lag costs
@@ -862,7 +1326,7 @@ int main(int argc, char **argv)
              * min(remaining, SAMPLE_MS)) was a tautology whenever
              * remaining >= SAMPLE_MS - poll(…, 0) in a tight loop, ~100% CPU
              * for the whole pending period, indefinitely after a pause
-             * (the pre-flash review's reproduced critical).  t_sample itself
+             * (the reproduced critical, report §29.13).  t_sample itself
              * is now armed AT the crossing (sample_gap), so nothing here
              * needs to wake early. */
             if (now >= t_sample) timeout = 0;
@@ -878,6 +1342,13 @@ int main(int argc, char **argv)
         else if (t_retry) { int to = (int)(t_retry - now); if (to < timeout) timeout = to; }
         if (t_mirror && now >= t_mirror) timeout = 0;
         else if (t_mirror) { int to = (int)(t_mirror - now); if (to < timeout) timeout = to; }
+        /* 207 §7.1: the wall-clock probe deadline belongs in the wait - a
+         * STALLED candidate-mode track otherwise notices the expiry only at
+         * the next IDLE housekeeping tick (up to 30 s late for its
+         * fallback-to-wall-clock transition); the housekeeping gate below
+         * opens for it, so the wake is acted on immediately */
+        if (probe_until && now >= probe_until) timeout = 0;
+        else if (probe_until) { int to = (int)(probe_until - now); if (to < timeout) timeout = to; }
         if (timeout < 0) timeout = 0;
 
         struct pollfd pfd = { .fd = ifd, .events = POLLIN };
@@ -891,8 +1362,11 @@ int main(int argc, char **argv)
         if (ifd >= 0) {
             if (!wdog_only && (pfd.revents & POLLIN)) db_evt = inotify_drain();
             if (now >= t_wdog) {                     /* v1.5: the watchdog tick */
+                /* 207 §7.1: a STALLED track does not hold the active
+                 * cadence either (the v1.7 housekeeping precedent) - the
+                 * watchdog rides the idle cadence until it resumes */
                 t_wdog = now + (wdog_ms ? wdog_ms :
-                                ((have && !cur.done) ? HOUSE_MS : HOUSE_IDLE_MS));
+                                ((have && !cur.done && !stalled) ? HOUSE_MS : HOUSE_IDLE_MS));
                 if (!db_evt) wdog_evt = 1;
                 db_evt = 1;
             }
@@ -900,7 +1374,7 @@ int main(int argc, char **argv)
             db_evt = 1;                                   /* the polling fallback */
         }
         if (ifd < 0)
-            t_dbpoll = now + ((have && !cur.done) ? SAMPLE_MS : HOUSE_IDLE_MS);
+            t_dbpoll = now + ((have && !cur.done && !stalled) ? SAMPLE_MS : HOUSE_IDLE_MS);
 
         if (db_evt || (t_busy && now >= t_busy)) {
             t_busy = 0;
@@ -921,7 +1395,9 @@ int main(int argc, char **argv)
                 last_progress = now;
                 t_sample = now + sample_gap(0);
                 probe_until = (det_mode == -1) ? now + PROBE_MS : 0;
-                clean(cur.artist); clean(cur.album); clean(cur.title);
+                clean(cur.artist, sizeof cur.artist);
+                clean(cur.album, sizeof cur.album);
+                clean(cur.title, sizeof cur.title);
                 slog("now playing: %s - %s [%s] #%d len=%ds (from %s; %s)", cur.artist, cur.title, cur.album,
                      cur.trk, cur.length, cur.source, cur.path);
                 if (!cur.artist[0] || !cur.title[0]) {
@@ -954,7 +1430,7 @@ int main(int argc, char **argv)
                 cur.done = 1;
                 probe_until = 0;
             } else {
-                /* v1.7 (the second review round): only a COUNTING sample
+                /* v1.7: only a COUNTING sample
                  * fires at the threshold crossing (sample_gap).  A
                  * not-counting one re-arms at the FULL SAMPLE_MS: the 1.6
                  * code armed at now+remaining, so a paused track one
@@ -975,8 +1451,25 @@ int main(int argc, char **argv)
             }
         }
 
-        /* ---- housekeeping: the SD mount edge (2 stats + access, no SD I/O) */
-        if (now >= t_house) {
+        /* 207: the probe deadline is a
+         * CANDIDATE-mode construct.  Once det_mode latches (the ALSA/irq
+         * resolution inside playing_now(), or the wall-clock fallback
+         * below), probe_until must not linger: the wait term above would
+         * force poll(..., 0) for the REST of the track - the busy-spin
+         * class, reintroduced (probe_until used to clear only at the
+         * scrobble or the next track adoption).  Clearing it here is
+         * exact: every remaining consumer (probe_expired, the
+         * stalled-candidate housekeeping gate) is only read while
+         * det_mode == -1, and the housekeeping transition to wall-clock
+         * sets det_mode first - at most one extra armed iteration. */
+        if (det_mode != -1 && probe_until) probe_until = 0;
+
+        /* ---- housekeeping: the SD mount edge (2 stats + access, no SD I/O).
+         * 207 §7.1: the gate ALSO opens for a stalled track's probe
+         * deadline (the wait above wakes for it) so the fallback transition
+         * fires ON time instead of at the next idle tick */
+        if (now >= t_house ||
+            (stalled && have && !cur.done && probe_until && now >= probe_until)) {
             int m = sd_mounted();
             if (m && !sd_present) {                   /* card inserted: deliver + mirror */
                 slog("SD card mounted");
@@ -1028,5 +1521,6 @@ int main(int argc, char **argv)
         }
     }
     slog("stop");
+    lock_release();              /* 207 §7.5: only ever OUR lock (lock_owned) */
     return 0;
 }

@@ -1,0 +1,26 @@
+# dps-l2-rea build identity - THE one source of version truth.
+#
+# gen_version.py consumes this file and emits the generated headers
+# (libdpsmod/dpsmod_version.h, scrobbler/scrobbler_version.h) that the
+# artifacts #include; the drift gate is `gen_version.py --check`
+# (checks.version in modules/tests.nix).  Do not edit the generated
+# headers by hand and do not bump a version anywhere else.
+#
+# The tree's build name (the report chapters, the builder's banner log).
+DPSMOD_BUILD=207
+# libdpsmod.so's VER constant (the init/log integer).  The 207 pair flip
+# (2026-12-23) armed the DPSMOD_RECONCILER/DPSMOD_UI_V2 seams as the
+# production build: the armed .so is a NEW byte stream and the audit
+# ledger re-pins to it (the shipped-206r4 md5 c8b81b19fbfc112c1ca9efffed3a6ffb
+# dies with the flip BY DESIGN - the retired pin and the new one are
+# recorded in the report's release ledger).
+DPSMOD_SO_VER=55
+# S92_00_dpsmod's own script VER counter (tests/init_scripts.sh derives its
+# expectations from the script itself; the drift gate pins the two together).
+DPSMOD_S92_VER=56
+# scrobbled's version string (the start log, the queue CLIENT header stays
+# the documented 1.4 legacy format and is NOT versioned here).
+SCROBBLED_VER=1.7
+# The About screen's rebranded marketing string (the stock EV1.3 -> 2.0.3,
+# -> 2.1.0 at the 207 pair flip: the uinput keymap + the armed UI/seam set).
+DPSMOD_UI_VER=2.1.0

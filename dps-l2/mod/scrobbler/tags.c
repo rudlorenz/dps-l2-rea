@@ -75,9 +75,17 @@ static void set_text(char *dst, const uint8_t *s, size_t n, int enc)
         for (; i + 1 < n; i += 2) {
             uint32_t c = be ? (s[i] << 8 | s[i + 1]) : (s[i + 1] << 8 | s[i]);
             if (!c) break;
-            if (c >= 0xD800 && c < 0xDC00 && i + 3 < n) {
-                uint32_t c2 = be ? (s[i + 2] << 8 | s[i + 3]) : (s[i + 3] << 8 | s[i + 2]);
-                if (c2 >= 0xDC00 && c2 < 0xE000) { c = 0x10000 + ((c - 0xD800) << 10) + (c2 - 0xDC00); i += 2; }
+            if (c >= 0xD800 && c < 0xDC00) {         /* 207 §7.4: a surrogate must be a
+                                                      * pair - a lone one becomes U+FFFD,
+                                                      * never CESU-8 garbage */
+                int paired = 0;
+                if (i + 3 < n) {
+                    uint32_t c2 = be ? (s[i + 2] << 8 | s[i + 3]) : (s[i + 3] << 8 | s[i + 2]);
+                    if (c2 >= 0xDC00 && c2 < 0xE000) { c = 0x10000 + ((c - 0xD800) << 10) + (c2 - 0xDC00); i += 2; paired = 1; }
+                }
+                if (!paired) c = 0xFFFD;
+            } else if (c >= 0xDC00 && c < 0xE000) {
+                c = 0xFFFD;                           /* a lone low surrogate */
             }
             put_utf8(&o, end, c);
         }
@@ -234,7 +242,12 @@ int len_ogg(const char *path)
     if (!f) return -1;
     uint8_t h[27 + 255 + 32];
     int len = -1;
-    if (fread(h, 1, sizeof h, f) < 27 + 19 || memcmp(h, "OggS", 4)) { fclose(f); return -1; }
+    size_t n = fread(h, 1, sizeof h, f);
+    if (n < 27 || memcmp(h, "OggS", 4)) { fclose(f); return -1; }
+    /* 207 §7.4: the lacing-scaled header must be fully present before the
+     * magic checks read it (a truncated page used to read uninitialized
+     * stack bytes past the short read) */
+    if (n < 27u + h[26] + 8u) { fclose(f); return -1; }
     const uint8_t *p = h + 27 + h[26];
     uint32_t rate = 0, preskip = 0;
     if (!memcmp(p, "OpusHead", 8)) { rate = 48000; preskip = p[10] | p[11] << 8; }
@@ -282,16 +295,48 @@ static int tags_id3v2(FILE *f, struct tags *t)
             memcpy(id, fh, 4); sz = ver == 4 ? syncsafe(fh + 4) : be32(fh + 4);
         }
         if (sz == 0 || ftell(f) + (long)sz > end) break;
+        /* 207 §7.4: frame flags.  A text frame behind a grouping byte or a
+         * v2.4 data-length indicator must skip the prefix or the encoding
+         * byte lands mid-payload; compressed/encrypted frames are skipped
+         * (zlib/DRM is out of scope, and reading them raw mangles the
+         * field); unsynchronised frames (v2.4 per-frame flag, v2.3's
+         * whole-tag flag - whose frame sizes count the escaped bytes) are
+         * de-escaped in the read buffer before parsing. */
+        int skip_frame = 0, unsync = (ver == 3 && (h[5] & 0x80));
+        size_t lead = 0;
+        if (ver == 4) {
+            uint8_t ff = fh[9];
+            if (ff & 0x40) lead++;                     /* grouping */
+            if ((ff & 0x08) || (ff & 0x04)) skip_frame = 1;   /* compression / encryption */
+            if (ff & 0x02) unsync = 1;                 /* per-frame unsynchronisation */
+            if (ff & 0x01) lead += 4;                  /* data-length indicator */
+        } else if (ver == 3) {
+            uint8_t ff = fh[8];                       /* 2.3: ONE flags byte (%ijk00000) -
+                                                      * fh[9] is reserved/zero */
+            if ((ff & 0x80) || (ff & 0x40)) skip_frame = 1;   /* compression / encryption */
+            if (ff & 0x20) lead++;                     /* grouping */
+        }
         char *dst = NULL; int trk = 0;
         if (!strcmp(id, "TPE1") || !strcmp(id, "TP1")) dst = t->artist;
         else if (!strcmp(id, "TIT2") || !strcmp(id, "TT2")) dst = t->title;
         else if (!strcmp(id, "TALB") || !strcmp(id, "TAL")) dst = t->album;
         else if (!strcmp(id, "TPE2") || !strcmp(id, "TP2")) dst = t->albumartist;
         else if (!strcmp(id, "TRCK") || !strcmp(id, "TRK")) trk = 1;
-        if ((dst || trk) && sz <= MAX_FIELD && sz > 1) {
+        if (skip_frame) { fseek(f, sz, SEEK_CUR); continue; }
+        if ((dst || trk) && sz <= MAX_FIELD && sz > lead + 1) {
             if (fread(buf, 1, sz, f) != sz) break;
-            if (dst) set_text(dst, buf + 1, sz - 1, buf[0]);
-            else { char tb[TAG_LEN] = ""; set_text(tb, buf + 1, sz - 1, buf[0]); set_track(t, tb); }
+            if (unsync) {                              /* FF 00 -> FF, in place */
+                size_t r = lead, w = lead;
+                while (r < sz) {
+                    buf[w++] = buf[r];
+                    if (buf[r] == 0xFF && r + 1 < sz && buf[r + 1] == 0x00) r++;
+                    r++;
+                }
+                sz = w;
+            }
+            if (sz <= lead + 1) { continue; }
+            if (dst) set_text(dst, buf + lead + 1, sz - lead - 1, buf[lead]);
+            else { char tb[TAG_LEN] = ""; set_text(tb, buf + lead + 1, sz - lead - 1, buf[lead]); set_track(t, tb); }
         } else fseek(f, sz, SEEK_CUR);
     }
     static char vs[3][8] = { "ID3v2.2", "ID3v2.3", "ID3v2.4" };
@@ -348,7 +393,10 @@ static void tags_mp4_box(FILE *f, long end, int depth, struct tags *t)
         uint64_t sz = be32(h);
         if (sz == 1) { uint8_t l[8]; if (fread(l, 1, 8, f) != 8) return; sz = (uint64_t)be32(l) << 32 | be32(l + 4); }
         else if (sz == 0) sz = end - pos;
-        if (sz < 8 || pos + (long)sz > end) return;
+        /* 207 §7.4: compare in 64 bits BEFORE any (long)sz cast - on a
+         * 32-bit target a >2GB largesize used to truncate through (long)
+         * and walk straight past the guard */
+        if (sz < 8 || sz > (uint64_t)(end - pos)) return;
         const uint8_t *ty = h + 4;
         if ((depth == 0 && !memcmp(ty, "moov", 4)) || (depth == 1 && !memcmp(ty, "udta", 4)) ||
             (depth == 3 && !memcmp(ty, "ilst", 4))) {
@@ -361,12 +409,15 @@ static void tags_mp4_box(FILE *f, long end, int depth, struct tags *t)
             if (n >= 16 && !memcmp(buf + 4, "data", 4)) {
                 uint32_t dl = be32(buf);
                 if (dl > n) dl = n;
-                const uint8_t *v = buf + 16; size_t vn = dl - 16;
-                if (!memcmp(ty, "\xa9" "ART", 4)) set_text(t->artist, v, vn, 3);
-                else if (!memcmp(ty, "\xa9" "nam", 4)) set_text(t->title, v, vn, 3);
-                else if (!memcmp(ty, "\xa9" "alb", 4)) set_text(t->album, v, vn, 3);
-                else if (!memcmp(ty, "aART", 4)) set_text(t->albumartist, v, vn, 3);
-                else if (!memcmp(ty, "trkn", 4) && vn >= 4 && !t->track) t->track = v[2] << 8 | v[3];
+                if (dl >= 16) {                     /* 207 §7.4: dl < 16 underflowed
+                                                     * size_t below and read past buf */
+                    const uint8_t *v = buf + 16; size_t vn = dl - 16;
+                    if (!memcmp(ty, "\xa9" "ART", 4)) set_text(t->artist, v, vn, 3);
+                    else if (!memcmp(ty, "\xa9" "nam", 4)) set_text(t->title, v, vn, 3);
+                    else if (!memcmp(ty, "\xa9" "alb", 4)) set_text(t->album, v, vn, 3);
+                    else if (!memcmp(ty, "aART", 4)) set_text(t->albumartist, v, vn, 3);
+                    else if (!memcmp(ty, "trkn", 4) && vn >= 4 && !t->track) t->track = v[2] << 8 | v[3];
+                }
             }
         }
         fseek(f, pos + sz, SEEK_SET);
@@ -379,7 +430,13 @@ static void tags_dsf(FILE *f, struct tags *t)
     uint8_t h[28];
     if (fread(h, 1, 28, f) != 28 || memcmp(h, "DSD ", 4)) return;
     uint64_t meta = le64(h + 20);
-    if (meta && !fseek(f, (long)meta, SEEK_SET)) tags_id3v2(f, t);
+    /* 207 §7.4: the 64-bit metadata pointer is hostile - on a 32-bit
+     * target (long)meta truncates, so bound it by the file first */
+    if (!meta) return;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    if (meta > (uint64_t)sz) return;
+    if (!fseek(f, (long)meta, SEEK_SET)) tags_id3v2(f, t);
 }
 
 static void tags_dff(FILE *f, struct tags *t)
@@ -390,6 +447,9 @@ static void tags_dff(FILE *f, struct tags *t)
         uint64_t sz = (uint64_t)be32(c + 4) << 32 | be32(c + 8);
         long pos = ftell(f);
         if (!memcmp(c, "ID3 ", 4)) { tags_id3v2(f, t); return; }
+        /* 207 §7.4: a chunk size that cannot be represented as a (32-bit)
+         * seek offset ends the walk - skipping it is impossible there */
+        if (sz > 0x7ffffffful) return;
         if (fseek(f, pos + (long)sz + (sz & 1), SEEK_SET)) return;
     }
 }

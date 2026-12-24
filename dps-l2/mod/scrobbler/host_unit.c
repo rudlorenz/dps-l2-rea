@@ -41,8 +41,40 @@ static void test_paths_and_clean(void)
     T(strlen(out) == 9 && out[9] == 0, "map_path truncates safely (got '%s')", out);
 
     char s[] = "a\tb\nc\rd";
-    clean(s);
+    clean(s, sizeof s);
     T(!strcmp(s, "a b c d"), "clean turns tabs/newlines into spaces (got '%s')", s);
+    char d[] = "  a \t  b  ";
+    clean(d, sizeof d);
+    T(!strcmp(d, "a b"), "clean collapses whitespace runs and trims edges (got '%s')", d);
+    char u[] = "a\xC3\xA9z";                 /* é, valid 2-byte */
+    clean(u, sizeof u);
+    T(!strcmp(u, "a\xC3\xA9z"), "valid UTF-8 passes through untouched");
+    char v[16] = "a\377" "b";                 /* octal escapes: \xFFb would EAT the 'b' (greedy hex) */
+    clean(v, sizeof v);
+    T(!strcmp(v, "a\xEF\xBF\xBD" "b"), "a stray invalid byte becomes U+FFFD");
+    char t[16] = "a\342\202" "b";             /* a truncated 3-byte sequence */
+    clean(t, sizeof t);
+    T(!strcmp(t, "a\xEF\xBF\xBD" "b"), "a truncated sequence is ONE U+FFFD, the valid byte after survives");
+    char g[16] = "a\355\240\200" "b";         /* a lone (CESU-8) surrogate */
+    clean(g, sizeof g);
+    T(!strcmp(g, "a\xEF\xBF\xBD" "b"), "a surrogate sequence becomes one U+FFFD");
+    char o[16] = "\300\257";                  /* the overlong '/' */
+    clean(o, sizeof o);
+    T(!strcmp(o, "\xEF\xBF\xBD"), "an overlong encoding becomes U+FFFD");
+    char e4[16] = "a\364\220\200\200" "b";     /* > U+10FFFF */
+    clean(e4, sizeof e4);
+    T(!strcmp(e4, "a\xEF\xBF\xBD" "b"), "an out-of-range 4-byte sequence becomes U+FFFD");
+    char em[16] = "\xF0\x9F\x8E\xB5";        /* U+1F3B5, valid 4-byte (musical note) */
+    clean(em, sizeof em);
+    T(!strcmp(em, "\xF0\x9F\x8E\xB5"), "a valid 4-byte sequence passes through");
+    /* the bound: an all-invalid field (every byte -> a 3-byte U+FFFD)
+     * truncates at the last whole sequence, never overflows its buffer */
+    char big[24];
+    memset(big, '\xFF', sizeof big - 1);
+    big[sizeof big - 1] = 0;
+    clean(big, sizeof big);
+    T(strlen(big) == 21 && big[21] == 0 && big[22] == '\xFF',
+      "a fully-invalid field truncates at the last whole U+FFFD in its buffer (len %zu)", strlen(big));
 }
 
 static void test_track_length(const char *dir)
@@ -188,6 +220,28 @@ static void test_tags(const char *dir)
     T(read_tags("/does/not/exist/Missing - Track.mp3", &t) == 1 &&
       !strcmp(t.artist, "Missing") && !strcmp(t.title, "Track"),
       "missing file still falls back to its filename (artist='%s' title='%s')", t.artist, t.title);
+
+    /* ---- 207 §7.4: the tag-parser hard edges ---- */
+    fixture(p, sizeof p, dir, "tags_unsync24.mp3");
+    T(read_tags(p, &t) == 1 && !strcmp(t.artist, "V\303\2772\303\2774 U"),
+      "a v2.4 unsynchronised frame de-escapes FF 00 (artist='%s')", t.artist);
+    fixture(p, sizeof p, dir, "tags_dli24.mp3");
+    T(read_tags(p, &t) == 1 && !strcmp(t.title, "DliTitle"),
+      "a v2.4 data-length indicator is skipped, the encoding byte stays aligned (title='%s')", t.title);
+    fixture(p, sizeof p, dir, "tags_group23.mp3");
+    T(read_tags(p, &t) == 1 && !strcmp(t.album, "Grouped Album"),
+      "a v2.3 grouping byte is skipped (album='%s')", t.album);
+    fixture(p, sizeof p, dir, "tags_unsync23.mp3");
+    T(read_tags(p, &t) == 1 && !strcmp(t.artist, "V\303\2772\303\2773 U"),
+      "a v2.3 WHOLE-TAG unsynchronised frame de-escapes (artist='%s')", t.artist);
+    fixture(p, sizeof p, dir, "tags_solo_sur.mp3");
+    T(read_tags(p, &t) == 1 && !strcmp(t.artist, "A\xEF\xBF\xBD" "B"),
+      "a lone high surrogate becomes U+FFFD, never CESU-8 (artist='%s')", t.artist);
+    fixture(p, sizeof p, dir, "mp4_dlshort.m4a");
+    T(read_tags(p, &t) == 0 && !strstr(t.title, "AAA"),
+      "an ilst data box with dl < 16 reads nothing (the size_t underflow guard; the old reader copied garbage)");
+    fixture(p, sizeof p, dir, "ogg_trunc.opus");
+    T(track_length(p, 0, 0) == -1, "an Ogg page whose lacing table runs past the file -> -1");
 }
 
 static void check_text(struct ms_row *r, int col, const char *want, const char *what)
@@ -291,12 +345,249 @@ static void test_minisql(const char *dir)
     cc = 0;
     T(ms_newest_row(p, "HISTORY_TABLE", &cc, &r) == -1, "corrupt DB -> -1");
     T(ms_newest_row("/does/not/exist.sqlite", "HISTORY_TABLE", &cc, &r) == -1, "missing DB -> -1");
+
+    /* 207 §7.4: the malformed-DB guards - each fixture patches one on-page
+     * field hostile; every one is rejected cleanly (before the bounds
+     * checks these were heap overreads; the ASan battery proves them) */
+    fixture(p, sizeof p, dir, "bad_ncell.db");
+    cc = 0;
+    T(ms_newest_row(p, "HISTORY_TABLE", &cc, &r) == -1, "a 0xFFFF cell count is rejected (pointer-array overread guard)");
+    cc = 0;
+    T(ms_newest_row(p, "NO_SUCH_TABLE", &cc, &r) == -1,
+      "a 0xFFFF cell count is rejected on the full master scan too (the overread path: the table is never found)");
+    fixture(p, sizeof p, dir, "bad_cellptr.db");
+    cc = 0;
+    T(ms_newest_row(p, "HISTORY_TABLE", &cc, &r) == -1, "a cell pointer past the page is rejected");
+    fixture(p, sizeof p, dir, "bad_usable.db");
+    cc = 0;
+    T(ms_newest_row(p, "HISTORY_TABLE", &cc, &r) == -1, "usable < 480 (a huge reserved-bytes field) is rejected");
 }
 
 static void put_file(const char *path, const char *txt)
 {
     FILE *f = fopen(path, "w");
     if (f) { fputs(txt, f); fclose(f); }
+}
+
+static int file_is(const char *path, const char *txt)
+{
+    size_t n; char *b = slurp(path, &n);
+    if (!b) return 0;
+    int ok = n == strlen(txt) && !memcmp(b, txt, n);
+    free(b);
+    return ok;
+}
+
+/* 207 §7.3: the pending queue's hard edges - the torn-line trim, the
+ * tail rewrite (the delivery remainder / bound trim's primitive), the
+ * drop-oldest bound, and the streamed delivery (header-once, unlink on
+ * success, torn tail stays queued). */
+static void test_pending_queue(const char *dir)
+{
+    char q[512], sd[512];
+    fixture(q, sizeof q, dir, "q.pending");
+    unlink(q);
+
+    /* the torn-trailing-line trim (a power loss mid-append) */
+    put_file(q, "aa\nbb\ncc");
+    pend_trim_torn(q);
+    T(file_is(q, "aa\nbb\n"), "torn trim keeps the whole lines");
+    put_file(q, "abc");                      /* no newline at all */
+    pend_trim_torn(q);
+    T(file_is(q, ""), "a fully torn queue is emptied");
+    put_file(q, "aa\nbb\n");                 /* already whole */
+    pend_trim_torn(q);
+    T(file_is(q, "aa\nbb\n"), "whole-line files are untouched");
+    unlink(q);
+    pend_trim_torn(q);                       /* absent: a no-op */
+    T(stat(q, &(struct stat){0}) != 0, "an absent queue stays absent");
+
+    /* the tail rewrite: pend[off..end), atomic temp+rename */
+    put_file(q, "aa\nbb\ncc\n");
+    T(pend_rewrite_tail(q, 3) == 0 && file_is(q, "bb\ncc\n"), "rewrite tail from a line boundary");
+    T(pend_rewrite_tail(q, 0) == 0 && file_is(q, "bb\ncc\n"), "rewrite tail from 0 copies whole");
+    unlink(q);
+
+    /* the drop-oldest bound: past PEND_MAX_BYTES keep the newest half,
+     * whole lines only, the oldest line gone, the newest line kept */
+    {
+        FILE *f = fopen(q, "w");
+        T(f, "bound: queue open");
+        char line[64];
+        long total = 0;
+        int i = 0;
+        while (total <= PEND_MAX_BYTES) {
+            int n = snprintf(line, sizeof line, "L%06d\tx\n", i++);
+            fputs(line, f);
+            total += n;
+        }
+        fclose(f);
+        snprintf(line, sizeof line, "L%06d\tx\n", i - 1);   /* the newest line */
+        pend_bound(q);
+        size_t n; char *b = slurp(q, &n);
+        T(b && n < (size_t)total && n > PEND_MAX_BYTES / 4,
+          "the bound trims to roughly the newest half (got %zu of %ld)", n, total);
+        int ok = b && n > 0 && b[0] == 'L' && b[n - 1] == '\n';
+        T(ok, "the trimmed queue holds whole lines only");
+        T(b && !memcmp(b + n - strlen(line), line, strlen(line)),
+          "the bound keeps the NEWEST line");
+        /* the oldest line must be gone (dropped), not the newest */
+        char first[32];
+        snprintf(first, sizeof first, "L%06d", 0);
+        T(b && !memmem(b, n, first, strlen(first)), "the bound drops the OLDEST lines");
+        free(b);
+        unlink(q);
+    }
+
+    /* the streamed delivery: header once, queue unlinked on success */
+    {
+        char lp[512];
+        fixture(sd, sizeof sd, dir, "sdlog.timeless");
+        fixture(lp, sizeof lp, dir, "sdlog");   /* flush_one appends ".timeless" */
+        unlink(sd);
+        log_path = lp;
+        put_file(q, "l1\nl2\n");
+        T(flush_one(q, ".scrobbler-timeless.log", HDR_TIMELESS) == 1, "delivery returns 1");
+        T(stat(q, &(struct stat){0}) != 0, "a fully delivered queue is removed");
+        char want[1024];
+        snprintf(want, sizeof want, "%sl1\nl2\n", HDR_TIMELESS);
+        T(file_is(sd, want), "the SD log holds the header once plus the lines");
+        put_file(q, "l3\n");                     /* a second batch: no second header */
+        T(flush_one(q, ".scrobbler-timeless.log", HDR_TIMELESS) == 1, "second delivery returns 1");
+        snprintf(want, sizeof want, "%sl1\nl2\nl3\n", HDR_TIMELESS);
+        T(file_is(sd, want), "the header is written only when the log is fresh");
+
+        /* a torn trailing line is never delivered; 207: it is discarded AT the delivery, not kept for the
+         * startup trim - a later append onto the kept torn bytes would
+         * concatenate into one corrupt line */
+        put_file(q, "l4\ntorn");
+        T(flush_one(q, ".scrobbler-timeless.log", HDR_TIMELESS) == 1, "a queue with a torn tail delivers its lines");
+        T(stat(q, &(struct stat){0}) != 0, "the whole queue is removed (the torn tail discarded at delivery)");
+        snprintf(want, sizeof want, "%sl1\nl2\nl3\nl4\n", HDR_TIMELESS);
+        T(file_is(sd, want), "the torn tail itself never reached the SD log");
+
+        /* an oversized line (legacy garbage, > PEND_LINE_MAX): every byte
+         * is delivered AND counted durable - the old code never counted
+         * the oversized chunks in `durable`, so st_size never matched and
+         * the tail rewrite re-queued the oversized line at a wrong
+         * offset (a duplicate re-delivery path) */
+        {
+            static char big[PEND_LINE_MAX + PEND_LINE_MAX / 2];
+            memset(big, 'x', sizeof big - 2);
+            big[sizeof big - 2] = '\n';
+            big[sizeof big - 1] = 0;
+            FILE *f = fopen(q, "w");
+            T(f != NULL, "the oversized fixture opens");
+            if (f) { fputs("a\n", f); fputs(big, f); fputs("b\n", f); fclose(f); }
+            FILE *sf0 = fopen(sd, "r");
+            long s0 = sf0 ? (fseek(sf0, 0, SEEK_END), ftell(sf0)) : -1;
+            if (sf0) fclose(sf0);
+            /* the delivery log distinguishes the two success paths: the
+             * FULL-consumption path logs a clean "delivered ... -> ...";
+             * the mismatch path would claim "a torn trailing line
+             * discarded" - bogus for a queue whose last byte IS '\n'.
+             * With the oversized chunks uncounted (the old bug), durable
+             * never reaches st_size and the bogus branch fires. */
+            snprintf(stat_log, sizeof stat_log, "%s/unitlog", dir);
+            unlink(stat_log);
+            T(flush_one(q, ".scrobbler-timeless.log", HDR_TIMELESS) == 1,
+              "an oversized line is delivered whole (best effort)");
+            T(stat(q, &(struct stat){0}) != 0,
+              "the queue is fully consumed (durable == st_size: the oversized bytes count)");
+            {
+                size_t n; char *b = slurp(stat_log, &n);
+                T(b && memmem(b, n, "delivered ", 10) != NULL,
+                  "the FULL-consumption path logged the clean delivery line");
+                T(!b || memmem(b, n, "torn trailing line discarded", 27) == NULL,
+                  "no bogus torn-tail discard for a fully-consumed oversized queue");
+                free(b);
+            }
+            FILE *sf = fopen(sd, "r");
+            long sgot = sf ? (fseek(sf, 0, SEEK_END), ftell(sf)) : -1;
+            if (sf) fclose(sf);
+            long swant = s0 + 2 + (long)(sizeof big - 1) + 2;
+            T(sgot == swant,
+              "the SD log grew by exactly a + the oversized line + b (got %ld want %ld)",
+              sgot, swant);
+        }
+
+        /* a delivery failure keeps the whole queue (nothing confirmed):
+         * the SD log path is a directory -> the append cannot even open */
+        unlink(sd);
+        if (mkdir(sd, 0755) == 0) {
+            put_file(q, "l5\nl6\n");
+            T(flush_one(q, ".scrobbler-timeless.log", HDR_TIMELESS) == -1, "an unopenable SD log fails");
+            T(file_is(q, "l5\nl6\n"), "the queue is untouched on a delivery failure");
+            rmdir(sd);
+        }
+        log_path = NULL;
+    }
+    unlink(q);
+}
+
+/* 207 §7.2: the tag-merge rule in newest() - tags are read whenever
+ * artist OR title is missing (and for the track number, which the DB
+ * schema does not carry), then ONLY the missing fields are filled: a
+ * valid DB value is never overwritten, an empty tag field never replaces
+ * anything, and in folder playback a real tag title beats the file name
+ * the player stores in the title column. */
+static void test_tag_merge(const char *dir)
+{
+    char p[512];
+    struct track t;
+    const char *save_db = db_path;
+
+    /* artist present, title missing: the gap fills from the tags, the
+     * DB's own artist/album are never overwritten */
+    fixture(p, sizeof p, dir, "merge_gap.db");
+    db_path = p;
+    change_counter = 0;
+    T(newest(&t) == 1, "merge_gap: the row reads");
+    T(t.artist[0] && !strcmp(t.artist, "DbArtist"), "the DB artist is kept (never overwritten)");
+    T(!strcmp(t.title, "Flac Title"), "the missing title is filled from the tags");
+    T(!strcmp(t.album, "DbAlbum"), "the DB album is kept (never overwritten)");
+    T(t.trk == 7, "the track number is filled from the tags (the DB schema carries none)");
+    T(t.source && !strcmp(t.source, "player database"), "a DB-sourced row keeps its source");
+
+    /* folder playback (artist empty): the tag title beats the DB's
+     * file-name title, and artist/album/trk come from the tags */
+    fixture(p, sizeof p, dir, "merge_folder.db");
+    db_path = p;
+    change_counter = 0;
+    T(newest(&t) == 1, "merge_folder: the row reads");
+    T(!strcmp(t.artist, "Flac Artist"), "folder: the tag artist fills the empty DB artist");
+    T(!strcmp(t.title, "Flac Title"), "folder: the tag title beats the stored file name");
+    T(!strcmp(t.album, "Flac Album"), "folder: the tag album fills the empty DB album");
+    T(t.trk == 7, "folder: the track number from the tags");
+    T(t.source && strcmp(t.source, "player database") != 0, "folder: the source names the tags");
+
+    /* folder playback with an UNREADABLE file: read_tags' last-resort
+     * file-name parse supplies the title (the DB's file-name title is
+     * replaced by the cleaner derived one, exactly like the old code),
+     * the artist stays empty - the row skips downstream - and no tag
+     * field ever blanks anything */
+    fixture(p, sizeof p, dir, "merge_nofile.db");
+    db_path = p;
+    change_counter = 0;
+    T(newest(&t) == 1, "merge_nofile: the row reads");
+    T(!strcmp(t.title, "missing"), "no tags: the file-name-derived title stands in");
+    T(!t.artist[0], "no tags: the artist stays empty (the row skips downstream)");
+    T(t.source && !strcmp(t.source, "file name"), "no tags: the source names the file-name parse");
+
+    /* nothing missing except the (schema-absent) track number: tags are
+     * read but merge ONLY gaps - no valid DB value is ever touched,
+     * even when every tag field is empty or file-name-derived */
+    fixture(p, sizeof p, dir, "merge_keep.db");
+    db_path = p;
+    change_counter = 0;
+    T(newest(&t) == 1, "merge_keep: the row reads");
+    T(!strcmp(t.artist, "DbArtist") && !strcmp(t.title, "DbTitle") &&
+      !strcmp(t.album, "DbAlbum"),
+      "a complete DB row is never overwritten by tag reads");
+    T(t.trk == 0, "no track number is invented when the file has none");
+    T(t.source && !strcmp(t.source, "player database"), "the source stays the database");
+
+    db_path = save_db;
 }
 
 static void test_detection_and_state(const char *dir)
@@ -343,6 +634,10 @@ int main(int argc, char **argv)
     test_tags(argv[1]);
     printf("== minisql newest-row reader ==\n");
     test_minisql(argv[1]);
+    printf("== the pending queue's hard edges (207 §7.3) ==\n");
+    test_pending_queue(argv[1]);
+    printf("== the tag-merge rule (207 §7.2) ==\n");
+    test_tag_merge(argv[1]);
     if (fails) {
         printf("== %d HOST UNIT CHECK(S) FAILED ==\n", fails);
         return 1;

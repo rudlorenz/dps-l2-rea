@@ -1,10 +1,12 @@
 # FIR personality feature spec ("settings v2" candidate)
 
-Status: **shipped in build 206, fixed in builds 206r2/r3/r4** (report
-§29.8 + the round-5 root-cause §29.9 + the §29.10 rebuild + the three
-§29.13 pre-flash review rounds — `.so` VER 54 / S92 VER 55 /
-`update_13_206r4`/`update_11_206r4` (the current pair, the §29.13
-kernel-table route + all three review rounds' correctness fixes; the
+Status: **shipped in build 206, fixed in builds 206r2/r3/r4, carried
+into 207** (report
+§29.8 + the round-5 root-cause §29.9 + the §29.10 rebuild + the
+§29.13 pre-flash rounds; the 206r4 pair `.so` VER 54 / S92 VER
+55 is KEPT TRACKED as the pre-refactor record — the current pair is
+207's `update_13_207`/`update_11_207`, `.so` VER 55 / S92 VER 56,
+the route unchanged under the armed reconciler, report §34; the
 206/206r2/206r3 builds are superseded, and their image pairs were
 untracked from git at the owner's call);
 the first 206r2 candidate, VER 48/49 with the §29.10 byte-register
@@ -192,8 +194,8 @@ only" set was inaudible mid-playback, half the converter set)
 Standard's pick keeps the script route (a raw `reg37←0`
 disengage inside the mute window + the cset restore).
 
-**206 implementation note — the volume restore.** §1's original
-plan saved/restored regs 16/17 via the dmesg single-field readback
+**206 implementation note — the volume restore.** The original
+design saved/restored regs 16/17 via the dmesg single-field readback
 (probe step 1's open question). The shipped 206 build instead ended
 the helper script with `amixer cset 'ES9038_PRO Digital Filter'
 9+iir` — the device-proven IIR apply cave — **but muted regs 16/17
@@ -281,8 +283,9 @@ rather than a gate (the shipped menu needs none of them):
 the 206 build shipped VER 47/48, the v13 wrap fix (report
 §29.7) took VER 46/47 ahead of this feature (the discipline: every
 functional change bumps both, .so VER + 1 = S92 VER; the current
-tree is VER 54 / VER 55 after the three §29.13 pre-flash review
-rounds). Both this
+tree is VER 55 / VER 56 since the 207 pair flip, report §34 —
+VER 54 / VER 55 through the §29.13 pre-flash rounds,
+206r4). Both this
 feature and the scrobbler landed in the same 206 delta; the 206r2
 rebuild (VER 49/50) adds the round-5 mute/reapply fixes and the
 §29.10 byte-register fix (the coefficient data bytes must go to
@@ -337,7 +340,7 @@ the record.**
   touched the driver cache (unlike the kernel's FIR_EN kcontrol
   path, which clears the cache's shape bits), so the cave re-asserts
   reg 7 from the user's own shape + iir state. **VER 52
-  (the pre-flash review)**: this re-assert is no longer sufficient
+  (report §29.13)**: this re-assert is no longer sufficient
   after a kernel-table-route character apply cleared the cache's
   shape bits — Standard now closes with the SAVED Digital Filter
   shape's cset (or `8` = kernel NOS when the saved filter is NOS)
@@ -437,7 +440,7 @@ rounds vs the picker NOS and the shape filters.
 | `specs/fir_personality_spec.md` | this spec |
 | `dps_l2_report.md` §26.3 | the decode + design record (loader protocol, cave discipline, design space) |
 
-## 8. Build 207 refactor impact (planned — `dpsmod_refactor.md` Phase 1/3)
+## 8. Build 207 refactor impact (the refactor's Phase 1/3)
 
 The personality tables and every audible semantics in this spec are
 **unchanged** by the 207 refactor. What changes is the delivery

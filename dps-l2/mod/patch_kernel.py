@@ -2,6 +2,18 @@
 """
 Patch the ES9038PRO codec driver inside the DPS-L2 (HiBy X30 platform) kernel.
 
+*** 207: this V1.1 patcher is EXPLICITLY UNSUPPORTED for the
+*** settings_v1 stack and is RETIRED from the release flow - the ES9038
+*** patcher of record is patch_kernel_v13.py (the shared engine +
+*** descriptors).  Its only caller is the deprecated build_all.sh; the
+*** V1.1-clock kernels ship through the C1 chain (build_c1_upt.py ->
+*** build_c1s_upt.py, byte-pinned by firmware_audit E2), which does NOT
+*** route through this file.  The settings_v1 hunks (the reg-7/13 merge,
+*** the IIR bandwidth cave, the DPLL-Off range, the A2l image defaults)
+*** exist ONLY as V1.3 descriptors and were never silently backported
+*** here - porting them is dead work for a dead kernel line.  Kept for
+*** history/probing a bare V1.1 image; do not build releases with it.
+
 Input : UIMAGE.BIN extracted from customupdate.upt (Linux-3.10.14, MIPS, gzip)
 Output: patched UIMAGE.BIN (same load/entry address, rebuilt CRCs)
 

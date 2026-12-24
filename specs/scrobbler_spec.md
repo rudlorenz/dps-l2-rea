@@ -1,15 +1,17 @@
 # Scrobbler settings toggle + efficiency spec ("settings v3" candidate)
 
-Status: **shipped in build 206, hardened in build 206r2** (report
-§29.8 + the round-5 root-cause §29.9 — `.so` VER 54 / S92 VER 55
-together with the FIR feature (`update_13_206r4`/`update_11_206r4` is
-the current pair, §29.13; the superseded 206/206r2/206r3 image pairs
+Status: **shipped in build 206, hardened in build 206r2, the §7.2/§7.4
+sanitizer work shipped in 207** (report
+§29.8 + the round-5 root-cause §29.9; the 206r4 pair `.so` VER 54 /
+S92 VER 55 is KEPT TRACKED as the pre-refactor record — the current
+pair is 207's `update_13_207`/`update_11_207`, report §34; the
+superseded 206/206r2/206r3 image pairs
 were untracked from git at the owner's call);
 `scrobbled` 1.3 → 1.4 → **1.7** — 1.5's scheduler busy-spun at ~100%
-CPU while a track was pending and indefinitely after a pause (found by
-the pre-flash review, reproduced on host; 1.6's absolute-deadline
+CPU while a track was pending and indefinitely after a pause (found
+pre-flash, reproduced on host; 1.6's absolute-deadline
 poll + stall state fix it, gated by the CPU-budget scenario); 1.7
-fixes the second review round's STALL residuals (the near-threshold
+fixes the remaining STALL residuals (the near-threshold
 1 ms poll storm, the probe window blocked while stalled, and the
 stalled active-cadence). Part A
 and Part B both landed in
@@ -510,7 +512,7 @@ verified by `host_test.sh`, report §29.8):
   liveness line in `boot.log` (the branch evidence readable off the
   SD mirror without adb).
 
-- **1.6 (report §29.13, the pre-flash review): the scheduler
+- **1.6 (report §29.13): the scheduler
   busy-spin.** 1.5's poll-timeout "wake early for the threshold"
   condition (`now + want >= t_sample`, with
   `want = min(remaining, SAMPLE_MS)`) is a **tautology** whenever
@@ -531,7 +533,7 @@ verified by `host_test.sh`, report §29.8):
   must be ~0, pending-paused and pending-playing; 1.5 burns ~300
   ticks) and by a `track stalled` status line.
 
-- **1.7 (report §29.13, the second review round): the STALL
+- **1.7 (report §29.13): the STALL
   residuals.** (a) 1.6's threshold-crossing re-arm applied to
   NOT-COUNTING samples too: a paused track one sample short of the
   30 s rule was re-armed at `now + remaining` — a 1 ms poll loop
@@ -550,8 +552,8 @@ verified by `host_test.sh`, report §29.8):
   resume→tick interval is DISCARDED — up to ~30 s of real
   playback is lost per stall, a track whose remaining threshold
   sits inside that window is dropped, and the ±5 s spec window is
-  violated at the wide end.  This is the third review round's
-  issue 3, ACCEPTED AS-IS by the owner (2026-12-20) as a known
+  violated at the wide end.  This residual stall-window loss was
+  ACCEPTED AS-IS by the owner (2026-12-20) as a known
   cadence tradeoff: the alternatives (bounded resume probes or
   accounting from the pre-stall deadline) were judged not worth
   the wake-up cost on this single-core device.  `scrobbled` stays
@@ -632,7 +634,7 @@ verified by `host_test.sh`, report §29.8):
 | `dps-l2/mod/scrobbler/build.sh` | unchanged build command (new includes are libc-only) |
 | `specs/scrobbler_spec.md` | this spec |
 
-## 7. Build 207 refactor impact (planned — `dpsmod_refactor.md` Phase 4)
+## 7. Build 207 refactor impact (the refactor's Phase 4)
 
 This section records what the 207 refactor may and may not change. The
 shipped contract above is unaffected until a 207 build ships.
@@ -648,10 +650,90 @@ shipped contract above is unaffected until a 207 build ships.
   lifecycle. "Keep scrobbler as simple as possible" is the guiding
   constraint — the module split is churn that rides behind the Phase-0
   test oracle, not a goal.
+- **§7.3 queue hardening — the documented policy (implemented
+  2026-12-20, host battery green):** the queue stays a plain-text line
+  queue; three edges are fixed directly.
+  - *Bound:* past `PEND_MAX_BYTES` (256 KiB ≈ several hundred scrobble
+    lines, several weeks of card-less play) the OLDEST half is dropped
+    — whole lines only, one status line per trim (`drop-oldest`; the
+    newest history is the valuable end). A queue with no line boundary
+    within its newest half is logged and left alone, never cut
+    mid-line.
+  - *Torn trailing line:* a power loss mid-append can leave a partial
+    line; it is discarded ONCE at startup (before any delivery — an
+    undeliverable half-line must never ride into the SD log) and never
+    delivered by a running flush.
+  - *Streaming delivery:* `flush_one` reads line-by-line (never a
+    full-queue allocation; a queue is bounded but legacy ones are not).
+    Durability is decided by the final `fflush`+`fsync`: on any write
+    failure the card side is rolled back to the last whole-line
+    position (a torn partial line must never ride into the delivery
+    log) and nothing is claimed durable — the queue is re-delivered
+    whole. At-least-once on power loss is unchanged; duplicates are
+    the accepted cost. The whole-file slurp and re-append on retry is
+    gone.
 - **Verified device constraint:** the shipped busybox has **no
   `flock`** — single-instance locking must use a mkdir-atomic lock
   directory, `start-stop-daemon -p`, or a tiny C helper; one mechanism
   for every daemon.
+- **§7.1 scheduler deadline fixes — the documented policy (implemented
+  2026-12-21, red-proven with a phase-locked harness):** the poll wait
+  includes the wall-clock probe deadline, and the housekeeping gate opens
+  for a stalled track's expiry, so a stalled candidate-mode track falls
+  back to wall-clock counting AT the deadline instead of at the next
+  idle housekeeping tick (up to `HOUSE_IDLE_MS` = 30 s late in
+  production). A stalled track also releases the watchdog and
+  polling-fallback DB cadences to the idle rate. The STALL resume
+  policy is untouched. The near-threshold `run == 0` "lost interval"
+  was investigated and left as a documented no-change: a paused
+  crossing OVER-counts coarsely, never loses; the only true loss is
+  the frozen STALL residual.
+- **§7.2 DB watcher + metadata (implemented 2026-12-21):** the DB watch
+  re-arms when the parent directory shows the DB created/moved in while
+  its own watch is down; if no watch could be armed the mode line says
+  so (honest polling fallback, never a false "inotify" claim). Tags
+  fill ONLY gaps — never overwrite valid DB metadata (the folder case:
+  a real tag title beats the DB's file-name title). The formatting
+  boundary sanitizes whitespace (collapse runs, trim edges) and
+  rewrites invalid UTF-8 — stray continuations, truncations,
+  overlongs, lone surrogates, > U+10FFFF — to ONE U+FFFD per maximal
+  bad subsequence, in a bounded scratch (never in place: U+FFFD
+  expands and the write cursor would overtake the read cursor).
+- **§7.4 parser hardening (implemented 2026-12-21, red-proven):**
+  minisql validates every on-page count/offset before the read it
+  guards (cell-count pointer arrays, interior/leaf cell pointers,
+  `usable >= 480`, the overflow-pointer read) — the red side was a real
+  ASan heap overread in the cell-pointer-array read. tags.c: MP4
+  `dl < 16` and 64-bit largesizes, ID3v2.3/v2.4 frame flags (grouping
+  and data-length prefixes skipped, compressed/encrypted frames
+  skipped, per-frame and whole-tag unsynchronisation de-escaped), lone
+  UTF-16 surrogates → U+FFFD, Ogg lacing truncation, DSF/DFF 64-bit
+  seek bounds.
+- **§7.5 lifecycle — the documented policy (implemented 2026-12-21,
+  red-proven):** single-instance is enforced BY THE DAEMON through a
+  mkdir-atomic lock directory, `/data/.dpsmod/scrobbler.lock` holding
+  the pid (the no-`flock` constraint above). A crashed or SIGKILLed
+  daemon leaves a dead lock that the next start detects and cleans;
+  pid-reuse is separated from a live lock by comparing the lock pid's
+  `/proc/<pid>/comm` against the daemon's OWN comm (not the literal
+  "scrobbled" — a literal compare lets any differently-named copy of
+  the same binary treat a live lock as stale and take it over). S93 is
+  one shared `start|stop|restart|status` path: stop TERMs and waits
+  BOUNDED (3 s, 0.1 s steps) on the lock pid, keeping the lock if the
+  pid will not go (the daemon removes it at its own exit) and cleaning
+  a dead lock; start applies the stage/scrobble gates first, then TERMs
+  a live leftover (the UI toggle's `killall` may still be mid-exit in
+  the old daemon) with the same bounded wait before launching — a
+  running instance at start means "ensure restarted", never a silent
+  no-op; status reports the lock pid (exit 3 when not running). The
+  206r2 liveness probe is backgrounded — the UI toggle's `S93 start`
+  returns without the 1 s sleep. The shipped `.so` toggle
+  (`killall; S93 start`) is unchanged; its double-start race is closed
+  inside S93 and the daemon. Honest scope: prompt SIGTERM exit was
+  ALREADY guaranteed (signal(7) never restarts poll(2), even with
+  `SA_RESTART` — the first draft's "SA_RESTART linger" claim was
+  measured wrong against HEAD); the sigaction install makes the
+  property explicit and the battery pins it.
 - The framed, shell-inspectable queue format is what could later
   enable the factory-reset flush option (S38 runs pre-mount/pre-player
   and cannot parse today's format; the loss is documented, §29.13).

@@ -1,0 +1,17 @@
+#!/bin/sh
+# tests/fakebin — recording stubs for the real-dash conformance oracle
+# (build 207 Phase 0): every stub logs `NAME $*` to $FAKEBIN_LOG
+# and can be made to fail at a chosen invocation via $FAKEBIN_FAIL_AT
+# ("name:N" — fail the Nth invocation of `name`) with $FAKEBIN_FAIL_RC
+# (default 1).  The stubs implement no device semantics — the conformance
+# oracle compares CONTROL FLOW (which commands ran, in what order, and the
+# script's exit status), not chip state; the qemu fake-chip harness owns
+# the semantics.
+name=sync
+[ -n "${FAKEBIN_LOG:-}" ] && printf '%s %s\n' "$name" "$*" >> "$FAKEBIN_LOG"
+if [ -n "${FAKEBIN_STATE:-}" ]; then
+    n=$(( $(cat "$FAKEBIN_STATE/$name.cnt" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$FAKEBIN_STATE/$name.cnt"
+    [ "${FAKEBIN_FAIL_AT:-}" = "$name:$n" ] && exit "${FAKEBIN_FAIL_RC:-1}"
+fi
+exit 0

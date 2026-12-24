@@ -238,6 +238,55 @@ ilst = box(b"ilst", b"".join([
 meta = box(b"meta", b"\x00\x00\x00\x00" + ilst)
 write("tags.m4a", box(b"ftyp", b"M4A \x00\x00\x00\x00") + box(b"moov", box(b"udta", meta)))
 
+# ---------------- 207 §7.4: tags hard-edge fixtures --------------------
+
+def id3_frame(ver, fid, fflags, data):
+    """a raw frame; fflags: v2.3 = the one flags byte (fh[8]),
+    v2.4 = the format-flags byte (fh[9])"""
+    if ver == 4:
+        return fid.encode("ascii") + syncsafe(len(data)) + b"\x00" + bytes([fflags]) + data
+    return fid.encode("ascii") + be32(len(data)) + bytes([fflags]) + b"\x00" + data
+
+
+def id3_tag(ver, frames, tagflags=0):
+    payload = b"".join(frames)
+    return b"ID3" + bytes([ver, 0, tagflags]) + syncsafe(len(payload)) + payload
+
+# a v2.4 per-frame unsynchronised TPE1: FF 00 pairs decode to FF
+write("tags_unsync24.mp3", id3_tag(4, [
+    id3_frame(4, "TPE1", 0x02, b"\x00" + b"V\xFF\x002\xFF\x004 U"),
+]))
+# a v2.4 TIT2 behind a data-length indicator: the 4-byte length is skipped
+write("tags_dli24.mp3", id3_tag(4, [
+    id3_frame(4, "TPE1", 0x00, b"\x00Dli Artist"),
+    id3_frame(4, "TIT2", 0x01, be32(9) + b"\x00DliTitle"),
+]))
+# a v2.3 grouped TALB: the 1-byte group id is skipped
+write("tags_group23.mp3", id3_tag(3, [
+    id3_frame(3, "TPE1", 0x00, b"\x00Group Artist"),
+    id3_frame(3, "TALB", 0x20, b"\x01" + b"\x00Grouped Album"),
+]))
+# a v2.3 WHOLE-TAG unsynchronised TPE1 (sizes count the escaped bytes)
+write("tags_unsync23.mp3", id3_tag(3, [
+    id3_frame(3, "TPE1", 0x00, b"\x00" + b"V\xFF\x002\xFF\x003 U"),
+], tagflags=0x80))
+# a lone high surrogate in UTF-16 text: U+FFFD, never CESU-8 garbage
+# (python refuses to encode lone surrogates, so the bytes are spelled out:
+#  A, D800 (a high surrogate with no low half), B - UTF-16LE: D800 = 00 D8)
+write("tags_solo_sur.mp3", id3v2(3, [
+    ("TPE1", bytes([1]) + b"\xff\xfe" + b"\x41\x00" + b"\x00\xd8" + b"\x42\x00"),
+]))
+# an ilst data box whose inner size (dl) is < 16: the pre-§7.4 reader
+# underflowed size_t (vn = dl-16 wrapped huge) and with a NUL-free payload
+# copied 511 bytes of garbage into the title - the underflow was only
+# accidentally memory-safe (the write bound stopped the loop before the
+# read ran past the buffer); the guard makes dl < 16 read NOTHING
+bad_item = box(b"\xa9nam", be32(12) + b"data" + b"\x41" * 4088)
+write("mp4_dlshort.m4a", box(b"ftyp", b"M4A \x00\x00\x00\x00")
+      + box(b"moov", box(b"udta", box(b"meta", b"\x00\x00\x00\x00" + box(b"ilst", bad_item)))))
+# an Ogg page whose lacing table runs past the (short) file
+write("ogg_trunc.opus", b"OggS" + b"\x00" * 22 + bytes([200]) + b"\x00" * 16)
+
 mvhd = bytearray(32)
 mvhd[0] = 0
 mvhd[12:16] = be32(1000)
@@ -352,6 +401,15 @@ def set_change_counter(name, v):
 
 make_db("nulls.db", [("a:\\n.flac", "Name", None, None, None, 0, 0, 0, 5, 7, 0)])
 
+# 207 §7.2 merge-rule DBs: ABSOLUTE paths (map_path passes them through
+# unchanged) onto the real tag-bearing tags.flac / a missing file, so
+# newest()'s tag merge is drivable without /mnt/sd_0.  Single-row DBs -
+# newest() reads the max-rowid row.
+make_db("merge_gap.db", [(os.path.join(out, "tags.flac"), "", "DbAlbum", "DbArtist", "G", 2020, 0, 0, 0, 0, 0)])
+make_db("merge_folder.db", [(os.path.join(out, "tags.flac"), "tags.flac", "", "", "G", 2020, 0, 0, 0, 0, 0)])
+make_db("merge_nofile.db", [(os.path.join(out, "missing.flac"), "Missing.flac", "", "", "G", 2020, 0, 0, 0, 0, 0)])
+make_db("merge_keep.db", [(os.path.join(out, "missing.flac"), "DbTitle", "DbAlbum", "DbArtist", "G", 2020, 0, 0, 0, 0, 0)])
+
 # counter-collision pair: IDENTICAL SQLite change counters, different page
 # counts.  ms_newest_row folds the page count into its change-counter cookie,
 # so the replacement must be detected rather than read as "unchanged".
@@ -359,5 +417,37 @@ make_db("collide_small.db", [R1])
 make_db("collide_big.db", multi[:80], page_size=512)
 set_change_counter("collide_small.db", 9)
 set_change_counter("collide_big.db", 9)
+
+# ---------------- 207 §7.4: malformed-DB guards --------------------
+# Each fixture is a valid single-row DB with ONE on-page field patched
+# hostile; ms_newest_row must reject every one cleanly (rc -1).  Before
+# the §7.4 bounds checks these were heap overreads - the ASan battery
+# (host_unit under -fsanitize=address) proves them red/green.
+
+def patch_db(name, off, data):
+    """patch raw bytes at a file offset"""
+    p = os.path.join(out, name)
+    with open(p, "r+b") as f:
+        f.seek(off)
+        f.write(data)
+
+def page1_ncell(name, v):
+    """page 1 is sqlite_master's leaf; its cell count sits at offset 103"""
+    patch_db(name, 103, struct.pack(">H", v))
+
+# the sqlite_master cell-count overread: 0xFFFF cells -> the pointer
+# array read runs far past the page buffer
+shutil.copy(os.path.join(out, "basic.db"), os.path.join(out, "bad_ncell.db"))
+page1_ncell("bad_ncell.db", 0xFFFF)
+
+# a cell pointer outside the usable page
+shutil.copy(os.path.join(out, "basic.db"), os.path.join(out, "bad_cellptr.db"))
+patch_db("bad_cellptr.db", 108, struct.pack(">H", 65530))     # ptr[0] at h+8
+
+# usable < 480: a 512-byte-page DB with a huge reserved-bytes field
+# (512 - 255 = 257 < the fileformat2 minimum)
+make_db("tiny_page.db", [R1], page_size=512)
+shutil.copy(os.path.join(out, "tiny_page.db"), os.path.join(out, "bad_usable.db"))
+patch_db("bad_usable.db", 20, struct.pack(">B", 255))
 
 print("fixtures written to", out)

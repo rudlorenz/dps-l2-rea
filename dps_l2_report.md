@@ -4936,16 +4936,24 @@ builder's guard.
   risk classes are the flagged runtime-wired names and exception
   vectors.
 - **Free-space outlook (the strategic result)**: proven-class space
-  now totals ≈ **6.3 KB** — the known gap's 380 B free (after the
+  now totals ≈ **6.4 KB on the 13 kernel / 6.0 KB on the 11** — the
+  known gap's 380 B free (after the
   settings-layer additions: 128 B + 252 B fragments, §29.3) +
-  3,576 B of newly proven-clean gaps + the 536 B left of the dead
-  rate-table region (tables B..G, `0x8041e26c..0x8041e4e4`;
-  codec_type is statically 3 and `set_codec_type` has zero callers —
-  C1 already hosts 192 B there) + the 1,836 B of
+  3,576 B of newly proven-clean gaps + the dead rate-table region
+  (tables B..G, `0x8041e26c..0x8041e4e4`; codec_type is statically
+  3 and `set_codec_type` has zero callers; **corrected in place,
+  §33.2: the region is 632 B gross, but the live string
+  `hbc2500_set_spdif_mode` @`0x8041e4cc` trims the dead span to
+  608 B, and C1 hosts 398 B of it in the 11 kernel — 192 B `T16` +
+  108 B `T9` + 98 B of strings, `0x8041e26c..0x8041e3fa` per
+  `build_c1_upt.py` — leaving 210 B there and 608 B on the 13
+  kernel; this line previously read "≈6.3 KB… the 536 B left…
+  C1 already hosts 192 B"**) + the 1,836 B of
   `sa2k_program`/`switch_report` — before touching the remaining
   ~42 KB of leads. The "new-kcontrols" settings route (~850 B) fits
-  without relocation, and several resident FIR personalities
-  (512 B/table) fit too. Caveat: the new regions are proven to the
+  without relocation, and a resident FIR personality (512 B/table)
+  fits in the proven-clean gaps (§33.2). Caveat: the new regions
+  are proven to the
   same *static* standard the `0x803d5b9c` gap met before its device
   proof — device-confirm each region at first use (the builders'
   staged assertions cover this).
@@ -6861,7 +6869,7 @@ mod include — **per-write sysfs semantics** (the real
 scratch-file model silently dropped the first of two
 back-to-back writes, which is exactly what `boot_audio_apply`
 does); a `KM_TEST` write seam injects partial-write failures
-(the production `.so` unchanged); the new `review52_scenario`
+(the production `.so` unchanged); the new `ver52_fixes_scenario`
 gates the identity refusal (nothing written into an unexpected
 table), the partial-write repair, the dead-route latch, the
 mid-tick pick, the Standard reconciliation end to end (saved
@@ -7183,7 +7191,7 @@ from inside the fake shell at the reconcile's own cset, the
 synchronous stand-in for the real between-ticks window), the
 **test-node failure seam** (`h_fail_testnode`: the reg-13
 apply-failure gate), an IIR-cave cset counter (the gated
-raw-NOS volume-restore proof), and the new `review54_scenario`
+raw-NOS volume-restore proof), and the new `ver54_fixes_scenario`
 gates: the kept engaged character (state == prev AND
 `chip[37] == 5`, the shape bits left at 000 — the disengaging
 reconcile's fingerprint), the verified-disengage Standard
@@ -7592,7 +7600,9 @@ protocols, tables, choreography (§20); gateware decode + clock laws
 (§13); sa2k lane identified and unreachable (§20.12); litegui map
 (§23); experiment images built + rounds 1–2 executed, mechanisms
 confirmed (§24); C1 transplant device-verified (§25); settings
-surface + 204 audit (§26); kernel space survey ≈6.3 KB proven (§27);
+surface + 204 audit (§26); kernel space survey ≈6.3 KB proven (§27;
+the total is corrected in place by §33.2's rate-table-region
+fix — ≈6.4 KB on the 13 kernel, ≈6.0 KB on the 11);
 source hunt round 1 (§28); settings layer v1/v1.1 + both firmwares
 built (§29); the scale-dialog crash root-caused, fixed and emulated
 (§29.6) with the v2 pair rebuilt and audited.
@@ -8111,3 +8121,872 @@ trace for `unix socket connect failed` / `write: client disconnect` /
 `Proxy already in use`, and (c) a paired-phone capture distinguishing
 BLE from classic RFCOMM and tying each disconnect to the matching
 process log. No files other than this report were modified.
+
+---
+
+## 33. WS2 pre-work gate — the kernel-FIR-ABI decode notes (loader addressing + driver lock audit)
+
+The refactor's §5 pre-work gate for build 207's
+kernel-ABI workstream ("FIR_KTXN") demanded two reverse-engineering
+notes before that workstream commits to a design: whether the FIR
+table pointer in the loader can be repointed cheaply, and what
+locking (if any) serializes the kernel-side I2C register path.
+Both questions are now answered at instruction level — on the
+**shipped 205 pair** (`UIMAGE_13_205.BIN`/`UIMAGE_11_205.BIN`,
+byte-identical to the flashed 206r4 kernels per the audit ledger),
+with every address below verified by rizin AND the REA/Ghidra MIPS
+decompiler lane.
+
+### 33.1 Method — REA on the raw kernel images
+
+The raw uImage payload loads at `0x80010000` and is not an ELF, so
+it cannot enter REA's Ghidra lane directly. Minimal wrapper
+(`/tmp/opencode/wrap_vmlinux_elf.py`, untracked — promote to
+`scripts/` if this flow recurs): a one-`PT_LOAD` ELF32 LE ET_EXEC
+mapping the image at file offset `0x1000` → `0x80010000`, then the
+existing `scripts/add-mips-abiflags.py` (`--fp-abi 3 --cpr1-size 0`;
+the kernel has no FP code). **One trap worth recording: REA's Ghidra
+MIPS lane requires an explicit o32 declaration when an abiflags
+record is present** — `e_flags` must carry `EF_MIPS_ABI_O32`
+(`0x1000`); with only `EF_MIPS_ARCH_32R2` it rejects the target as
+a "mixed declaration". Final `e_flags = 0x70001000`. With that, REA
+decompiles the kernel freely; rizin (`-m 0x80010000`) remains the
+cross-check for raw instruction words.
+
+### 33.2 Note 1 — the FIR table pointers are in-body literals: repointing is a four-word patch
+
+`Audio_Filter_stage1` (`0x8034bfa4`, §16.10) composes the stage-1
+table base `0x8041d5a4` **inside its own body** — no register
+indirection, no pointer table, no way for the address to vary at
+runtime:
+
+```
+0x8034bfe8: lui   s4, 0x8042          ; \
+0x8034bfa4 body                        ;  s4 = 0x8041D5A4 (stage-1 table)
+0x8034bff4: addiu s4, s4, -0x2a5c      ; /
+```
+
+and `Audio_Filter_stage2` (`0x8034c0f8`) does the same for the
+stage-2 table `0x8041d7b8`:
+
+```
+0x8034c13c: lui   s4, 0x8042          ; \
+0x8034c148: addiu s4, s4, -0x2848     ; / s4 = 0x8041D7B8
+```
+
+The load loop then walks `s4[i]` directly (per word: reg 32 ← i,
+regs 33–36 ← LSB-first bytes, reg 37 ← `0x02` pulse; stage-1 ends
+with reg 37 ← `0x04` = the `FIR_EN` engage; stage-2 indices are
+offset by `−0x80`), calling `i2c_smbus_write_i2c_block_data`
+(`0x802e50cc`) with the codec i2c client from the driver global at
+`0x8058b564`. The `Audio_FIR_Init` trampoline (`0x8034c250`) is
+`{ stage1(); tail-jump stage2(); }`, called only by the mod's cave
+(`0x803d5c04` in the 13 kernel).
+
+**Consequence: repointing either stage at a kernel-owned staging
+buffer is rewriting two immediate fields — four instruction words
+total for both stages, each anchored by a verify-every-word patcher
+descriptor. No code cave is needed for the preferred staging-buffer
+design.** If the loaders are repointed, the stock rodata tables are
+never written at all, which deletes — at the design level, not by
+compensation — the `/dev/mem` identity preflight, the dirty-table
+gate (`kmemgate`), the unity-pulse restore, and the userspace
+"which table is live" blindness that motivated the kernel ABI's
+`table_crc` status field in the first place.
+
+**The structural bonus: both shipped kernels share ONE codec-driver
+layout.** A full binary diff of the two 205 kernels shows the
+entire codec-driver code region is byte-identical except a single
+instruction — the MERGE-cave jump at `0x8034b704` (13 → cave at
+`0x803d5c74`; 11 → `0x803d5e80`, displaced by C1's relocated
+`set_samplerate`, which ends at exactly `0x803d5e80`). The stage-1/
+stage-2 tables, loaders, trampoline, `es9038_test`, and every
+function in §16.10 sit at the same addresses in both kernels. The
+remaining 13↔11 deltas are all C1 clock-chain artifacts: the
+transplanted `spi_write`/`set_samplerate` cluster
+(`0x803530e8`+`0x80353xxx`, `0x803d5d34..0x803d5e80`), the four
+`hbc3000_program_ram` expected-tag immediates (`0x80353270/78`,
+`0x803533d4/e0`: `0xa6,0x6c` → `0x1c,0x8e`, §25.3), the redirected
+`set_samplerate` call site (the `jal` at `0x80356088` inside
+`sa_spdif_snd_hw_params`: `0x80353a28` → `0x803d5d34`, §25.3), the
+FPGA image + program_ram tag (`0x804eee90`+44 KB), the hosted-C1
+data in the dead rate-table region (`0x8041e271`+), and one cave
+pointer at `0x8041d994` (`0x803d5d50` vs `0x803d5ee8`). The §16.10
+"V1.1 heads shift ~−0x640" column applies only to the vendor V1.1
+kernel — no shipped pair has ever contained that driver.
+**FIR_KTXN is a single-layout patch group; the "both kernel
+variants" validation burden is the known per-variant cave
+addresses only.**
+
+**Staging-buffer homes (stage-1 512 B + stage-2 64 B + status
+word = 580 B):** NOT the zero gap `0x803d5b9c..0x803d6000` — it is
+fully subscribed in both kernels (the mod's own cave/delay/scratch,
+the §29.3 settings fragments, and in the 11 kernel C1's
+`set_samplerate` plus the displaced MERGE cave). And NOT the dead
+rate-table region, despite §27.3's earlier arithmetic: the region
+`0x8041e26c..0x8041e4e4` is 632 B gross, but it is **not wholly
+dead** — the live string `hbc2500_set_spdif_mode` starts at
+`0x8041e4cc` (24 aligned bytes through `0x8041e4e3`), trimming the
+dead tables-B..G span to `0x8041e26c..0x8041e4cc` = 608 B; and in
+the 11 kernel C1 hosts 398 B there (`T16` 192 B + `T9` 108 B +
+three strings 98 B, `0x8041e26c..0x8041e3fa` per `build_c1_upt.py`),
+leaving only 210 B. The 580 B block therefore **does not fit on the
+11 kernel, and only barely fits on the 13 kernel** (608 B, live
+string excluded). The recommended homes are §27.3's four
+proven-clean gaps — `0x80410274` (664 B, fits the whole block) or
+`0x803e0430`/`0x803ff934` (1,020 B each) / `0x803e0dc8` (872 B),
+or splitting stage-1/stage-2/status across two gaps; all four gaps
+are verified byte-identical and zero-filled in both kernels.
+**Footprint caveat: the block is 580 B only for the raw words — the
+final object also carries the synthesized `struct mutex`, alignment
+padding, and the ABI status fields; against the 664 B gap that still
+leaves ~84 B of slack on this 32-bit kernel, but the prototype must
+assert the complete object footprint and alignment fits the chosen
+gap rather than assuming it.** The
+C1 builder's `HOST`-range guard is the per-variant reservation
+precedent to extend to the chosen gap. §27.3's caveat applies: each
+region is proven to the static standard only — device-confirm at
+first use, and **confirm in the prototype that the chosen
+rodata-class region is writable under the kernel's own mapping**
+(the `/dev/mem` route proves physical-page writes work, but a
+kernel-side store through the KSEG0 mapping has never been
+exercised on device — these builds appear not to write-protect
+rodata, which is exactly what needs confirming before the mutex
+and staging state live there).
+
+### 33.3 Note 2 — the driver lock audit: no driver locks on the register paths; serialization lives in the ALSA core and per-message in the i2c core
+
+Sweep + per-path decompile of the whole codec-driver cluster:
+
+1. **The codec driver takes no locks on its register paths.** An
+   instruction sweep of the codec-driver cluster
+   `0x8034b000..0x8034d100` (the §16.10 functions plus the `jz_pcm`
+   DAI ops from `0x8034d080`), verified clean out to `0x80356ad0`
+   through the machine/FPGA audio code, finds **zero direct calls to
+   any lock primitive** (`mutex_lock 0x803cf4ec`, `mutex_unlock
+   0x803cf300`, `down 0x8005cc60`, spinlocks) on the ES9038 register
+   paths. (The wider `0x8034b000..0x8035d000` span does contain
+   12 `mutex_lock`/`mutex_unlock` calls — at
+   `0x803576a8..0x80359e9c` — but every one sits inside the
+   unrelated socket/net cluster: `tsock_ioctl 0x80357548`,
+   `Tbrioctl_set 0x8035830c`, `tproto_seq_* 0x80359e88`.) The
+   cluster's full call set is broader than the register paths, of
+   course — `snd_soc_register_codec`, `snd_soc_cache_read/write/
+   sync`, `snd_soc_info_volsw`, `sysfs_create_file`,
+   `platform_driver_register`, `memset`/`kmalloc`/`__udelay` all
+   appear — and one of those subsystems **does** hold a lock
+   transitively: `snd_soc_cache_read` (`0x803461f0`) and
+   `snd_soc_cache_write` (`0x80346354`) each take a codec cache
+   mutex (`codec+0x98`) around their cache-callback dispatch. That
+   path is **verified inert for this codec, so FIR_KTXN does not
+   need to fence it** — but it must be recorded, not implied:
+   - `snd_soc_cache_init` (`0x80346164`) unconditionally installs
+     the **flat** cache ops (table `0x8041d440`), so `cache_ops`
+     is non-NULL for every codec in this kernel.
+   - The es9038 `snd_soc_codec_driver` (at `0x804ee568`, located
+     via `es9038_pro_i2c_probe`'s `snd_soc_register_codec` call at
+     `0x8034b488`) has **`reg_cache_size = 0`** (offset `+0x48`,
+     zero in the image) — so `flat_cache_sync`'s loop
+     (`for i < driver->reg_cache_size`) never executes, and
+     `es9038_pro_resume` (`0x8034bbb4`), whose entire body is
+     `{ snd_soc_cache_sync(); return 0; }`, **never writes the
+     chip through it**.
+   - The one route that could still reach the chip via the cache
+     subsystem — `snd_soc_write` → `codec->hw_write` (the driver's
+     `hw_write` @`0x8034b130`: cache bookkeeping, then
+     `regmap_write(codec->control_data, …)`) — has **zero
+     callers** in the cluster, and the kcontrol array
+     (`0x8041d824`, stride 0x38) uses **hand-rolled put/get
+     callbacks exclusively** (`left_vol_put`, `right_vol_put`,
+     `es9038_pro_digital_filter_put`, …; the shared core callback
+     present is only `snd_soc_info_volsw`, which never touches
+     the chip). No generic `snd_soc_put_volsw` exists for this
+     codec. (One control's `get` lives in the dpsmod cave —
+     `0x803d5d50` in 13 / `0x803d5ee8` in 11, the NOS marker.)
+   Every direct write path — `es9038_pro_i2c_write`
+   (`0x8034b78c`: cache byte at `0x804ee434[reg*2]` → smbus write,
+   gated by the `0x804ee4f0` flag), `set_es9038_test` (`0x8034b51c`),
+   the resume burst, the loaders — is unserialized at driver level.
+
+2. **The i2c core serializes per message only.** Every path funnels
+   through `i2c_smbus_*` → `i2c_transfer`, which takes the adapter
+   bus lock (an rt_mutex) for one message and releases it. A single
+   register write is atomic; every multi-write sequence — a loader
+   loop, the resume burst, the cave's mute→settle→write→restore — can
+   be interleaved by any other thread between messages.
+
+3. **The ALSA control path serializes mixer puts with each other —
+   including the cave.** `snd_ctl_elem_write` (static,
+   `0x80313f70`, reached from `snd_ctl_ioctl 0x80314a24` on
+   `SNDRV_CTL_IOCTL_ELEM_WRITE`) does:
+   `mutex_lock(card+0x214)` → `down_read(card+0x17c)` →
+   `snd_ctl_find_id` → **`kctl->put()` — called while both are
+   held** → `up_read` → `mutex_unlock`. So every `amixer cset` is
+   mutually serialized, and the Digital Filter `.put` (which the
+   mod's filter-put detour routes into the NOS cave, and the cave's
+   `FIR_LOAD` into the loaders) runs under the card control mutex
+   **including its ~400 ms mute/settle windows** — stock precedent
+   for sleeping under that mutex; a concurrent amixer simply blocks
+   for the duration (observed on device as the pick latency).
+
+4. **The unlocked interleavers** — the ones a new sysfs FIR node
+   must fence, since it will sit outside every lock above:
+   - `set_es9038_test` raw writes/reads: no lock, no gate; they
+     interleave anywhere (the read path is deliberately unlocked —
+     that is why the userspace dmesg verify works during playback).
+     The mod already owns a one-instruction seam here
+     (`0x8034b704`, the MERGE-cave jump) — the precedent for
+     bounded interception.
+   - The machine-driver cache choreography: `resume_es9038_pro_status`
+     (`0x8034c4cc`) has exactly one direct caller —
+     `es9038pro_initial+0x10` (`0x80355b54`), machine-driver init
+     (boot-time) — but the `0x804ee4f0` cache-gate flag is toggled
+     at four machine-driver sites, including runtime output re-puts
+     (§16.1): while the flag is clear, `es9038_pro_i2c_write` is a
+     silent no-op, and the re-enable re-flushes cache regs 1..23 —
+     including the volume regs 16..23 and reg 7 — to the chip. A
+     gate, not a lock: it never blocks, and it does not fence raw
+     writers.
+   - The reg-7/reg-13 cache RMWs (`es9038_pro_set_mute` body
+     `0x8034c2f8`: load → and/or → store on the cached byte, then
+     `es9038_pro_i2c_write(7)`) — an unlocked read-modify-write on
+     driver state; on this non-SMP kernel the race window is only
+     preemption, but it exists, and two overlapping RMWs lose an
+     update.
+
+**Design constraints this imposes on FIR_KTXN** (the workstream
+step-0 deliverable; details belong to the §5 design):
+
+- A sysfs `fir_apply` handler is outside every lock. It must
+  **create** serialization. Candidate: a driver mutex synthesized in
+  proven-dead data space (§33.2 homes; a mutex needs non-zero
+  initial content — the patcher writes the initialized image), taken
+  by `fir_apply`, by the existing `.put` choke points (they are
+  already serialized with each other by the card mutex, but not with
+  a sysfs apply), by `set_es9038_test`'s write path (extend the
+  existing seam), and by the four machine-driver gate sites. Each is
+  a bounded, anchored hunk — the same class the mod already ships.
+- The elegant-looking alternative — hold the i2c adapter bus lock
+  for the whole apply transaction — **deadlocks** if the apply reuses
+  the loaders: they call `i2c_smbus_write_i2c_block_data` →
+  `i2c_transfer`, which re-takes the same rt_mutex (non-recursive).
+  It is only usable if the apply drives `__i2c_transfer`-level
+  internals directly — a bigger rewrite than the mutex route.
+- Sleeping under the new mutex for the mute/settle delays is
+  consistent with stock behavior (the cave already sleeps ~400 ms
+  under the card control mutex). The hazard to avoid is holding it
+  across the runtime output re-put gate windows without fencing
+  them: a cache re-flush mid-apply would stomp the mute and the
+  reg-7 shape bits — the exact interleaving the userspace route's
+  discipline currently prevents by doing everything inside one put.
+- **Lock ordering must be fixed up front: card control mutex → new
+  driver mutex, never the reverse.** The `.put` choke points take
+  the card mutex first (by the ALSA core) and then the driver
+  mutex; the sysfs apply takes only the driver mutex. Deadlock is
+  impossible as long as nothing acquires the card control mutex
+  while holding the driver mutex — a rule the FIR_KTXN hunks must
+  state and the harness's ABI backend model must encode.
+- **The mutex and staging state live in rodata-class dead regions**
+  (§33.2 homes). The `/dev/mem` route proves the physical pages are
+  writable, but a kernel-side store through the KSEG0 mapping is
+  unproven on device — the patch prototype's first milestone must
+  confirm it (these builds appear not to write-protect rodata, but
+  "appear" is not a shipping basis).
+
+### 33.4 What this changes in the 207 plan
+
+The §5 pre-work gate is answered and the workstream is
+design-ready: the loader repoint is a bounded 4-word patch on a
+single driver layout shared by both shipped kernels, the staging
+buffer has identified homes (the §27.3 proven-clean gaps — the dead
+rate-table region is too small on the 11 kernel, §33.2's corrected
+arithmetic), and the lock analysis yields a concrete, bounded hunk
+set for transaction serialization plus a fixed lock-ordering rule
+(card mutex → driver mutex). The remaining kernel risk is no
+longer "unknown RE feasibility" — it is ordinary patch engineering
+plus the already-acknowledged cost of surrendering the
+byte-identical-to-205 kernel guarantee (one dedicated on-device
+validation session on both clock variants). The `fir_status`
+readback replaces `dmesg` verification exactly as §5 specifies; the
+`table_crc`/identity field becomes cheap kernel state rather than a
+userspace inference. The refactor's §5/§15 working notes are updated
+accordingly (open decision 1 — sysfs vs ioctl — is unblocked: the
+audit found nothing favoring ioctl; sysfs remains the proposal).
+
+
+### 33.5 Step-3 driver RE (2026-12-22): the fence sites, the gate
+semantics, and the assembled kernel ABI
+
+The §5 step-3 disassembly pass over the stock V1.3 kernel
+(`/tmp/opencode/kp/stock.vmlinux`, rizin) — every address below is
+verified stock evidence; the emitted hunks live in
+`patch_kernel_v13.py` (`fir_ktxn_declare_step3`, group `FIR_KTXN`,
+default_off — the full/shipped build stays byte-identical, proven).
+
+**1. The probe's sysfs call sites and the attribute layout.**
+`es9038_pro_i2c_probe` (`0x8034b43c`) calls `sysfs_create_file`
+(`0x801231d0`) TWICE — `0x8034b4d4` (attrs[0] = `debug`) and
+`0x8034b4f0` (attrs[1] = `es9038_test`), both on the same kobject
+(a0 = client-derived, the same for both calls). The stock
+`device_attribute` table at `0x804ee670` proves the struct layout:
+16-B entries `{char *name; u16 mode; pad; show; store}` with the
+HANDLER at +0xc (the stock entries carry `debug_put 0x8034c628` /
+`set_es9038_test 0x8034b51c` as store, no show; mode `0x80`). The
+FIR_KTXN probe hook retargets the FIRST call: it runs
+`__mutex_init(0x8005a120)` on the synthesized driver mutex, creates
+`fir_apply` (mode `0x80`, store → the cave handler) and `fir_status`
+(mode `0x124`, show → the cave handler) on the same kobject, then
+performs the stock call unchanged and returns its result. The nodes
+therefore land in the same sysfs directory as `es9038_test`
+(`/sys/devices/platform/jz-i2c.1/i2c-1/1-0048/`).
+
+**2. The two fence-able register funnels are single-exit.**
+`es9038_pro_i2c_write` (`0x8034b78c`) — the cached-write helper
+every `.put` funnels through (16 call sites verified:
+set_volume_right/left, digital_filter_put, set_mute, input_sel,
+resume, pcm_dsd_fmt, the bandwidth/c2/c3 puts, Audio_FIR_Filter_Switch,
+i2c_remove) — and `set_es9038_test` (`0x8034b51c`) each have exactly
+ONE `jr ra` (at `0x8034b828` / `0x8034b784`), and no external branch
+targets any of the four patched words (all external control into
+i2c_write is calls to its entry; the two branch hits INSIDE
+snd_output_put are ordinary jumps onto the gate-setter jal words).
+Entry/exit fences are therefore two words per function: the entry
+word → `j wrapper` (the wrapper re-locks, replays the stock instr0 —
+and instr1 where mutex_lock clobbers the register it defined, the
+`move v1,zero` case — and resumes at +8; the delay slot running the
+stock instr1 early is safe in both cases: a sp-alloc for i2c_write, a
+register move for set_es9038_test), the exit `jr ra` → the shared
+unlock stub (the delay-slot sp-restore runs first, ra still the
+caller's).
+
+**3. The cache-gate flag: never a lock — a checked precondition.**
+The flag (`0x804ee4f0`, reached as `lw/sw -0x1b10(0x804f0000)` —
+never composed by lui+addiu, which is why absolute-composition scans
+miss it) means: 1 = writes/reads flow, 0 = `es9038_pro_i2c_write`
+silently no-ops (and `es9038_pro_i2c_read 0x8034bd84` returns 0).
+It is written ONLY by `set_es9038_pro_operateable` (`0x8034c26c`, a
+3-instruction tail-stub) whose ONLY callers are FOUR `jal` sites:
+`snd_probe`'s error path (`0x8035531c`, locks and never returns),
+`es9038pro_initial` (`0x80355b4c`, unlocks + resume), and TWO
+`snd_output_put` sites (`0x80355c48`, `0x80355ebc`). The
+output-switch choreography clears the gate, switches outputs
+(hbc2500 calls, mutes, msleeps incl. a 1500 ms window), and the
+output-0 path RETURNS with the gate still CLEAR — the
+`set(0)`/`set(1)` pairing is NOT lexical, so holding the driver mutex
+from clear to set would deadlock on the first spdif switch. The
+shipped design instead: `fir_store` reads the gate ONCE under the
+driver mutex and returns `-EBUSY` while an output-switch
+choreography owns it (userspace retries per the §5 budget), and the
+four setter calls retarget to a stub that takes the mutex around the
+flag write — a clear can never land mid-transaction. The gate reads
+in `i2c_write`/`i2c_read` stay stock.
+
+**4. The loaders and the vendor FIR switch.**
+`Audio_FIR_Init` (`0x8034c250`) = stage1 + stage2 tail chain; the
+loaders call the RAW helper `i2c_smbus_write_i2c_block_data`
+(`0x802e50cc`, signature `(client, reg, len=1, buf)` — the client
+pointer word is `0x8058b564`) directly, NOT the gated i2c_write: the
+FIR_KTXN store handler can call them under the driver mutex with
+zero recursion. `Audio_FIR_Filter_Switch` (`0x8034bee8`, the only
+runtime caller surface = `es9038_pro_fir_filter_put 0x8034bf84`
+`jal` + the function-pointer table at `0x8042f5c8..0x8042f5d8`):
+arg≠0 = ENGAGE (`cache[7].val &= 0x1f`, reg 37 ← `0x05`), arg==0 =
+DISENGAGE (`cache[7].val = (v & 0x1d) | 0x42`, reg 37 ← `0x00`); its
+stock body writes reg 7 through the GATED i2c_write and reg 37 raw.
+The fir-put fence therefore INLINES the switch semantics with the
+raw helper (the stock debug print dropped) — one lock, zero
+recursion. The FIR_KTXN store handler mirrors the same arm.
+
+**5. The volume layout (the mute/restore source).** The cache
+entries are 8 B with the value at +4 (`0x804ee430 + reg*8 + 4`;
+confirmed against set_volume_right writing regs 17/19/21/23 at
+offsets 0x8c/0x9c/0xac/0xbc and set_volume_left 16/18/20/22 at
+0x84/0x94/0xa4/0xb4). The store handler mutes regs 16–23 RAW with
+`0xFF` (the stock mute constant, from digital_filter_put's
+`set_volume_right(0xff)`), saving every cache value first, and
+restores from the save area — the driver cache is never muted, so
+`resume_es9038_pro_status`'s re-flush stays coherent.
+
+**6. The assembled ABI (the emitted footprint, battery- and
+audit-gated).** State block `0x803e0430` (1020 B): the mutex image
+(owner/wait_lock zero, wait_list self-linked — valid even before the
+probe hook's `__mutex_init`, so no boot-order dependency), the nine
+status words (`abi=1` at rest, the rest zero), the volume save area,
+the two attr structs, the names + the eight show format strings, and
+the kernel's OWN copies of the stock tables (the REVERT source —
+REVERT re-uploads stock + disengages; no userspace payload needed).
+Code: the store handler `0x803ff934` (255 instrs, exactly the 1020-B
+budget), the show + probe hook + wrappers `0x803e0dc8` (872 B), the
+shared unlock stub + the gated setter at the state blob's tail
+(`+0x350`, 172 B free). The store validates the WHOLE 600-B record
+(magic `lui 0x4446`+`addiu 0x4952` — the 16-bit-li truncation class
+caught in review, battery-pinned — abi|flags compared as the two
+exact legal words `0x00010001`/`0x00020001`, word counts,
+personality_id 1..6/0, the running bitwise crc32 over
+stage1||stage2): refusal fails the WRITE (nothing ran); the
+transaction's verdict is `fir_status` only — including a LIVE reg-37
+read-back (`es9038_pro_i2c_read`) so `reg37=` reports the chip, not
+the intent: a contradicting read-back zeroes the active claim and
+records `-EIO`, an unreadable one degrades `last_error` while
+reporting the commanded value. The show handler emits the eight
+documented keys under the mutex. The record carries
+`personality_id` (userspace names the table; the kernel cannot
+identify a table by image) — `sizeof` pinned at 600 by a
+`_Static_assert` in the shared `dpsmod_fir_abi.h`.
+
+**7. Residuals (documented, the stock/legacy class).** The reg-7/13
+cache RMW preemption windows and `es9038_test`'s raw reads remain
+unfenced — the same exposure the shipped userspace route carries
+(the kernel-ABI path removes the mod's own debug-node applies and
+dmesg parsing); the non-SMP kernel's race window is preemption only.
+Device milestones (§5): the §27.3-gap writability under the kernel's
+own KSEG0 mapping (the one shared open question for the state, code
+and staging homes), boot/audio/revert, and the concurrency matrix.
+The 11-kernel/C1 variant needs its own V1.1 address table (the
+driver cluster moves, e.g. i2c_write `0x8034b714`) before its audit
+leg.  Everything above is host-proven: the wall's synthetic step-3
+battery decodes the emitted fence/attr/constant evidence, and the
+firmware audit's E3 runs the same proofs against the real stock
+kernel (both red-proven: the li-truncation, the attr-shift and the
+fence-target sabotages each fail exactly their checks).
+
+### 33.6 WS6 keymap probe (2026-12-22): uinput IS present — the keymapd route is open
+
+The plan's §9.4 decision note required a target probe before the
+keymap workstream. The preliminary host read ("no uinput in
+kallsyms") was WRONG — a case-insensitive grep count was misread as
+a match count. Re-proven with the actual symbol list:
+
+**1. The kernel has uinput built in.** `dps-l2/mod/V1.3_kallsyms.txt`
+carries **18 `uinput_*` symbols** (`uinput_poll 0x802dd9c0` …
+`uinput_write 0x802dea68`, and `uinput_init 0x805167dc` — an
+initcall, i.e. `CONFIG_UINPUT=y` in the built-in image). The
+rootfs has **zero `.ko` files** — everything is built in, so
+`uinput_init` runs at every boot and `/dev/uinput` is created by
+`mdev -s` (`S10mdev`; no `mdev.conf` rule matches uinput, so the
+node gets mdev's default `root:root 660` — fine for the
+root-run daemon; `/dev/input/event*` shows the same mechanism at
+work through the `32:event[0-9]+` rule).
+
+**2. The player's input-device scan is RE-recovered and is
+daemon-friendly** (REA/Ghidra on the V1.3 `hiby_player` analysis
+copy, function `FUN_004852e0` @ `0x4852e0`; the string "gpio-keys"
+is at `0x687a9c`, referenced at `0x4855e0`/`0x485688` inside it):
+
+- `opendir("/dev/input")`, then for every `readdir64` entry with
+  `strncmp(name, "event", 5) == 0`: `openat64(dirfd, name, O_RDONLY)`.
+- A capability filter: `ioctl(fd, 0x40044520, buf)` —
+  `EVIOCGBIT(0, 4)`, the event-type bitmap — and `bitmap & 6 == 0`
+  → `close` + skip. Mask 6 = bits 1|2, i.e. the device must emit
+  `EV_KEY` **or** `EV_REL` (either one); pure-`EV_SYN`/other
+  devices are dropped.
+- `ioctl(fd, 0x41004506, buf)` — `EVIOCGNAME(256)` — then a
+  per-name dispatch:
+  - `gpio-keys`, `ft5x0x_ts`, `adc_key` → the shared handler
+    `FUN_004851a0` (the button path);
+  - `sa-ring-keys` → `LAB_00485f60`;
+  - anything else → the `LAB_00485240` stub.
+- **Every** qualifying device is registered (loop bound: 10
+  devices): fd into a table at `ctx + (count+0xc)*8`, a 0x4c-byte
+  per-device record with the handler pointer at `+0xb0`, the
+  context backpointer at `+0xb4`, and the path string at `+0xb8`.
+
+The scan does **not** stop at the first `gpio-keys`. A uinput
+virtual device **named `gpio-keys`** is therefore a first-class
+registrant: the player opens both, dispatches both to the same
+button handler, and with the real device held under `EVIOCGRAB`
+exactly one of the two delivers events. No player patching, no
+name games.
+
+**3. The boot order is already right.** `rcS` runs `/etc/init.d/S??*`
+lexically; `S92_00_dpsmod` sorts **before**
+`S92_03_start_music_player` (which launches `hiby_player.sh` in
+the background). A daemon started from our existing script slot
+therefore holds the grab before the player's scan runs.
+
+**4. Crash semantics are the fallback, for free.** `EVIOCGRAB`
+silences all *other* open fds while held and is released
+automatically when the grabbing fd closes. The player opens the
+real `gpio-keys` at startup even while grabbed (the open succeeds;
+reads just deliver nothing). If the daemon dies, the grab
+auto-releases and the player's already-open fd resumes delivering
+**stock** codes — buttons keep working (in the stock layout)
+without any recovery code. Losing remapping is the failure
+surface, not losing input.
+
+**Design consequences** (the §9.4 decision note in the plan is
+written on this evidence): the daemon must name its virtual device
+`gpio-keys`, set the `EV_KEY` evbit (that alone passes the filter),
+register the six key codes it may emit, use the legacy
+`uinput_user_dev` + `UI_DEV_CREATE` API (the kernel is old enough
+that the new `UI_DEV_SETUP` route is not assumed), and create the
+virtual device BEFORE grabbing the real one, so a failure anywhere
+up to the grab leaves the stock pipeline untouched. The shipped
+read() hook (`keymap.inc`) must not double-translate the virtual
+device's already-translated events when both paths are live — the
+daemon/fallback interplay is a flock-marker seam, landing behind a
+207 seam with the daemon (below).
+
+### 33.7 WS6 player RE (2026-12-23): on_create's listview wiring — the structural play-settings identity + the profile fingerprint
+
+**1. `on_create` recovered** (REA/Ghidra on the V1.3 `hiby_player`
+analysis copy, `UndefinedFunction_004a7020` @ `0x4a7020`): the
+play-settings screen builds three `lg_list_create(count, 0x208)`
+objects (counts 9, 12, 10 → screen+0x124/+0x128/+0x12c), then a
+class-5 listview (screen+0x120) and wires it:
+
+```c
+*(lv + 0x94)(lv, *(screen + 0x124));   /* set_data_list: adapter lands at lv+0x68 */
+*(lv + 0x98) = *(GOT slot @in_t9+0x2c422c) + 0x5c00;   /* = 0x4a5c00 */
+```
+
+The word stored into the listview's **`+0x98` slot is `0x4a5c00`** —
+the row-create dispatcher (`0x4a5c00`, `lui gp,0x2d` prologue; the GOT
+slot holds `0x4a0000`). This install happens in the SAME on_create
+that wires the 9-row adapter, and no other screen's listview carries
+it — the structural identity the 207 keymap/UI workstream needed:
+
+**2. The play-settings identification is now structural** (plan
+§9.2, behind the `DPSMOD_UI_V2` seam): `tr_count` identifies the
+list by `n == 9 && lv->+0x98 == 0x4a5c00` instead of the English
+`"Up"` row-0 label (the label follows the UI language via
+`play_set.ini`, so localized builds defeated the old check — the
+original "non-English row loss" problem). The `n == 9` gate keeps the
+v13 re-poke guard exactly (while the picker is open, its swapped
+slots make the count read 8). The shipped arm keeps the label match
+token-for-token — the `.so` reproduced md5 `c8b81b19…` through the
+change; the full scale-harness suite runs green under the seam arm
+(`checks.scale-harness-ui-v2`) with `fw_build_screen` modeling the
+`+0x98` install.
+
+**3. The versioned profile** (plan §9.1): `player_profile.h` now
+carries every player fact (gp/GOT, the widget record, the TR_*/LG_*
+framework map, `PP_LV_ROW_CREATE`) plus the **fingerprint** — the
+exact ELF size 3914474 and an 8-word sentinel table, one per load
+bearing fact: the widget-record fn word `0x4a6600@0x701318`, the
+filter-toggle / filter-SLT / timer / frame-step / row-bound patch
+anchors, the `"gpio"` rodata head `0x6f697067@0x687a9c`, and the
+row-create dispatcher's prologue `0x3c1c002d@0x4a5c00`. The
+constructor (seam-armed) refuses to patch ANYTHING on mismatch —
+`player_profile_mismatch=` + a status file, stock player untouched.
+The audit's **H section** proves the whole contract against the
+player extracted from the shipped rootfs: size, all 8 sentinels, and
+**all 30 `{addr, orig}` anchor words of the three patch tables**,
+word-for-word (the fixture check caught a live arithmetic error in my
+own `gpio` LE word during development — the gate has teeth).
+
+## 34. The 207 pair flip (2026-12-23): the refactor ships
+
+Build **207** — the refactor's workstreams leave the
+seam world and become the production firmware. The pair:
+`update_13_207.upt` (md5 `9421031bbeee41f03268751f8ac41eec`) /
+`update_11_207.upt` (md5 `3bb630727e85e3884e4adb5fe5e5a67e`),
+kernels byte-identical to the device-proven pair (FIR_KTXN stays
+default-off pending device validation). The §34.6 pre-flash review
+round re-rolled the pair once more (its fixes + the §8.1 script set
+the first roll had left unstaged). The **206r4 pair stays
+tracked** as the pre-refactor record (the owner's call): 207's
+builder derives from it and the audit's flip-delta gate measures
+against it.
+
+### 34.1 What the flip did
+
+**The seams are default-ON** (one `#ifndef` default-define pair at
+the TU top): `DPSMOD_RECONCILER` and `DPSMOD_UI_V2` are the
+production build now, and the retired stock arms are
+dead-code-swept (plan §10.2): the shipped boot machine
+(`fir_reapply_tick`/`fir_reapply_step`/`boot_audio_apply`, 208
+lines — the reconciler's `dpsmod_boot_body` owns the t+6 thread),
+the `reapply()` legacy body, the one-shot `hd_load`, the label-match
+`tr_count` arm, the 400 ms scale swallow, the in-place `fir_apply`
+transaction (`fir_failed_reconcile` is dead: audio_reconcile.c's
+`failed_apply_reconcile` is the §5 policy now), and every converted
+caller's raw-cset `#else`. Proof of the sweep: the TU compiles
+byte-identical objects with and without `-DDPSMOD_UI_V2`, and both
+wall harness arms (which differ only in that flag) run the same
+armed code — ALL CHECKS PASSED. The reconciler core went under
+`-Werror` for the first time (the strict checks never compiled the
+seam block before) — one real fix: `AUDIO_FAILED` named in
+`audio_code_name`.
+
+**The version bump** (`dps-l2/mod/VERSION`, the one source of
+truth): `.so` VER 54→**55**, About 2.0.3→**2.1.0**, S92 VER
+55→**56** (`gen_version.py --emit`; `checks.version` gates drift;
+the init-scripts battery derives S92's VER from the script itself).
+The emitted `fir.sh` scripts carry a "libdpsmod build 207" header
+(`checks.fir-shell` re-pinned and red-proven).
+
+**S92_00_dpsmod** gains the keymapd start (after the reset block,
+before the player — `S92_03` sorts after `S92_00` so the daemon
+holds the EVIOCGRAB before the player's input scan, §33.6):
+`[ -x /usr/bin/keymapd ] && [ ! -f "$M/nomapd" ]` → start +
+`note "keymapd started (pid $!)"`; the `nomapd` file opts out.
+The init-scripts battery gained the `usr/bin/keymapd` stub and the
+start/suppress assertions (red-proven both ways: removing the guard
+fails the nomapd scenario, removing the start fails the reset
+scenario's boot-line/once checks).
+
+**The rootfs delta vs 206r4 is exactly 13 members after the §34.6
+review round** (the audit's C gate, red-proven end-to-end with a
+sabotaged image — 206r4's S92 smuggled back fails 6 checks incl. the
+delta count, the VER gate and the start-block check; the first flip
+roll was 7 members, the review round added the §8.1 script set —
+§34.6's boot-critical finding):
+
+| member | md5 | what |
+|---|---|---|
+| `usr/lib/libdpsmod.so` (+ the `usr/lib32` symlink view) | `cf7b47591c91ca5fd95de48c1555f069` | VER 55, the armed seams + the keymap passivity seam (§34.4) + the sweep (§34.5) + the §34.6 fixes |
+| `usr/bin/scrobbled` | `f292754a17dc59f293dd3c3c4f10653e` | 1.7 + the §7.2/§7.4 sanitizers + the §34.6 probe/flush fixes (the STALL issue stays accepted-as-is) |
+| `usr/bin/keymapd` | `a3730c4d693370863983d24ffeabe9d7` | NEW, 1.0 (plan §9.4, the live-held marker flock + the §34.6 ownership guard) |
+| `etc/init.d/S92_00_dpsmod` | — | VER 56 + the daemon start + the §34.6 changelog trim |
+| `etc/init.d/S93_scrobbled` | — | §7.5 lifecycle + the shared library (§34.6 staging) |
+| `etc/init.d/S95_dpsmark` | — | the §8 SD-mirror mount-predicate FIX (§34.6 staging) |
+| `etc/init.d/S89adb` | — | §8.1 wiring (§34.6 staging) |
+| `sbin/adbserver.sh` | — | §8.1 wiring (§34.6 staging) |
+| `usr/bin/hiby_player.sh` | — | §8.1 wiring (§34.6 staging) |
+| `usr/lib/dpsmod.sh` | — | NEW, §8.1 — the shared shell library (BOOT-CRITICAL: S92 sources it unguarded, §34.6) |
+| `usr/resource/.../iir_scale.png` | `28914efef47f654e4b54b43a54e56849` | §9.5/§33.6 fixed-font bar |
+| `usr/resource/.../dpll_scale.png` | `94f77446565411d301d50f0412819298` | §9.5/§33.6 fixed-font bar |
+
+(The design note had said "scrobbled unchanged" — stale: the
+phase-2 §7.2/§7.4 sources postdate the 206r4 roll, so the flip ships
+them; the empirical 207-vs-206r4 diff caught the omission — the
+first builder roll left the OLD scrobbled in the image.)
+
+### 34.2 The audit re-pin (the §30.2 ledger column)
+
+`tests/firmware_audit.sh` now gates: the **207-vs-206r4 flip delta**
+(section C, 11 changed + 3 "Only in" lines — the .so and dpsmod.sh
+pairs extract twice through the `usr/lib32 -> lib` symlink — every
+md5 above), the kept
+**206r4-vs-205 campaign delta** unchanged (C2), the kernels
+byte-identical through the flip (B, plus the 206r4 record still
+matching the flashed 206 kernels), the content markers (D: S92
+VER 56, the keymapd start line, the .so's "libdpsmod build 207"
+script header + the 2.1.0 About string + the §29.10/§29.13 format
+proofs, keymapd's uinput strings), and `--rebuild` consumes the
+tracked `build_207.sh` (G: the .so/scrobbled/keymapd rebuilt
+byte-for-byte vs the ledger, the full rootfs tree-identical to the
+shipped 207 image). The retired 206r4 pins (`.so`
+`c8b81b19fbfc112c1ca9efffed3a6ffb`, scrobbled
+`b359f8d98d063b254d90b2b4b9edba3c`, SYSTEM.UBI
+`a9c76cbe2f294cc456ffa7bbe60de514`) stay in the ledger as the
+kept-record column. Plain audit + `--rebuild` both green
+(2026-12-23).
+
+### 34.3 What ships disabled / deferred to the device round
+
+- **FIR_KTXN** stays default-off (the §27.3-gap writability + the
+  default-ABI flip are device-proven material, E3 unchanged).
+- The reader/label conversion is Phase 7's retirement step (the
+  transitional `commit_notify` mirrors keep the legacy state files
+  coherent — by design, per the §4 policy).
+- The device round owns: uinput/grab behavior, boot/audio/revert
+  concurrency, the HD reel's RAM/CPU on hardware, and the keymap
+  daemon's live behavior (the harness proves the semantics against
+  the uinput seam; the real evdev pipeline is device-test
+  material).
+
+### 34.4 The keymap passivity seam (the last flip item, added pre-commit)
+
+The plan's §9.4 contract had one item still open when the flip
+shipped its first roll: the hook's `EVIOCGID` passivity seam. Without
+it, a LIVE keymapd means the player reads the daemon's virtual
+"gpio-keys" device and the read() hook would translate its
+ALREADY-translated stream a second time. It landed before the commit
+(with the pair re-rolled + re-pinned):
+
+- **The shared constants** (`dps-l2/mod/keymapd/keymap_ids.h`): the
+  magic `input_id` (vendor `0x4B4D` 'KM', product 1) and the marker
+  name live in ONE header included by both halves (`keymapd.c` and
+  `keymap.inc`) — the values can never fork between daemon and hook.
+- **The daemon** (`kd_mark`): the marker `/data/.dpsmod/keymapd.on` is
+  no longer a presence flag — keymapd HOLDS an exclusive flock on it
+  for its lifetime, taken after the grab, unlinked on every clean
+  exit path. A crashed daemon releases the lock with its last fd; a
+  stale file can never claim liveness.
+- **The hook** (`keymap.inc`): two passive guards. Per-fd: a
+  gpio-keys-named fd carrying the magic `input_id` classifies as the
+  daemon's virtual device (`km_fd == 2`) — never translated, but the
+  ENTER-state tracking (`tr_enter_down`, the LV +0x8c gate) stays
+  live on it, because the virtual stream IS the app-facing one.
+  Global: `km_daemon_check()` probes the marker flock non-blocking on
+  the km_refresh 2 s cadence — EWOULDBLOCK = the daemon owns the
+  pipeline, and even a real-classified fd stays untranslated (the
+  belt to the id's braces: the grab makes the case unreachable, the
+  probe makes it harmless anyway).
+- **The gates**: the keymapd battery's scenario 14 (a forked live
+  daemon: the marker exists, the flock is HELD, SIGTERM → clean exit
+  → unlink, and the lock is free again — the test driver's kd_poll
+  gained a real idle-sleep knob for the live window, 0 everywhere
+  else) and the scale harness's `km_daemon_seam_scenario` (the
+  virtual fd stays untranslated with ENTER tracking live; a held
+  flock makes the hook passive even on a real-classified fd; the
+  daemon's death frees the lock and translation resumes; the stale
+  unheld marker reads as dead; no marker = active — both batteries
+  host AND mipsel/qemu green). **Red-proven**: translating the
+  virtual stream (3 checks), suppressing the probe (2 checks), a
+  presence-only daemon marker (1 check) — each restored, zero
+  sabotage residue.
+
+The audit's ledger pins keymapd `b9446dd1c0409211598482ea3a29b06b`
+(unchanged by the §34.5 sweep). The rootfs delta vs 206r4 stays
+exactly the 7 members of §34.1.
+
+### 34.5 The §10.2 dead-code sweep (the bounded pass, pre-commit)
+
+The plan's deferred §10.2 item ran in its bounded, provable form
+before the commit (the pair re-rolled once more — the §34 header md5s
+are the release pair):
+
+- **Deleted** (compiler-proven unreferenced in the armed TU AND
+  grep-proven unreferenced by the harness/fir-dump/audit): the v11.8
+  interceptor detour instrumentation — `tr_stub_dispatch` /
+  `tr_stub_reject` (two asm stubs no patch table ever installed; the
+  ENTER story was finished by the LV +0x8c pass-through and the case
+  dispatch) and their loggers `tr_dispatch_log` / `tr_reject_log` —
+  plus `row9_touch`, the v9-era row-9 activation adapter superseded by
+  the settings-screen key router case + the scale dialog. After the
+  sweep the TU compiles with **zero** `-Wunused-function` findings.
+- **Kept, with reasons on record**: the debug-only label tables
+  (`iir_khz`/`filt8_name`/`firchar_name` — L()-live in debug builds,
+  dropped by the optimizer in FINAL) and `reg13_apply` (not trace
+  machinery: the harness drives it as the absent-state-defaults
+  semantics helper; the reconciler path uses `reg13_apply_pattern`).
+  The load-bearing `tr_create`/`tr_count`/`tr_lbl` row infrastructure
+  is untouched, as the plan required.
+- **FIX1 verified as out of scope for the GOT-slot method**: it is a
+  KERNEL patch group (the DPLL serial bandwidth fix,
+  patch_kernel_v13.py), device-proven and pinned by the audit's E
+  manifest — not a player hook, so the player-binary GOT-slot liveness
+  pass has nothing to verify against it. The .so's player patch tables
+  are all anchored word-for-word by the audit's H section against the
+  real player, which is the stronger claim a fresh GOT-slot pass could
+  make; a deeper liveness re-analysis stays post-flash material.
+- Gates: both harness arms ALL CHECKS PASSED, strict compile clean,
+  the compiler's unused report empty, both audits green on the re-pinned
+  ledger (`.so` `0ea93bea08405cc9c336cb76435f1c7b`).
+
+### 34.6 The third review round (2026-12-24, pre-flash): the external review's findings
+
+A strict structural review of the staged 207 delta (the untracked
+working notes) produced ten concrete failure
+claims plus a broad maintainability indictment ("reject as staged").
+The claims were verified one by one against the tree before acting;
+the verdict itself was **not accepted** (see the tail), but the
+verified defects were fixed in one pre-flash re-roll — the pair above
+is that roll. What was confirmed and fixed:
+
+- **The manifest drift — the round's most serious finding, upgraded
+  to BOOT-CRITICAL during verification.** The first flip roll staged
+  exactly its 7 ratified members while the tree carried the §8.1
+  shared-library wiring (`usr/lib/dpsmod.sh` NEW; S93/S95/S89adb/
+  adbserver.sh/hiby_player.sh rewired to source it) — and the SHIPPED
+  S92 sources `/usr/lib/dpsmod.sh` **unguarded**, which dash treats
+  as fatal: a `.` that cannot open **exits the script** (verified:
+  `dash -c '. /x; echo y'` → rc 2, no output). The rolled image
+  therefore carried an S92 that would have aborted at boot before
+  the reset/migration/keymapd blocks. The wall never saw it because
+  the init battery's sandbox root is built FROM the overlay (it
+  contains dpsmod.sh) while the image was not. **Fix:** the builder
+  now stages the §8.1 set (13 members), and the audit's C gate grew
+  the pairing check — S92's unguarded source line must have its
+  target in the image — plus per-member greps and `dash -n` over the
+  whole shipped script set. (Note for the record: the extraction
+  flattens the `usr/lib32 -> lib` symlink into a copy, so the .so
+  and dpsmod.sh each count as two diff members — 11 Files + 3
+  "Only in".)
+- **`probe_until` reintroduced the busy-spin** (scrobbled): armed at
+  adoption, cleared only at the scrobble — after `det_mode` resolved
+  mid-window, the expired deadline forced `poll(…, 0)` for the rest
+  of the track. Fixed by clearing it once `det_mode` latches (its
+  remaining consumers are candidate-mode-only). **Scenario P**
+  (host battery) reproduces the spin: with the fix removed the
+  window measures **302 CPU ticks over 3 s; with it, 0**.
+- **`commit_cfg` could skip a failed write forever**
+  (audio_reconcile.c): `disk.cfg` was assigned BEFORE the save, so a
+  failed save made the later identical commit a no-op. Fixed with
+  the rollback (the harness's reconciler scenario drives a forced
+  read-only save failure and the retry — red-proven: 3 checks fail
+  without it).
+- **The keymap fallback lockout hole**: the hook's `km_parse` mutated
+  the live map in place with no lockout refusal, while keymapd
+  refuses a map that disables BOTH enter and return — a daemon death
+  would have handed the player the very file the daemon rejected.
+  The hook now parses into a staging map and refuses whole
+  (commit-on-acceptance, keymapd parity); refused text never reaches
+  `km_map` nor the internal copy. Red-proven: 5 harness checks fail
+  without it.
+- **Marker ownership** (keymapd): `kd_unmark` unlinked
+  unconditionally — a flock-race loser's clean exit would delete the
+  LIVE winner's marker and the hook would double-translate the
+  virtual stream. Now only the owner unlinks. Battery scenario 16
+  forks a winner and a loser; red-proven (2 checks).
+- **The refused-file re-read** (both keymap halves): the dedup
+  required `src == 1`, which a refused map never latches — every
+  refresh re-slurped and re-refused it. The dedup is mtime+size only
+  now (the latch precedes the parse). Battery scenario 15 counts
+  REFUSED log lines == 1; red-proven.
+- **`flush_one`'s oversized-line accounting** (scrobbled): oversized
+  chunks were delivered but never counted in `durable`, so
+  `st_size != durable` and the tail rewrite ran at a wrong offset
+  (duplicate re-delivery). `durable` is now the exact last-newline
+  offset, and the success-path rewrite is GONE — a fully-delivered
+  queue is unlinked, and a queue with a torn tail is unlinked too
+  (the old code kept the torn bytes queued, where a later append
+  would concatenate onto them; the startup trim's own "an
+  undeliverable half-line is garbage" rule, applied inline).
+  Red-proven both ways (the bogus torn-discard log line; the kept
+  tail).
+- **`gen_version.py --check` grepped the OLD builder**
+  (`build_206r4.sh`), so release-builder drift passed the gate. It
+  now checks `build_207.sh` (and the kept record builder while it
+  exists); `build_206r4.sh`'s header now states it is a RECORD, not
+  a rebuild path (it stages the live tree).
+- **`fir_gen_check.py`'s per-word Q31 range check was vacuous** — it
+  tested values already wrapped into range by construction. Deleted
+  with an explanatory comment; the real invariants (the word-for-word
+  generator equality + the unity-pulse sum of the shipped words)
+  remain.
+- **Contract honesty**: `AUDIO_RECOVER` (declared, never handled) is
+  deleted; the verify `INCONCLUSIVE` arm and `shape_bits` are marked
+  as the reserved kernel-ABI-v2 contract with both shipped backends
+  returning 0/-1 and -1; the false/stale comments were fixed
+  (`audio_hw.h` "no other code calls amixer…" — the TU's own row
+  machinery owns those routes; `audio_state.h` "NOTHING SHIPPED USES
+  THIS YET"; `libdpsmod_trace.c`'s stale 54/2.0.3 values;
+  `build_207.sh`'s "6 members" echo). S92's ~131-line per-round
+  changelog moved out of the boot-critical script (the report and
+  git history are the record); its CURRENT contract block stays.
+
+**What was NOT accepted from the review:** the "reject as staged"
+verdict and its P0 remediation order. The single-truth work it
+demands (delete `legacy_sync`, convert the UI readers, retire the
+mirror, one-time archive) IS Phase 7 — deliberately sequenced after
+one validated release, because stacking that reader conversion on
+the unvalidated reconciler would put two unvalidated architectural
+deltas in one flash; the transitional mirror is the ratified §5
+coherence layer, not an accident. Its "legacy_sync can resurrect a
+pending boot FIR character" path was traced and does not hold
+(boot seeds `committed == requested == disk`, and the mirror writes
+`committed` — the import is a no-op in that window); the
+transitional cost (committed can absorb attempted-but-unverified
+state from unconverted callers) is the documented tradeoff that
+dies at the Phase 7 archive. The `>1,000-line` standard is the
+reviewer's, not this project's; the patcher/harness/keymap-core
+decomposition items are real P1/P2 hygiene and are recorded as the
+post-flash backlog (plan §11.2), not flash blockers. The three
+deliberate keymap behavioral differences (daemon hardening, the
+plain `none` drop) are specified differences, plan §9.4.
+
+Gates on the re-roll: wall 28 green (below), both audits green
+(plain + `--rebuild`), the scrobbler host battery green (new
+scenario P + the oversized/torn unit legs), both keymapd batteries
+green (new scenarios 15/16), both harness arms ALL CHECKS PASSED.
+Every new check red-proven: the hook lockout (5), the daemon dedup
+(1), the marker ownership (2), the persist-retry (3), the probe
+clear (302 ticks vs 0), the flush accounting (1), the torn-tail
+discard (1) — zero sabotage residue after restore. The audit's new
+pairing gate is red-proven by the round itself (the pre-fix image
+fails it — the §8.1 set was missing while S92's source line
+shipped).

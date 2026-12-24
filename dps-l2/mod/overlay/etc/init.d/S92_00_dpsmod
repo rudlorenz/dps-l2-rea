@@ -13,136 +13,12 @@
 # adbd immediately); disable again: "adboff" the same way.  USB mass storage
 # is unaffected - the gadget keeps its mass_storage function, only the adb
 # daemon is gated.
-# v7 adds bit 2 (60-frame reels) -> mode 7; v8: reel frame rate configurable
-# (/data/.dpsmod/fps, default 60). The early-exit safety net in hiby_player.sh
-# stays active. To re-run the staged self-test manually:
-# echo 1 > /data/.dpsmod/stage; reboot
-#
-# v50 = build 206r2 (reports §29.9/§29.10), rebuilt before the first flash:
-# .so VER 49 (the round-5 fixes - the FIR script mutes regs 20-23, the
-# register set the kernel cave's restore actually rewrites; Standard pick
-# through the same script; the Digital Filter row shows NOS while a
-# character is engaged; the FIR boot reapply waits for the codec rails
-# and verifies via the reg-37 readback - PLUS §29.10's byte-register
-# fix: the FIR data bytes go to regs 33-36 LSB-first, the kernel's own
-# loader sequence; the first emit wrote regs 31-34 and the tables landed
-# scrambled) and scrobbled 1.5 (the DB-watch watchdog poll; S93 logs
-# post-start liveness).  The pre-206 /mnt/sd_0/dpsmod mirror dir is left
-# in place untouched (owner's call, round 5) - nothing writes it since
-# 206.
-#
-# v51 = build 206r3 (report §29.12, the 206r2 device session): .so VER 50
-# (the reg-37 verify value-parses the real no-padding kernel readback -
-# the 206r2 literal "data:0x05" never matched "data:0x5" and the boot
-# reapply stomped picks every ~10 s of playback; the reapply loop re-reads
-# the firchar state each tick, adopts mid-wait picks, cancels on Standard
-# and bounds failed verifies; absent-state defaults align to the stock
-# image - IIR row 50 kHz, DPLL row 15, JET row Off; every Digital Filter
-# pick re-asserts the saved IIR).  NEW S38_00_dpsmod_reset: the factory
-# reset (app menu -> /data/recovery_all flag -> S39_recovery ->
-# recovery_all.sh) never wiped our state because both the vendor wipe's
-# glob and its ls loop skip dotfiles - the 206 rename /data/mod ->
-# /data/.dpsmod made the dir reset-proof by accident.  S38 runs before
-# S39, sees the same flag, and wipes the state dir so a factory reset
-# also resets the homebrew settings (the SD mirrors keep the logs).
-#
-# v55 = build 206r4 (report §29.13, the THIRD review round): .so VER 54
-# - a FAILED PICK is STATE-AWARE: the reconcile re-reads reg 37 under
-#   the lock - the previous character still verified-engaged is KEPT
-#   (the old unconditional stock-shape reconcile disengaged it and
-#   left the row claiming a character the chip stopped playing), a
-#   verified-disengaged chip commits the row to Standard, and the
-#   failed boot tick reconciles the same way PER FAILED EDGE (not
-#   only at give-up - a one-edge-then-pause session no longer stays
-#   raw-muted/shape-cleared for 24 h).
-# - the kernel-table gate is PERSISTENT and armed on REFUSAL: an
-#   identity refusal or a /dev/mem read failure gates every cset-8
-#   path too (a stock/junk/crashed table is never uploaded as NOS),
-#   the gate persists to /data/.dpsmod/kmemgate across player
-#   restarts, the UNTRUSTED arm is never repaired (never blind-write
-#   a stock kernel's rodata), and the post-cset restore + partial
-#   repair are read-verified (stale bytes latch the gate).
-# - the give-up re-reads the firchar state under the lock (a newer
-#   pick owns the chip; the retry budget resets on adopt), the t+6
-#   saved-filter guard re-reads data33 under the lock (a Digital
-#   Filter pick at t+5.9 is no longer overwritten), a failed gated
-#   raw-NOS pick runs the volume/iir restore cset, and the IIR /
-#   DPLL / reg-13 / scale rows commit their state files only after
-#   a successful apply.
-# - scrobbled stays 1.7: the STALL resume-discard issue is ACCEPTED
-#   AS-IS (the owner's call - a known 30 s cadence tradeoff,
-#   documented in §29.13).
-#
-# v54 = build 206r4 (report §29.13, the SECOND review round): .so VER 53
-# - the kernel-table identity check now REFUSES the stock table: the HiBy
-#   Ref personality IS the stock V1.3 table verbatim (by design), so the
-#   allow-list that admitted it also admitted an unpatched stock kernel
-#   whose rodata the route would corrupt - it is excluded, and a crashed
-#   HiBy-Ref swap self-heals through the script route instead.
-# - FIR locking is TRANSACTIONAL: the pick holds the mutex across the
-#   state read + write + apply + verify + the failure reconcile (no
-#   unlock window), the boot tick locks before its state re-check and
-#   honors the apply return, and the Digital Filter pick commits its
-#   state only after a successful cset.
-# - a failed pick ROLLS BACK the state to the previous character (the
-#   row claims what plays); Standard failures are handled and the
-#   disengage is verified (reg37==0; saved-NOS Standard re-engages the
-#   kernel NOS and verifies reg37==5, with a volume-restore fallback).
-# - a dirty kernel table is a persistent, SELF-HEALING state: the unity
-#   restore is retried and read-verified, the dead latch re-attempts a
-#   verified repair before every refusal, and while gated every NOS
-#   cave path is redirected to the raw script engage (never upload an
-#   unknown table as NOS).
-# - the boot give-up re-asserts the saved DF shape and drops the row
-#   back to Standard; the t+6 saved-filter cset re-checks the firchar
-#   state under the mutex (an early FIR pick wins, F8); fir.sh is
-#   fail-fast (set -e - a failed raw write can no longer be masked by
-#   the closing amixer cset).
-# - scrobbled 1.7: the near-threshold 1 ms poll storm is fixed (a
-#   not-counting sample re-arms at the full 5 s), the 60 s wall-clock
-#   probe window is refreshed while a track is stalled (no more
-#   permanently-paused candidate mode), and a stalled track rides the
-#   30 s idle tick instead of the 5 s active cadence forever.
-#
-# v53 = build 206r4 (report §29.13, the PRE-FLASH review round): .so VER 52
-# - FIR applies are SERIALIZED (a process-wide mutex covers the kernel-
-# table swap -> cave cset -> unity restore, the Digital Filter pick's
-# cset, and the boot reapply's saved-filter cset; the boot tick re-reads
-# the state after its resume wait), the table swap is a checked
-# transaction (identity preflight against the unity pulse + our own
-# tables - a wrong address or a foreign kernel is refused, never
-# blind-written; a partial write always attempts the unity repair; a
-# failed repair kills the route for the session), applies return REAL
-# status (sh() decodes the exit code, a failed cave cset fails the
-# apply), a menu pick VERIFIES the engagement and re-asserts the saved
-# Digital Filter shape when it did not land (the cave clears the cache
-# shape bits even on a NACK), and Standard's script reconciles the SAVED
-# filter shape instead of leaving the chip at Fast Linear.
-# - THE FRESH-BOOT CONTRACT: the boot reapply asserts DPLL + the reg-13
-# pattern on EVERY boot with the displayed defaults (DPLL 15 / all-off)
-# when no pick exists - the shipped kernels' cache defaults are the A2l
-# set (DPLL 1, jitter ON), so a fresh boot used to run the chip at A2l
-# values while the rows claimed stock.  An out-of-range saved filter
-# skips only the filter cset now (the whole reapply no longer aborts).
-# - scrobbled 1.6: the scheduler busy-spin is fixed (poll timeouts are
-# absolute deadlines now; a track paused before its 30 s no longer
-# holds the daemon at 100% CPU forever) - found by the pre-flash
-# review, reproduced on host, gated by the new CPU-budget scenario.
-#
-# v52 = build 206r4 (report §29.13, the round-7 device probe): .so VER 51
-# - the FIR personality apply routes through the KERNEL's own NOS cave:
-# our stage-1 table is swapped into the kernel's rodata table via
-# /dev/mem (lseek+write, no mmap - no cache-alias pair), `amixer cset
-# ...Digital Filter 8` runs the cave at kernel speed (~0.5-1 s apply
-# instead of the ~9 s test-node echo upload) with the full all-eight-
-# volume-reg setter mute, and the unity pulse is restored afterwards so
-# the stock DF->NOS entry stays honest.  The test-node script (now
-# muting ALL EIGHT volume regs 16-23, restored by the closing cset) is
-# the automatic fallback and the Standard disengage route.  The round-5
-# "stuck mute" decode is corrected in the report: the setters DO write
-# all eight regs (the decode missed the post-epilogue pair of calls),
-# and the 206 silence was the scrambled FIR (§29.10), not volume
-# registers.
+# ---------------------------------------------------------------------------
+# PER-ROUND HISTORY LIVES IN THE REPORT AND GIT HISTORY, NOT HERE.
+# The build-by-build changelog that used to fill this header (the v7..v55
+# rounds) is preserved verbatim in git history (the pre-207 commits) and
+# narrated in dps_l2_report.md §29-§34.  A boot-critical init script
+# carries only its CURRENT contract (below).
 #
 # Every boot: memory reserve for atomic allocations (audio DMA, SD/USB, BT) on
 # this 32 MB box; stock /etc/sysctl.conf leaves the generic 630 KB.  Revert:
@@ -150,40 +26,103 @@
 # NOTE: rcS stops running init scripts at the first one that exits non-zero, and
 # the last one (S99__99__end) clears the reset watchdog - this script must
 # always exit 0.
-VER=55
+#
+# 207 Phase 5 step 2 (the migration/reset logging fixes):
+# - every copy in the /data/mod migration is VERIFIED (cmp) - a failed copy
+#   (ENOSPC, read-only /data) KEEPS the old tree for an idempotent retry next
+#   boot; the old code rm -rf'd it regardless and lost the files.
+# - every boot line is DEFERRED to after the version-reset block - the reset
+#   (which clears old *.log) can no longer erase evidence written earlier in
+#   the SAME boot (a first-206-boot migration used to lose its own log line
+#   to the reset that followed it).
+#
+# 207 (the pair flip): the keymap daemon starts here, BEFORE the player
+# (S92_03_start_music_player sorts after S92_00) so it holds the EVIOCGRAB
+# before the player's input scan (report §33.6).  It exits on its own when
+# uinput or the gpio-keys device is missing, or when the player is already
+# running; a dead daemon means the STOCK button layout resumes (the grab
+# auto-releases) - the read()-hook fallback in the .so covers daemon-less
+# boots.  Disable: touch /data/.dpsmod/nomapd.
+VER=56
 case "$1" in
   start)
 	M=/data/.dpsmod
 	OLD=/data/mod
+	# 207 §8.1: the shared shell library (the log helpers; the migration
+	# block's atomic-write/mount use lands with the later steps)
+	# shellcheck disable=SC1091   # the library is a separate unit (checked on its own)
+	. /usr/lib/dpsmod.sh
+	export DPSMOD_M=$M
 	mkdir -p $M
-	# one-time migration (the first 206 boot): the files that survive resets
+	NOTES=""
+	note() { NOTES="$NOTES${NOTES:+
+}$*"; }   # deferred boot lines (emitted after the reset block)
+	# one-time migration (the first 206 boot): the files that survive resets.
+	# Each copy is verified; ANY failure keeps the old tree.
+	mig_fail=""
 	if [ -d $OLD ] && [ "$M" != "$OLD" ]; then
 	    for f in keymap.txt iir dpll jit dith thd fps scrobble \
 	             nosysctl nodiag nodebug debug \
 	             scrobbler.log scrobbler.pending scrobbler-timeless.pending; do
-		[ -f "$OLD/$f" ] && cp -p "$OLD/$f" "$M/$f" 2>/dev/null
+		[ -f "$OLD/$f" ] || continue
+		if cp -p "$OLD/$f" "$M/$f" 2>/dev/null && cmp -s "$OLD/$f" "$M/$f"; then
+		    :
+		else
+		    mig_fail=1
+		    note "migrate: $f copy FAILED - $OLD kept for retry"
+		fi
 	    done
-	    rm -rf $OLD
-	    echo "$(date) migrated /data/mod -> $M (build 206 rename)" >> $M/boot.log
+	    if [ -z "$mig_fail" ]; then
+		rm -rf $OLD
+		note "migrated /data/mod -> $M (build 206 rename)"
+	    else
+		note "migration incomplete - $OLD kept for retry"
+	    fi
 	fi
 	# the SD-card adb boot flags (the card is mounted by S91, before us)
 	if [ -f /mnt/sd_0/adbon ]; then
 	    echo 1 > $M/adb
 	    rm -f /mnt/sd_0/adbon
-	    echo "$(date) adbon found on the SD card - adb enabled" >> $M/boot.log
+	    note "adbon found on the SD card - adb enabled"
 	    /sbin/adbserver.sh &
 	fi
 	if [ -f /mnt/sd_0/adboff ]; then
-	    killall adbserver.sh 2>/dev/null
+	    # 207 step 3: stop the service BY PIDFILE - the removed flag makes
+	    # both its loops self-exit (the watchdog within 5 s), killing adbd
+	    # unblocks the respawn loop's wait, and the lock pid gets a bounded
+	    # TERM wait (no kill -9 unless it ignored 3 s of it)
+	    rm -f $M/adb
 	    killall adbd 2>/dev/null
-	    rm -f $M/adb /mnt/sd_0/adboff
-	    echo "$(date) adboff found on the SD card - adb disabled" >> $M/boot.log
+	    p=$(dpsmod_lock_pid "$M/adb.lock")
+	    if [ -n "$p" ] && dpsmod_pid_alive "$p"; then
+		kill "$p" 2>/dev/null
+		dpsmod_wait_gone "$p" 30 || kill -9 "$p" 2>/dev/null
+		note "adboff: the adb service stopped (pid $p)"
+	    fi
+	    killall adbserver.sh 2>/dev/null	# belt and braces: a lockless stray
+	    rm -rf $M/adb.lock
+	    rm -f /mnt/sd_0/adboff
+	    note "adboff found on the SD card - adb disabled"
+	fi
+	# the SD-card disable recovery (207 step 5): "modon" clears the crash
+	# net (the player's disable + noscrobble) without adb - the same
+	# post-mount prep that consumes adbon/adboff
+	if [ -f /mnt/sd_0/modon ]; then
+	    rm -f $M/disable $M/noscrobble
+	    rm -f /mnt/sd_0/modon
+	    note "modon found on the SD card - the crash net cleared"
 	fi
 	# the SD mirror dir moves with the state dir: migrate a user keymap
+	# (verified copy - a masked cp failure no longer logs success)
 	if [ -f /mnt/sd_0/dpsmod/keymap.txt ] && [ ! -f /mnt/sd_0/.dpsmod/keymap.txt ]; then
 	    mkdir -p /mnt/sd_0/.dpsmod 2>/dev/null
-	    cp -p /mnt/sd_0/dpsmod/keymap.txt /mnt/sd_0/.dpsmod/ 2>/dev/null
-	    echo "$(date) SD keymap migrated out of the pre-206 dpsmod/ mirror" >> $M/boot.log
+	    if cp -p /mnt/sd_0/dpsmod/keymap.txt /mnt/sd_0/.dpsmod/ 2>/dev/null \
+	       && cmp -s /mnt/sd_0/dpsmod/keymap.txt /mnt/sd_0/.dpsmod/keymap.txt; then
+		note "SD keymap migrated out of the pre-206 dpsmod/ mirror"
+	    else
+		rm -f /mnt/sd_0/.dpsmod/keymap.txt
+		note "SD keymap migration FAILED (copy not verified) - the map stays in dpsmod/"
+	    fi
 	fi
 	# the pre-206 /mnt/sd_0/dpsmod dir itself is deliberately LEFT IN PLACE
 	# (owner's call, round 5): nothing has written to it since 206, so it is
@@ -191,16 +130,32 @@ case "$1" in
 	# the clutter bothers.
 	if [ "$(cat $M/ver 2>/dev/null)" != "$VER" ]; then
 		# old diagnostics only - scrobbler.log / *.pending (scrobble history) are kept
-		rm -f $M/disable $M/crashcount $M/results $M/diag.txt $M/stage
+		rm -f $M/disable $M/noscrobble $M/crashcount $M/results $M/diag.txt $M/stage
 		for f in "$M"/*.log; do [ "$f" = $M/scrobbler.log ] || rm -f "$f"; done
 		echo 7 > $M/mode
 		echo "done" > $M/stage
 		echo $VER > $M/ver
-		echo "$(date) mod version $VER installed (dpsmod 2.0.6; adb default-off)" >> $M/boot.log
+		note "mod version $VER installed (dpsmod 2.1.0; adb default-off; keymapd)"
 		sync
 	fi
 	if [ ! -f $M/nosysctl ]; then
 		echo 1024 > /proc/sys/vm/min_free_kbytes 2>/dev/null
+	fi
+	# 207 (the pair flip): the keymap daemon, before the player
+	# (S92_03 sorts after S92_00 - the grab must be held before the
+	# player's input scan).  /usr/bin/keymapd exits on its own for every
+	# missing precondition, so the start line is unconditional unless the
+	# user opted out with nomapd.
+	if [ -x /usr/bin/keymapd ] && [ ! -f "$M/nomapd" ]; then
+		/usr/bin/keymapd &
+		note "keymapd started (pid $!)"
+	fi
+	# the deferred boot lines - AFTER the reset block, so the evidence of
+	# what this boot did survives even the boot that performs the reset
+	if [ -n "$NOTES" ]; then
+		printf '%s\n' "$NOTES" | while IFS= read -r line; do
+			[ -n "$line" ] && dpsmod_log "$line"
+		done
 	fi
 	;;
 esac

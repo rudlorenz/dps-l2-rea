@@ -44,6 +44,8 @@ ap.add_argument("--dump-test", required=True, help="dump built with MODDIR+TESTN
 ap.add_argument("--dump-prod", required=True, help="dump built with MODDIR only (production TESTNODE)")
 ap.add_argument("--work", required=True)
 ap.add_argument("--trace", default=TRACE)
+ap.add_argument("--inc", default=os.path.join(os.path.dirname(TRACE), "fir_tables.inc"),
+                help="the GENERATED stage-1 tables include (207 §10.2; nix passes it explicitly - the trace file is a bare store path there)")
 ap.add_argument("--dash", default="dash")
 args = ap.parse_args()
 
@@ -133,7 +135,10 @@ def run_dash_script(scratch, script, node, amixer_log):
     return seq, 0
 
 
+# 207 (§10.2, emit -> include): the six stage-1 tables live in the GENERATED
+# include next to the TU - parse BOTH (the TU keeps fir_stage2).
 tables = c_tables(args.trace)
+tables.update(c_tables(args.inc))
 work = os.path.abspath(args.work)
 mod1, mod2 = os.path.join(work, "firmod_test"), os.path.join(work, "firmod_prod")
 
@@ -150,7 +155,7 @@ print("== the script text ==")
 for i in range(7):
     st = open(os.path.join(mod1, f"fir_{i}.sh")).read()
     sp = open(os.path.join(mod2, f"fir_{i}.sh")).read()
-    if st.startswith("#!/bin/sh\n# libdpsmod build 206r4: FIR personality apply"):
+    if st.startswith("#!/bin/sh\n# libdpsmod build 207: FIR personality apply"):
         ok(f"{NAMES[i]}: the script header carries the build marker") if i == 0 else None
     else:
         fail(f"{NAMES[i]}: script header wrong")
@@ -189,7 +194,7 @@ for i in range(7):
     # Filter' are SHELL syntax - the stub receives the name as ONE argv
     # word, which is exactly what the real amixer cset parses
     lines = open(amixer_log).read().splitlines()
-    # VER 52 (§29.13, the pre-flash review): the dump stub reports the
+    # VER 52 (report §29.13): the dump stub reports the
     # saved DF shape = 4 (Apodizing -> mixer 4), so STANDARD closes with
     # the saved shape cset and THEN the IIR cave (9 + the stock-default
     # IIR 50 kHz = 10); a PERSONALITY keeps the single IIR-cave close

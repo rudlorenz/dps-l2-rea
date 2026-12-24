@@ -37,54 +37,39 @@ patched word is checked against the expected V1.3 original first.
 
 usage: patch_kernel_v13.py <V1.3 UIMAGE.BIN> <out UIMAGE.BIN> [--no-nos]
 """
-import struct, sys, zlib, gzip, time
+import struct, sys
+
+# 207: the MIPS32 mini-assembler, the label assembler, the
+# group model and the verify-then-write kernel I/O live in the SHARED
+# engine (kernel_patch.py) - one copy for every ES9038PRO driver patcher;
+# the Phase-3 FIR_KTXN group extends this descriptor set.  The hunks and
+# the cave programs below are UNCHANGED - only the scaffolding moved.
+from kernel_patch import PatchSet
 
 BASE = 0x80010000
 
-R = dict(zero=0, at=1, v0=2, v1=3, a0=4, a1=5, a2=6, a3=7, t0=8,
-         s0=16, s1=17, s2=18, s3=19, sp=29, ra=31)
+# the declarative patch set: every hunk/program below is tagged with its
+# feature group; a group toggle drops its words, anchors and cave span
+# TOGETHER (no dangling branch can survive - the engine checks it).
+ps = PatchSet(kernel='Ingenic X1000 ES9038PRO driver, DPS-L2 V1.3 kernel '
+                     '(L2-V1.3/update.upt 2021-06-04, Linux-3.10.14 MIPS gzip)',
+              base=BASE)
+ps.declare('IIR_47K')                                   # fix 0 (+0b word)
+ps.declare('SETTINGS_V1')                               # fixes 8/9 (DPLL Off, A2l defaults)
+ps.declare('VOL_RAMP')                                  # fix 6
+ps.declare('DSD_FMT')                                   # fixes 2/3/4
+ps.declare('FIX1')                                      # fix 1 (DPLL serial bandwidth)
+ps.declare('MERGE13')                                   # 0b (the reg-7/13 merge cave)
+ps.declare('IIRAPPLY')                                  # 5b (Digital Filter 9..12 = IIR bw)
+ps.declare('DPLL_GET')                                  # 10 (Set Dpll readback)
+ps.declare('NOS', requires=('IIRAPPLY',))               # 5 (the NOS entry branches :iir9)
+ps.declare('FIR_KTXN', default_off=True)                # 7b (Phase 3 §5 step 2, the
+                                                        # staging-buffer prototype;
+                                                        # --fir-ktxn enables)
+ps.declare('HBC2500_PROOF', default_off=True)           # 7 (probe-only, never a release group)
+P = ps.P
+W = ps.W
 
-def I(op, rs, rt, imm):  return (op << 26) | (R[rs] << 21) | (R[rt] << 16) | (imm & 0xFFFF)
-def br(op, rs, rt, pc, tgt):
-    off = (tgt - (pc + 4)) >> 2
-    assert -0x8000 <= off < 0x8000, f'branch at {pc:#x} -> {tgt:#x} out of range'
-    return I(op, rs, rt, off)
-def regimm(rt_code, rs, pc, tgt):
-    off = (tgt - (pc + 4)) >> 2
-    assert -0x8000 <= off < 0x8000, f'branch at {pc:#x} -> {tgt:#x} out of range'
-    return (1 << 26) | (R[rs] << 21) | (rt_code << 16) | (off & 0xFFFF)
-def J(op, pc, tgt):
-    assert (pc + 4) >> 28 == tgt >> 28, 'j/jal outside the 256 MB segment'
-    return (op << 26) | ((tgt >> 2) & 0x3FFFFFF)
-def move(rd, rs):        return (R[rs] << 21) | (R[rd] << 11) | 0x21   # addu rd, rs, zero
-
-def ins(pc, kind, *a):
-    if kind == 'lb':    rt, imm, rs = a; return I(0x20, rs, rt, imm)
-    if kind == 'lbu':   rt, imm, rs = a; return I(0x24, rs, rt, imm)
-    if kind == 'sb':    rt, imm, rs = a; return I(0x28, rs, rt, imm)
-    if kind == 'lw':    rt, imm, rs = a; return I(0x23, rs, rt, imm)
-    if kind == 'sw':    rt, imm, rs = a; return I(0x2B, rs, rt, imm)
-    if kind == 'lui':   rt, imm = a;     return I(0x0F, 'zero', rt, imm)
-    if kind == 'addiu': rt, rs, imm = a; return I(0x09, rs, rt, imm)
-    if kind == 'andi':  rt, rs, imm = a; return I(0x0C, rs, rt, imm)
-    if kind == 'ori':   rt, rs, imm = a; return I(0x0D, rs, rt, imm)
-    if kind == 'li':    rt, imm = a;     return I(0x09, 'zero', rt, imm)
-    if kind == 'sltiu': rt, rs, imm = a; return I(0x0B, rs, rt, imm)
-    if kind == 'or':    rd, rs, rt = a;  return (R[rs] << 21) | (R[rt] << 16) | (R[rd] << 11) | 0x25
-    if kind == 'bne':   rs, rt, t = a;   return br(5, rs, rt, pc, t)
-    if kind == 'bnez':  rs, t = a;       return br(5, rs, 'zero', pc, t)
-    if kind == 'beqz':  rs, t = a;       return br(4, rs, 'zero', pc, t)
-    if kind == 'b':     (t,) = a;        return br(4, 'zero', 'zero', pc, t)
-    if kind == 'bgez':  rs, t = a;       return regimm(1, rs, pc, t)
-    if kind == 'bltz':  rs, t = a;       return regimm(0, rs, pc, t)
-    if kind == 'jal':   (t,) = a;        return J(3, pc, t)
-    if kind == 'j':     (t,) = a;        return J(2, pc, t)
-    if kind == 'move':  rd, rs = a;      return move(rd, rs)
-    if kind == 'nop':   return 0
-    if kind == 'beq':   rs, rt, t = a;   return br(4, rs, rt, pc, t)
-    if kind == 'sll':   rt, rd, sa = a;  return (R[rt] << 16) | (R[rd] << 11) | (sa << 6)
-    if kind == 'jr':    (rs,) = a;       return (R[rs] << 21) | 0x08
-    raise ValueError(kind)
 
 # ---- V1.3 addresses ------------------------------------------------------------
 I2C_WRITE = 0x802E50CC   # i2c_smbus_write_i2c_block_data   (V1.1: 0x802e508c)
@@ -106,14 +91,12 @@ CAVE_END  = 0x803D6000
 CAVE_BUF  = 0x803D5F00   # 1-byte I2C buffer in the same padding (never the reg cache!)
 REGCACHE  = 0x804EE430   # 24 x {u32 reg, u32 val}: regs 0..23 only
 
-# (address, expected original word, new word)
-PATCHES = []
-def P(addr, orig, *new):
-    PATCHES.append((addr, orig, ins(addr, *new)))
-def W(addr, orig, word):
-    PATCHES.append((addr, orig, word))
+# the hunks: each section sets its group first (ps.in_group); P/W record
+# against it.  group=None (the default) = unconditional - used for the
+# always-verified stock anchors below.
 
 # ---- 0. IIR 47.44k -----------------------------------------------------------------
+ps.in_group('IIR_47K')   # fix 0 (+ the 0b stream-start preserve word)
 W(REGCACHE + 7 * 8 + 4, 0x00000042, 0x00000040)
 W(0x8034BF44, 0x34420042, 0x34420040)          # FIR_EN(0): ori v0,v0,0x42 -> 0x40
 # ---- 0b. runtime IIR (dps-l2-rea): keep the cache iir bits at stream starts ---------
@@ -127,6 +110,7 @@ W(0x8034BF40, 0x3042001D, 0x3042001F)          # andi v0,v0,0x1d -> 0x1f (V1.1's
 # slot in the V1.1 driver - the patched word is not).  set_es9038_pcm_bandwidth
 # writes reg12 = (reg12 & 0x0F) | (value << 4) for rates < 2.826 MHz (all PCM);
 # DSD64+ keeps the driver's forced 0xE/0xF.
+ps.in_group('SETTINGS_V1')   # fix 8: DPLL "Off"
 W(0x8034CD94, 0x2C42000F, 0x2E020010)   # sltiu v0,v0,0xf -> sltiu v0,s0,0x10
 
 # ---- 9. dps-l2-rea settings_v1: A2l image defaults --------------------------------
@@ -134,6 +118,7 @@ W(0x8034CD94, 0x2C42000F, 0x2E020010)   # sltiu v0,v0,0xf -> sltiu v0,s0,0x10
 # them).  reg 7 is already 0x40 (fix 0).  A2l = DPLL bandwidth 1, jitter
 # eliminator ON, dither/THD as HiBy shipped (off) - the expA/C1-lineage values,
 # chosen by ear (204 ships the stock 0xFA/0xC0).
+ps.in_group('SETTINGS_V1')   # fix 9: the A2l image defaults
 W(REGCACHE + 12 * 8 + 4, 0x000000FA, 0x0000001A)   # reg12: dpll_bw_serial 15 -> 1
 W(REGCACHE + 13 * 8 + 4, 0x000000C0, 0x000000E0)   # reg13: jitterelim_en=1 -> 0xE0
 
@@ -145,12 +130,14 @@ W(REGCACHE + 13 * 8 + 4, 0x000000C0, 0x000000E0)   # reg13: jitterelim_en=1 -> 0
 # faded in / cut off.  Rate 6: 5.5 kdB/s @44.1k -> ~23 ms (still a ramp, no click).
 # Only written by the init loop from the cache (regs 1..23).
 VOL_RATE = 6
+ps.in_group('VOL_RAMP')   # fix 6: the faster soft-mute/volume ramp
 W(REGCACHE + 6 * 8 + 4, 0x0000004A, 0x48 | VOL_RATE)
 
 # ---- 2/3/4. set_es9038_pcm_dsd_fmt (V1.1 code + 0x3d4) -----------------------------
 FMT_DONE = 0x8034CAA0    # lw ra,44(sp) ... return s0
 FMT_ERR  = 0x8034CA3C    # lw v0,-19104(s1): debug-print path
 # PCM branch: clear DoP bypass (bit 7) only
+ps.in_group('DSD_FMT')   # fixes 2/3/4: set_es9038_pcm_dsd_fmt
 P(0x8034C9DC, 0x93A20010, 'lb',   'v0', 0x10, 'sp')
 P(0x8034C9E0, 0x14400003, 'bgez', 'v0', FMT_DONE)       # bit7 already 0 -> done
 P(0x8034C9E4, 0x8E44B564, 'move', 's0', 'zero')
@@ -185,21 +172,10 @@ P(0x8034CA8C, 0x3C04804A, 'lui',  'a0', 0x804A)
 P(0x8034CA90, 0x2484449C, 'addiu','a0', 'a0', 0x449C)   # "..._i2c_write2 %s err" (unchanged)
 
 # ---- code cave ---------------------------------------------------------------------
-def asm(start, prog):
-    """prog: list of (':label',) or (kind, *args); branch targets may be ':label' names."""
-    labels, pc = {}, start
-    for p in prog:
-        if p[0].startswith(':'): labels[p[0]] = pc
-        else: pc += 4
-    assert pc <= CAVE_BUF, 'cave code overlaps the I2C buffer'
-    pc = start
-    for p in prog:
-        if p[0].startswith(':'): continue
-        kind, *a = p
-        a = [labels.get(x, x) if isinstance(x, str) else x for x in a]
-        P(pc, 0, kind, *a)                              # cave must be zero
-        pc += 4
-    return labels
+# the label assembler + the cave emitter live in the engine (kernel_patch.py):
+# asm_cat() resolves labels across ALL enabled parts (NOS branches into
+# IIRAPPLY's :iir9), emit() records the words against each part's group.
+# The CAVE_BUF overlap assert moved to build() (it knows the total span).
 
 def delay200(tag):
     return [('li', 's0', 200), (tag,), ('jal', UDELAY), ('li', 'a0', 1000),
@@ -360,10 +336,631 @@ DPLL_GET = [
 # stays up and the 2500 keeps clocking.  The hbc3k_enabled state byte
 # (0x8058b844) stays 0, so suspend/resume no-op as on 2500-only hardware.
 def hbc2500_proof():
+    ps.in_group('HBC2500_PROOF')   # default_off; --hbc2500-proof enables it
     W(0x8035324C, 0x12020005, 0)            # beq s0,v0,+5 -> nop: the ID check never passes
     W(0x80353DB8, 0x8C990008, 0x00004421)   # lw t9,8(a0) -> move v0,zero (return 0)
     W(0x80353DBC, 0x00002821, 0x00000000)   # move a1,zero -> nop
     W(0x80353DC0, 0x03200008, 0x03E00008)   # jr t9 -> jr ra (sp-restore delay slot kept)
+    ps.in_group(None)
+
+# ---- 7b. FIR_KTXN (step 2, the staging-buffer prototype) ----------------
+# default_off: the full/shipped build is byte-identical; --fir-ktxn emits
+# the prototype group.  §33.2 (report): repointing both FIR loaders' in-
+# body lui+addiu at a kernel staging buffer is FOUR patch words - no cave;
+# §27.3 (report): the 0x80410274 gap (664 B, verified all-zero in BOTH
+# shipped kernels) hosts the block.  The staging copy carries the STOCK
+# table values, so the loaders read the same coefficients from the staging
+# home - BEHAVIOR-NEUTRAL.  The step-2 device milestone (a) stays
+# OPEN: confirm the region is writable under the kernel's own mapping
+# before the step-3 sysfs apply builds on it.
+FIR_KTXN_ABI      = 1
+FIR_KTXN_STAGING  = 0x80410274     # §27.3 gap; 576 B tables + 88 B reserved
+FIR_KTXN_GAP_LEN  = 664            #   for the step-3 mutex/status state
+FIR_S1_STOCK      = 0x8041d5a4     # stock stage-1 rodata table (128 words)
+FIR_S2_STOCK      = 0x8041d7b8     # stock stage-2 rodata table (16 words)
+FIR_S1_LOAD_LUI   = 0x8034bfe8     # lui   s4, 0x8042   (stage-1 loader)
+FIR_S1_LOAD_ADDIU = 0x8034bff4     # addiu s4, s4, -0x2a5c
+FIR_S2_LOAD_LUI   = 0x8034c13c     # lui   s4, 0x8042   (stage-2 loader)
+FIR_S2_LOAD_ADDIU = 0x8034c148     # addiu s4, s4, -0x2848
+
+def fir_ktxn_declare(target, k):
+    """declare the staging-buffer prototype against `target` (a PatchSet),
+    reading the STOCK tables from the decompressed kernel `k`.  Standalone
+    on purpose: the wall's synthetic battery drives it with a fake image
+    (tests/kernel_patch_check.py), the real patcher with the live kernel.
+    Returns the extra-manifest record (the FIR ABI + the staging hashes)."""
+    s1 = bytes(k[FIR_S1_STOCK - BASE:FIR_S1_STOCK - BASE + 128 * 4])
+    s2 = bytes(k[FIR_S2_STOCK - BASE:FIR_S2_STOCK - BASE + 16 * 4])
+    assert len(s1) == 512 and len(s2) == 64, 'the FIR tables did not read whole'
+    # the complete-footprint assert (the step-2 milestone (b)): the
+    # tables must fit the gap with the mutex/status slack still reserved
+    assert 512 + 64 <= FIR_KTXN_GAP_LEN - 88, 'the staging block overruns the gap'
+    # the lui+addiu composition must land EXACTLY on the staging home,
+    # with a positive addiu half (no sign-extension surprises)
+    s1_lo, s2_lo = FIR_KTXN_STAGING & 0xFFFF, (FIR_KTXN_STAGING + 512) & 0xFFFF
+    assert FIR_KTXN_STAGING >> 16 == 0x8041 and s1_lo < 0x8000 and s2_lo < 0x8000
+    assert ((FIR_KTXN_STAGING >> 16) << 16) | s1_lo == FIR_KTXN_STAGING
+    assert ((FIR_KTXN_STAGING >> 16) << 16) | s2_lo == FIR_KTXN_STAGING + 512
+    target.in_group('FIR_KTXN')
+    target.require_zero(FIR_KTXN_STAGING, FIR_KTXN_STAGING + FIR_KTXN_GAP_LEN)
+    target.data(FIR_KTXN_STAGING, s1)
+    target.data(FIR_KTXN_STAGING + 512, s2)
+    # the four repoint words - the §33.2 decode, anchored on the stock words
+    target.P(FIR_S1_LOAD_LUI,   0x3c148042, 'lui',   's4', 0x8041)
+    target.P(FIR_S1_LOAD_ADDIU, 0x2694d5a4, 'addiu', 's4', 's4', s1_lo)
+    target.P(FIR_S2_LOAD_LUI,   0x3c148042, 'lui',   's4', 0x8041)
+    target.P(FIR_S2_LOAD_ADDIU, 0x2694d7b8, 'addiu', 's4', 's4', s2_lo)
+    target.in_group(None)
+    import hashlib
+    return {
+        'fir_ktxn': {
+            'abi': FIR_KTXN_ABI,
+            'staging_vaddr': f'{FIR_KTXN_STAGING:#x}',
+            'stage1_staging_vaddr': f'{FIR_KTXN_STAGING:#x}',
+            'stage2_staging_vaddr': f'{FIR_KTXN_STAGING + 512:#x}',
+            'stage1_sha256': hashlib.sha256(s1).hexdigest(),
+            'stage2_sha256': hashlib.sha256(s2).hexdigest(),
+            'loader_repoints': [f'{a:#x}' for a in (FIR_S1_LOAD_LUI,
+                                                    FIR_S1_LOAD_ADDIU,
+                                                    FIR_S2_LOAD_LUI,
+                                                    FIR_S2_LOAD_ADDIU)],
+        },
+    }
+
+# ---- 7b step 3 (Phase 3 §5 step 3): the kernel FIR ABI, assembled ---------
+# The sysfs apply/status pair + the §33.3 driver mutex, all in descriptor
+# form.  Every address below is verified stock V1.3 evidence (kallsyms map
+# dps-l2/mod/V1.3_kallsyms.txt + the 2026-12-22 disassembly pass recorded in
+# the report §33.5):
+#   - the probe calls sysfs_create_file TWICE (0x8034b4d4 / 0x8034b4f0), the
+#     stock attrs (device_attribute, 16-B stride: name/mode/show/store) at
+#     0x804ee670; our probe hook retargets the FIRST call (kobj passes
+#     through in a0);
+#   - es9038_pro_i2c_write (0x8034b78c) and set_es9038_test (0x8034b51c)
+#     are SINGLE-EXIT functions - bounded entry/exit fences; every external
+#     control into i2c_write is a call to its entry (verified: no shared
+#     tails), so the fence funnels every .put's chip write;
+#   - the cache-gate flag (0x804ee4f0, 1 = writes flow) is written ONLY by
+#     set_es9038_pro_operateable (0x8034c26c) whose ONLY callers are FOUR
+#     jal sites (snd_probe's error path, es9038pro_initial, snd_output_put
+#     x2).  The lock/unlock pairing is NOT lexical (the output-0 switch
+#     path and the error path return with the gate CLEAR), so the gate can
+#     NEVER be a lock - fir_store CHECKS it under the driver mutex (an
+#     output-switch choreography in flight = -EBUSY, userspace retries per
+#     the §5 budget) and the four setter calls take the mutex briefly so a
+#     clear can never land mid-transaction;
+#   - Audio_FIR_Init (0x8034c250) = stage1+stage2 tail chain; the loaders
+#     (0x8034bfa4/0x8034c0f8) call the RAW i2c helper (0x802e50cc) directly,
+#     NOT the fenced i2c_write - our store can call them under the mutex
+#     with zero recursion;
+#   - Audio_FIR_Filter_Switch (0x8034bee8): arg!=0 = ENGAGE (cache[7]&0x1f,
+#     reg37<-5), arg==0 = DISENGAGE ((cache[7]&0x1d)|0x42, reg37<-0); its
+#     reg-7 write goes through the GATED i2c_write, so the fir_filter_put
+#     fence (0x8034bf8c) INLINES the body with the raw helper - one lock,
+#     zero recursion;
+#   - es9038_pro_i2c_read (0x8034bd84): (reg, byte*) -> the live chip
+#     read-back for the status (the kernel-side replacement of the mod's
+#     dmesg verify); it takes no lock and is not fenced (read-only paths).
+# LOCK ORDERING (§33.3): card control mutex -> driver mutex, never the
+# reverse.  Every fenced site runs under the card mutex (ALSAC .puts,
+# snd_output_put) or lock-free (sysfs) - nothing acquires the card mutex
+# while holding the driver mutex.
+# V1.3 ONLY: the 11-kernel/C1 variant needs its own address table (its
+# driver cluster sits at different addresses, e.g. i2c_write 0x8034b714).
+FIR_K_MUTEX_INIT   = 0x8005A120   # __mutex_init(lock, name, key)
+FIR_K_MUTEX_LOCK   = 0x803CF4EC   # mutex_lock(lock)
+FIR_K_MUTEX_UNLOCK = 0x803CF300   # mutex_unlock(lock)
+FIR_K_SYSFS_CREATE = 0x801231D0   # sysfs_create_file(kobj, attr)
+FIR_K_SNPRINTF     = 0x801E64B4   # snprintf(buf, size, fmt, ...)
+FIR_K_MSLEEP       = 0x80045174   # msleep(ms)
+FIR_K_I2C_WRAW     = 0x802E50CC   # i2c_smbus_write_i2c_block_data(c, reg, len, buf)
+FIR_K_I2C_READ     = 0x8034BD84   # es9038_pro_i2c_read(reg, byte*)
+FIR_K_STAGE1       = 0x8034BFA4   # Audio_Filter_stage1 (reads the staging home)
+FIR_K_STAGE2       = 0x8034C0F8   # Audio_Filter_stage2
+FIR_K_CACHE        = 0x804EE430   # the register cache: entry = 8 B, val at +4
+FIR_K_GATE         = 0x804EE4F0   # the cache-gate flag (1 = writes flow)
+FIR_K_CODEC        = 0x8058B564   # the i2c client pointer word
+FIR_K_STATE        = 0x803E0430   # §27.3 gap: 1020 B (state block)
+FIR_K_STATE_LEN    = 1020
+FIR_K_CODE_B       = 0x803E0DC8   # §27.3 gap: 872 B (show/hook/wrappers)
+FIR_K_CODE_B_LEN   = 872
+FIR_K_CODE_A       = 0x803FF934   # §27.3 gap: 1020 B (the store handler)
+FIR_K_CODE_A_LEN   = 1020
+FIR_K_TEST_ENTRY   = 0x8034B51C   # set_es9038_test: addiu sp,sp,-0x28
+FIR_K_TEST_EXIT    = 0x8034B784   # ... the single jr ra (delay: addiu sp,0x28)
+FIR_K_W_ENTRY      = 0x8034B78C   # es9038_pro_i2c_write: lui v0,0x804f
+FIR_K_W_EXIT       = 0x8034B828   # ... the single jr ra (delay: addiu sp,0x20)
+FIR_K_PROBE_JAL    = 0x8034B4D4   # the probe's 1st jal sysfs_create_file
+FIR_K_SWITCH_JAL   = 0x8034BF8C   # fir_filter_put's jal Audio_FIR_Filter_Switch
+FIR_K_GATE_CALLS   = (0x8035531C, 0x80355B4C, 0x80355C48, 0x80355EBC)
+FIR_K_ST_TEST      = 0x8034B524   # set_es9038_test +8  (the wrapper resume)
+FIR_K_ST_IW        = 0x8034B794   # i2c_write +8          (the wrapper resume)
+# the state block layout (relative to FIR_K_STATE):
+FIR_K_OFF_MUTEX    = 0x00   # 16 B: owner / wait_lock / wait_list
+FIR_K_OFF_ABI      = 0x20
+FIR_K_OFF_ACTIVE   = 0x24
+FIR_K_OFF_PERSON    = 0x28
+FIR_K_OFF_REG37     = 0x2C
+FIR_K_OFF_TCRC      = 0x30
+FIR_K_OFF_ERR       = 0x34
+FIR_K_OFF_VOLR      = 0x38
+FIR_K_OFF_GEN       = 0x3C
+FIR_K_OFF_SAVED     = 0x40   # u32[8]: the volume save area
+FIR_K_OFF_ATTR_A    = 0x60   # struct device_attribute (16 B): fir_apply
+FIR_K_OFF_ATTR_S    = 0x70   # ... fir_status
+FIR_K_OFF_NAMES     = 0x80   # "fir_apply\0" / "fir_status\0"
+FIR_K_OFF_FMT       = 0x98   # the 8 show format strings
+FIR_K_OFF_STOCK1    = 0x110  # the kernel's stock stage-1 copy (REVERT source)
+FIR_K_OFF_STOCK2    = 0x310  # ... stage-2
+FIR_K_OFF_TAILCODE  = 0x350  # the two small stubs ride the blob's tail:
+                             # 0x803e0780.., 172 B free before the gap end
+FIR_K_FMTS = ('abi=%d\n', 'active=%d\n', 'personality_id=%d\n', 'reg37=%d\n',
+              'table_crc=%u\n', 'last_error=%d\n', 'volumes_restored=%d\n',
+              'generation=%d\n')
+# (field offset, format-string offset) pairs, in show order
+FIR_K_SHOW_FIELDS = ((FIR_K_OFF_ABI,    0x98), (FIR_K_OFF_ACTIVE, 0xA0),
+                     (FIR_K_OFF_PERSON, 0xAB), (FIR_K_OFF_REG37,  0xBE),
+                     (FIR_K_OFF_TCRC,   0xC8), (FIR_K_OFF_ERR,    0xD6),
+                     (FIR_K_OFF_VOLR,   0xE5), (FIR_K_OFF_GEN,     0xFA))
+
+
+def _fir_store_prog():
+    return [
+        # ssize_t fir_store(dev a0, attr a1, buf a2, count a3): the whole
+        # record in ONE write (the stock set_es9038_test proves buf=a2 /
+        # count=a3).  Validation failure = the WRITE fails (nothing ran);
+        # a landed write's verdict is in fir_status.  s4 carries the decoded
+        # flags (1 APPLY / 2 REVERT), s5 the i2c client, s6 the state base -
+        # the delay slots fold the compare constants where they can.
+        (':fir_store',),
+        ('addiu', 'sp', 'sp', -0x40),
+        ('sw', 'ra', 0x3c, 'sp'), ('sw', 's0', 0x38, 'sp'),
+        ('sw', 's2', 0x30, 'sp'), ('sw', 's3', 0x2c, 'sp'),
+        ('sw', 's4', 0x28, 'sp'), ('sw', 's5', 0x24, 'sp'),
+        ('sw', 's6', 0x20, 'sp'),
+        ('move', 's0', 'a2'),                  # the record (count is 600,
+        ('lui', 's6', 0x803E),                 # validated, so no s1 needed)
+        ('addiu', 's6', 's6', 0x430),          # the state/mutex base
+        ('li', 'v0', 600),                     # sizeof(struct dpsmod_fir_req)
+        ('bne', 'a3', 'v0', ':einval'), ('nop',),
+        ('lw', 'v1', 0, 's0'),                 # magic
+        ('lui', 'v0', 0x4446), ('addiu', 'v0', 'v0', 0x4952),
+        ('bne', 'v1', 'v0', ':einval'), ('nop',),
+        ('lw', 'v1', 4, 's0'),                  # abi | flags<<16: both valid
+        ('lui', 'v0', 0x0001), ('addiu', 'v0', 'v0', 1),    # words encode
+        ('beq', 'v1', 'v0', ':is_apply'), ('li', 's4', 1),   # exactly the two
+        ('lui', 'v0', 0x0002), ('addiu', 'v0', 'v0', 1),    # legal flag
+        ('beq', 'v1', 'v0', ':is_revert'), ('li', 's4', 2), # values
+        ('b', ':einval'), ('nop',),
+        (':is_revert',),
+        ('lw', 't0', 20, 's0'),                 # personality_id must be 0
+        ('bnez', 't0', ':einval'), ('nop',),
+        ('b', ':have_flag'), ('nop',),
+        (':is_apply',),
+        ('lw', 'v0', 8, 's0'), ('li', 'v1', 128),
+        ('bne', 'v0', 'v1', ':einval'), ('nop',),
+        ('lw', 'v0', 12, 's0'), ('li', 'v1', 16),
+        ('bne', 'v0', 'v1', ':einval'), ('nop',),
+        ('lw', 't0', 20, 's0'),                 # personality_id: 1..6
+        ('bltz', 't0', ':einval'), ('nop',),
+        ('sltiu', 't0', 't0', 7), ('beqz', 't0', ':einval'), ('nop',),
+        # crc32 over stage1||stage2 (592 bytes at record+24), bitwise - the
+        # same running form the userspace backend and the fake model use
+        ('move', 't2', 's0'), ('addiu', 't2', 't2', 24),
+        ('li', 't3', 592), ('li', 'v0', 0xFFFFFFFF),
+        (':crc_loop',),
+        ('beqz', 't3', ':crc_done'), ('nop',),
+        ('lbu', 't4', 0, 't2'), ('xor', 'v0', 'v0', 't4'),
+        ('li', 't5', 8),
+        (':crc_bit',),
+        ('andi', 't6', 'v0', 1), ('srl', 'v0', 'v0', 1),
+        ('beqz', 't6', ':crc_nobit'), ('nop',),
+        ('lui', 't6', 0xEDB8), ('ori', 't6', 't6', 0x8320),
+        ('xor', 'v0', 'v0', 't6'),
+        (':crc_nobit',),
+        ('addiu', 't5', 't5', -1), ('bnez', 't5', ':crc_bit'), ('nop',),
+        ('addiu', 't2', 't2', 1),
+        ('b', ':crc_loop'), ('addiu', 't3', 't3', -1),
+        (':crc_done',),
+        ('li', 't6', -1), ('xor', 'v0', 'v0', 't6'),   # v0 = ~crc
+        ('lw', 't0', 16, 's0'), ('bne', 'v0', 't0', ':ebadmsg'), ('nop',),
+        (':have_flag',),
+        # ---- the transaction: the driver mutex is held from here to the
+        # status commit; everything below is serialized against every
+        # .put chip write, the gate writes, and the debug node ----
+        ('move', 'a0', 's6'), ('jal', FIR_K_MUTEX_LOCK), ('nop',),
+        ('lui', 't0', 0x804F), ('lw', 't0', -0x1B10, 't0'),   # the gate
+        ('bnez', 't0', ':gate_ok'), ('nop',),
+        ('li', 't1', -16), ('sw', 't1', FIR_K_OFF_ERR, 's6'),   # -EBUSY: an
+        ('move', 'a0', 's6'), ('jal', FIR_K_MUTEX_UNLOCK), ('nop',),  # output
+        ('li', 'v0', -16), ('b', ':out'), ('nop',),      # switch owns it
+        (':gate_ok',),
+        ('lui', 't0', 0x8059), ('lw', 's5', -0x4A9C, 't0'),   # the client
+        ('lui', 's3', 0x804E), ('addiu', 's3', 's3', -0x1BD0),  # the cache
+        ('li', 't6', 0),                        # the volume phase: 0 = mute
+        ('li', 's2', 16),
+        (':vol_loop',),                         # one loop, two phases: the
+        # mute pass saves every cache value then writes 0xFF raw; the
+        # restore pass writes the saved values back (the mod's cave
+        # discipline - the driver cache is never muted)
+        ('lui', 't4', 0x803E),
+        ('addiu', 't4', 't4', FIR_K_OFF_SAVED),
+        ('addiu', 't5', 's2', -16), ('sll', 't5', 't5', 2),
+        ('addu', 't4', 't4', 't5'),              # t4 = &saved[reg-16]
+        ('bnez', 't6', ':vol_restore'), ('nop',),
+        ('sll', 's2', 't1', 3), ('addu', 't2', 's3', 't1'),
+        ('lw', 't3', 4, 't2'), ('sw', 't3', 0, 't4'),
+        ('li', 't1', 0xFF), ('b', ':vol_write'), ('nop',),
+        (':vol_restore',),
+        ('lw', 't1', 0, 't4'),
+        (':vol_write',),
+        ('move', 'a0', 's5'), ('move', 'a1', 's2'),
+        ('addiu', 'a2', 'zero', 1), ('addiu', 'a3', 'sp', 0x10),
+        ('sb', 't1', 0x10, 'sp'),
+        ('jal', FIR_K_I2C_WRAW), ('nop',),
+        ('addiu', 's2', 's2', 1), ('li', 't0', 24),
+        ('bne', 's2', 't0', ':vol_loop'), ('nop',),
+        ('bnez', 't6', ':vol_after'), ('nop',),   # the restore pass is done
+        # copy 144 words into the staging home: APPLY from the record,
+        # REVERT from the kernel's own stock copy
+        ('li', 't1', 2), ('bne', 's4', 't1', ':src_apply'), ('nop',),
+        ('lui', 't3', 0x803E),
+        ('addiu', 't3', 't3', FIR_K_OFF_STOCK1),
+        ('b', ':do_copy'), ('nop',),
+        (':src_apply',),
+        ('addiu', 't3', 's0', 24),
+        (':do_copy',),
+        ('lui', 't2', 0x8041), ('addiu', 't2', 't2', 0x274),
+        ('li', 't4', 144),
+        (':copy_loop',),
+        ('lw', 't5', 0, 't3'), ('sw', 't5', 0, 't2'),
+        ('addiu', 't3', 't3', 4), ('addiu', 't2', 't2', 4),
+        ('addiu', 't4', 't4', -1), ('bnez', 't4', ':copy_loop'), ('nop',),
+        ('jal', FIR_K_STAGE1), ('nop',),       # the loaders read the staging
+        ('jal', FIR_K_STAGE2), ('nop',),       # home (the step-2 repoints)
+        # engage / disengage: Audio_FIR_Filter_Switch's exact semantics,
+        # inlined with the raw helper (zero recursion through the fence)
+        ('lw', 't1', 0x3C, 's3'),              # cache[7].val
+        ('li', 't2', 2), ('bne', 's4', 't2', ':reg7_engage'), ('nop',),
+        ('andi', 't1', 't1', 0x1D), ('ori', 't1', 't1', 0x42),
+        ('b', ':reg7_go'), ('nop',),
+        (':reg7_engage',),
+        ('andi', 't1', 't1', 0x1F),
+        (':reg7_go',),
+        ('sw', 't1', 0x3C, 's3'),               # the cache stays coherent
+        ('move', 'a0', 's5'), ('addiu', 'a1', 'zero', 7),
+        ('addiu', 'a2', 'zero', 1), ('addiu', 'a3', 'sp', 0x10),
+        ('sb', 't1', 0x10, 'sp'),
+        ('jal', FIR_K_I2C_WRAW), ('nop',),
+        ('li', 't2', 2), ('beq', 's4', 't2', ':reg37_zero'), ('li', 't2', 5),
+        ('b', ':reg37_go'), ('nop',),
+        (':reg37_zero',),
+        ('li', 't2', 0),
+        (':reg37_go',),
+        ('move', 'a0', 's5'), ('addiu', 'a1', 'zero', 37),
+        ('addiu', 'a2', 'zero', 1), ('addiu', 'a3', 'sp', 0x10),
+        ('sb', 't2', 0x10, 'sp'),
+        ('jal', FIR_K_I2C_WRAW), ('nop',),
+        ('li', 'a0', 10), ('jal', FIR_K_MSLEEP), ('nop',),  # the engage settle
+        # (the stock digital_filter_put busy-waits ~200 ms after its reg-7
+        # write; 10 ms of real sleep is the same discipline, schedulable)
+        # the live reg-37 read-back: fir_status reports the CHIP, not the
+        # intent (the kernel-side replacement of the mod's dmesg verify)
+        ('addiu', 'a0', 'zero', 37), ('addiu', 'a1', 'sp', 0x14),
+        ('jal', FIR_K_I2C_READ), ('nop',),
+        ('blez', 'v0', ':rb_none'), ('nop',),
+        ('lbu', 't2', 0x14, 'sp'), ('b', ':rb_done'), ('nop',),
+        (':rb_none',),
+        ('li', 't2', 0xFF),                    # 0xFF = the read failed
+        (':rb_done',),
+        ('li', 't6', 1), ('li', 's2', 16),    # the volume phase: 1 = restore
+        ('b', ':vol_loop'), ('nop',),
+        (':vol_after',),
+        # ---- the status commit ----
+        ('lw', 't1', FIR_K_OFF_GEN, 's6'), ('addiu', 't1', 't1', 1),
+        ('sw', 't1', FIR_K_OFF_GEN, 's6'),
+        ('li', 't1', 1), ('sw', 't1', FIR_K_OFF_VOLR, 's6'),
+        ('sw', 'zero', FIR_K_OFF_ERR, 's6'),
+        ('li', 't3', 2), ('bne', 's4', 't3', ':st_apply'), ('nop',),
+        ('sw', 'zero', FIR_K_OFF_ACTIVE, 's6'),      # REVERT
+        ('sw', 'zero', FIR_K_OFF_PERSON, 's6'),
+        ('sw', 'zero', FIR_K_OFF_TCRC, 's6'),
+        ('b', ':st_reg37'), ('li', 't1', 0),
+        (':st_apply',),
+        ('lw', 't1', 20, 's0'), ('li', 't3', 1),
+        ('sw', 't3', FIR_K_OFF_ACTIVE, 's6'),
+        ('sw', 't1', FIR_K_OFF_PERSON, 's6'),
+        ('lw', 't1', 16, 's0'), ('sw', 't1', FIR_K_OFF_TCRC, 's6'),
+        ('li', 't1', 5),
+        (':st_reg37',),                       # t1 = commanded, t2 = live/0xFF
+        ('li', 't3', 0xFF), ('bne', 't2', 't3', ':st_k'), ('nop',),
+        ('move', 't2', 't1'),                 # unreadable: report commanded,
+        ('li', 't3', -5), ('sw', 't3', FIR_K_OFF_ERR, 's6'),  # degraded trust
+        (':st_k',),
+        ('sw', 't2', FIR_K_OFF_REG37, 's6'),
+        ('beq', 't2', 't1', ':st_done'), ('nop',),
+        ('li', 't3', -5), ('sw', 't3', FIR_K_OFF_ERR, 's6'),  # contradicted
+        ('li', 't3', 2), ('bne', 's4', 't3', ':st_bad'), ('nop',),
+        ('b', ':st_done'), ('nop',),                       # REVERT mismatch
+        (':st_bad',),
+        ('sw', 'zero', FIR_K_OFF_ACTIVE, 's6'),  # the chip never engaged
+        ('sw', 'zero', FIR_K_OFF_PERSON, 's6'),
+        ('sw', 'zero', FIR_K_OFF_TCRC, 's6'),
+        (':st_done',),
+        ('move', 'a0', 's6'), ('jal', FIR_K_MUTEX_UNLOCK), ('nop',),
+        ('li', 'v0', 600), ('b', ':out'), ('nop',),   # the whole record
+        (':einval',),
+        ('li', 'v0', -22), ('b', ':out'), ('nop',),
+        (':ebadmsg',),
+        ('li', 'v0', -74), ('b', ':out'), ('nop',),
+        (':out',),
+        ('lw', 'ra', 0x3c, 'sp'), ('lw', 's6', 0x20, 'sp'),
+        ('lw', 's5', 0x24, 'sp'), ('lw', 's4', 0x28, 'sp'),
+        ('lw', 's3', 0x2c, 'sp'), ('lw', 's2', 0x30, 'sp'),
+        ('lw', 's0', 0x38, 'sp'),
+        ('jr', 'ra'), ('addiu', 'sp', 'sp', 0x40),
+    ]
+
+
+def _fir_show_prog():
+    prog = [
+        # ssize_t fir_show(dev a0, attr a1, buf a2): the status snapshot,
+        # one key=value per line, read under the mutex (a consistent view)
+        (':fir_show',),
+        ('addiu', 'sp', 'sp', -0x20),
+        ('sw', 'ra', 0x1c, 'sp'), ('sw', 's0', 0x18, 'sp'),
+        ('sw', 's1', 0x14, 'sp'), ('sw', 's2', 0x10, 'sp'),
+        ('move', 's0', 'a2'), ('move', 's1', 'zero'),
+        ('lui', 'a0', 0x803E), ('addiu', 'a0', 'a0', 0x430),
+        ('jal', FIR_K_MUTEX_LOCK), ('nop',),
+        ('lui', 's2', 0x803E), ('addiu', 's2', 's2', 0x430),
+    ]
+    for foff, fmt_off in FIR_K_SHOW_FIELDS:
+        prog += [
+            ('lw', 'a3', foff, 's2'),
+            ('lui', 'a2', 0x803E), ('addiu', 'a2', 'a2', fmt_off),
+            ('move', 'a0', 's0'), ('addu', 'a0', 'a0', 's1'),
+            ('li', 'a1', 0x1000), ('subu', 'a1', 'a1', 's1'),
+            ('jal', FIR_K_SNPRINTF), ('nop',),
+            ('addu', 's1', 's1', 'v0'),
+        ]
+    prog += [
+        ('move', 'a0', 's2'), ('jal', FIR_K_MUTEX_UNLOCK), ('nop',),
+        ('move', 'v0', 's1'),
+        ('lw', 'ra', 0x1c, 'sp'), ('lw', 's2', 0x10, 'sp'),
+        ('lw', 's1', 0x14, 'sp'), ('lw', 's0', 0x18, 'sp'),
+        ('jr', 'ra'), ('addiu', 'sp', 'sp', 0x20),
+    ]
+    return prog
+
+
+def _fir_probe_hook_prog():
+    return [
+        # the probe hook (the 0x8034b4d4 jal retargets here; the delay slot
+        # already composed a1 = the stock attr): init the mutex, create our
+        # two attrs, run the stock call unchanged, return ITS result
+        (':probe_hook',),
+        ('addiu', 'sp', 'sp', -0x18),
+        ('sw', 'ra', 0x14, 'sp'), ('sw', 's0', 0x10, 'sp'),
+        ('sw', 's1', 0xc, 'sp'),
+        ('move', 's0', 'a0'), ('move', 's1', 'a1'),
+        ('lui', 'a0', 0x803E), ('addiu', 'a0', 'a0', 0x430),
+        ('move', 'a1', 'zero'), ('move', 'a2', 'zero'),
+        ('jal', FIR_K_MUTEX_INIT), ('nop',),
+        ('move', 'a0', 's0'),
+        ('lui', 'a1', 0x803E),
+        ('addiu', 'a1', 'a1', FIR_K_OFF_ATTR_A),
+        ('jal', FIR_K_SYSFS_CREATE), ('nop',),
+        ('move', 'a0', 's0'),
+        ('lui', 'a1', 0x803E),
+        ('addiu', 'a1', 'a1', FIR_K_OFF_ATTR_S),
+        ('jal', FIR_K_SYSFS_CREATE), ('nop',),
+        ('move', 'a0', 's0'), ('move', 'a1', 's1'),
+        ('jal', FIR_K_SYSFS_CREATE), ('nop',),   # the stock call
+        ('lw', 'ra', 0x14, 'sp'), ('lw', 's1', 0xc, 'sp'),
+        ('lw', 's0', 0x10, 'sp'),
+        ('jr', 'ra'), ('addiu', 'sp', 'sp', 0x18),
+    ]
+
+
+def _fir_wrap_i2cw_prog():
+    return [
+        # es9038_pro_i2c_write's entry fence: the stock instr0 (lui v0,0x804f)
+        # is replaced by j :wrap_i2cw; the DELAY SLOT (addiu sp,sp,-0x20)
+        # already ran (the frame is allocated) - lock, replay instr0, resume
+        (':wrap_i2cw',),
+        ('addiu', 'sp', 'sp', -8), ('sw', 'ra', 4, 'sp'),
+        ('lui', 'a0', 0x803E), ('addiu', 'a0', 'a0', 0x430),
+        ('jal', FIR_K_MUTEX_LOCK), ('nop',),
+        ('lw', 'ra', 4, 'sp'), ('addiu', 'sp', 'sp', 8),
+        ('lui', 'v0', 0x804F),          # the replaced stock instr0
+        ('j', FIR_K_ST_IW), ('nop',),
+    ]
+
+
+def _fir_wrap_test_prog():
+    return [
+        # set_es9038_test's entry fence: the stock instr0 (addiu sp,sp,-0x28)
+        # is replaced by j :wrap_test; the DELAY SLOT (move v1,zero) already
+        # ran but mutex_lock clobbers v1 - replay BOTH, resume at +8
+        (':wrap_test',),
+        ('addiu', 'sp', 'sp', -8), ('sw', 'ra', 4, 'sp'),
+        ('lui', 'a0', 0x803E), ('addiu', 'a0', 'a0', 0x430),
+        ('jal', FIR_K_MUTEX_LOCK), ('nop',),
+        ('lw', 'ra', 4, 'sp'), ('addiu', 'sp', 'sp', 8),
+        ('addiu', 'sp', 'sp', -0x28),   # the replaced stock instr0
+        ('move', 'v1', 'zero'),         # the stock instr1, replayed
+        ('j', FIR_K_ST_TEST), ('nop',),
+    ]
+
+
+def _fir_wrap_switch_prog():
+    return [
+        # fir_filter_put's jal Audio_FIR_Filter_Switch retargets here: the
+        # switch's exact body under the driver mutex, its reg-7 write via
+        # the RAW helper (the stock body's i2c_write is now fenced - one
+        # lock, zero recursion).  The stock debug print is dropped.
+        (':wrap_switch',),
+        ('addiu', 'sp', 'sp', -0x10), ('sw', 'ra', 0xc, 'sp'),
+        ('sw', 'a0', 8, 'sp'),
+        ('lui', 'a0', 0x803E), ('addiu', 'a0', 'a0', 0x430),
+        ('jal', FIR_K_MUTEX_LOCK), ('nop',),
+        ('lui', 't0', 0x804F), ('lw', 't0', -0x1B10, 't0'),   # the gate
+        ('beqz', 't0', ':sw_skip'), ('nop',),   # clear: i2c_write no-ops
+        ('lui', 'v1', 0x804E), ('addiu', 'v1', 'v1', -0x1BD0),
+        ('lw', 'v0', 0x3C, 'v1'),               # cache[7].val
+        ('lw', 't1', 8, 'sp'),                  # the switch argument
+        ('beqz', 't1', ':sw_dis'), ('nop',),
+        ('andi', 'v0', 'v0', 0x1F), ('li', 't2', 5),
+        ('b', ':sw_go'), ('nop',),
+        (':sw_dis',),
+        ('andi', 'v0', 'v0', 0x1D), ('ori', 'v0', 'v0', 0x42),
+        ('li', 't2', 0),
+        (':sw_go',),
+        ('sw', 'v0', 0x3C, 'v1'),
+        ('lui', 't0', 0x8059), ('lw', 'a0', -0x4A9C, 't0'),
+        ('addiu', 'a1', 'zero', 7), ('addiu', 'a2', 'zero', 1),
+        ('addiu', 'a3', 'sp', 4), ('sb', 'v0', 4, 'sp'),
+        ('jal', FIR_K_I2C_WRAW), ('nop',),
+        ('lui', 't0', 0x8059), ('lw', 'a0', -0x4A9C, 't0'),
+        ('addiu', 'a1', 'zero', 37), ('addiu', 'a2', 'zero', 1),
+        ('addiu', 'a3', 'sp', 4), ('sb', 't2', 4, 'sp'),
+        ('jal', FIR_K_I2C_WRAW), ('nop',),
+        (':sw_skip',),
+        ('lui', 'a0', 0x803E), ('addiu', 'a0', 'a0', 0x430),
+        ('jal', FIR_K_MUTEX_UNLOCK), ('nop',),
+        ('move', 'v0', 'zero'),
+        ('lw', 'ra', 0xc, 'sp'), ('addiu', 'sp', 'sp', 0x10),
+        ('jr', 'ra'), ('nop',),
+    ]
+
+
+def fir_ktxn_declare_step3(target, k):
+    """declare the §5 step-3 hunks (sysfs apply/status + the §33.3 driver
+    mutex + the fence words) against `target`, reading the STOCK tables and
+    verifying the §27.3 gap emptiness from the decompressed kernel `k`.
+    Returns the step-3 manifest record.  V1.3-only."""
+    import struct as _s
+    target.in_group('FIR_KTXN')
+    # the three homes must be pristine (§27.3: verified-dead zero regions)
+    target.require_zero(FIR_K_STATE, FIR_K_STATE + FIR_K_STATE_LEN)
+    target.require_zero(FIR_K_CODE_B, FIR_K_CODE_B + FIR_K_CODE_B_LEN)
+    target.require_zero(FIR_K_CODE_A, FIR_K_CODE_A + FIR_K_CODE_A_LEN)
+    # ---- the code blocks (labels first: the fence words + the attr
+    # structs reference them).  Layout: the store handler fills code A;
+    # the show/probe/wrappers fill code B; the two small stubs ride the
+    # state block's tail (the blob ends at +0x350, 172 B free) ----
+    La = target.asm(FIR_K_CODE_A, _fir_store_prog())
+    Ls = target.asm(FIR_K_STATE + FIR_K_OFF_TAILCODE, [
+        # the shared exit stub: reached via j from both fenced epilogues
+        # (their delay slots already restored sp); ra = the caller's
+        (':stub_unlock',),
+        ('addiu', 'sp', 'sp', -8), ('sw', 'ra', 4, 'sp'),
+        ('lui', 'a0', 0x803E), ('addiu', 'a0', 'a0', 0x430),
+        ('jal', FIR_K_MUTEX_UNLOCK), ('nop',),
+        ('lw', 'ra', 4, 'sp'), ('addiu', 'sp', 'sp', 8),
+        ('jr', 'ra'), ('nop',),
+        # the gate setter: the four stock jal sites retarget here; the
+        # flag write is serialized against fir_store's gate check (a gate
+        # clear can never land mid-transaction)
+        (':gatestub',),
+        ('addiu', 'sp', 'sp', -8), ('sw', 'ra', 4, 'sp'),
+        ('sw', 'a0', 0, 'sp'),
+        ('lui', 'a0', 0x803E), ('addiu', 'a0', 'a0', 0x430),
+        ('jal', FIR_K_MUTEX_LOCK), ('nop',),
+        ('lw', 't0', 0, 'sp'), ('lui', 't1', 0x804F),
+        ('sw', 't0', -0x1B10, 't1'),
+        ('lui', 'a0', 0x803E), ('addiu', 'a0', 'a0', 0x430),
+        ('jal', FIR_K_MUTEX_UNLOCK), ('nop',),
+        ('lw', 'ra', 4, 'sp'), ('addiu', 'sp', 'sp', 8),
+        ('jr', 'ra'), ('nop',),
+    ])
+    Lb = target.asm(FIR_K_CODE_B,
+                       _fir_show_prog() + _fir_probe_hook_prog() +
+                       _fir_wrap_i2cw_prog() + _fir_wrap_test_prog() +
+                       _fir_wrap_switch_prog())
+    # the layout fits (the engine emits blindly - assert the budgets)
+    assert Ls[':gatestub'] + 18 * 4 <= FIR_K_STATE + FIR_K_STATE_LEN, \
+        'the state-tail stubs overran the state gap'
+    assert (Lb[':wrap_switch'] + len(_fir_wrap_switch_prog()) * 4
+            <= FIR_K_CODE_B + FIR_K_CODE_B_LEN), 'code B overran its gap'
+    assert (La[':fir_store'] + len([p for p in _fir_store_prog()
+                                    if not p[0].startswith(':')]) * 4
+            <= FIR_K_CODE_A + FIR_K_CODE_A_LEN), 'the store handler overran code A'
+    # ---- the state block (data) ----
+    st = bytearray(FIR_K_STATE_LEN)
+    # struct mutex (kernel 3.0, 32-bit): owner, wait_lock, wait_list{self}
+    _s.pack_into('<I', st, FIR_K_OFF_MUTEX + 0, 0)
+    _s.pack_into('<I', st, FIR_K_OFF_MUTEX + 4, 0)
+    _s.pack_into('<II', st, FIR_K_OFF_MUTEX + 8,
+                 FIR_K_STATE + FIR_K_OFF_MUTEX + 8,
+                 FIR_K_STATE + FIR_K_OFF_MUTEX + 8)
+    _s.pack_into('<I', st, FIR_K_OFF_ABI, 1)
+    # the two device_attribute structs (the stock 0x804ee670 layout:
+    # name ptr / u16 mode / pad / show / store - 16 B, the handler at +0xc,
+    # verified against the stock 'debug'/'es9038_test' entries)
+    names = b'fir_apply\x00fir_status\x00'
+    st[FIR_K_OFF_NAMES:FIR_K_OFF_NAMES + len(names)] = names
+    _s.pack_into('<IIII', st, FIR_K_OFF_ATTR_A,
+                 FIR_K_STATE + FIR_K_OFF_NAMES, 0x80, 0, La[':fir_store'])
+    _s.pack_into('<IIII', st, FIR_K_OFF_ATTR_S,
+                 FIR_K_STATE + FIR_K_OFF_NAMES + 10, 0x124,
+                 Lb[':fir_show'], 0)
+    off = FIR_K_OFF_FMT
+    for f in FIR_K_FMTS:
+        b = f.encode()
+        st[off:off + len(b) + 1] = b + b'\0'
+        off += len(b) + 1
+    assert off <= FIR_K_OFF_STOCK1, 'the fmt strings overran the state block'
+    # the kernel's own stock-table copies (the REVERT source)
+    s1 = k[FIR_S1_STOCK - BASE:FIR_S1_STOCK - BASE + 512]
+    s2 = k[FIR_S2_STOCK - BASE:FIR_S2_STOCK - BASE + 64]
+    assert len(s1) == 512 and len(s2) == 64
+    st[FIR_K_OFF_STOCK1:FIR_K_OFF_STOCK1 + 512] = s1
+    st[FIR_K_OFF_STOCK2:FIR_K_OFF_STOCK2 + 64] = s2
+    # the blob ends where the tail-code stubs begin (data blobs write
+    # wholesale and would clobber the asm'd words at +0x350)
+    target.data(FIR_K_STATE, bytes(st[:FIR_K_OFF_TAILCODE]))
+    # ---- the fence words (all anchored on the verified stock words) ----
+    # entries: set_es9038_test / es9038_pro_i2c_write (single-exit each)
+    target.P(FIR_K_TEST_ENTRY, 0x27BDFFD8, 'j', Lb[':wrap_test'])
+    target.P(FIR_K_TEST_EXIT, 0x03E00008, 'j', Ls[':stub_unlock'])
+    target.P(FIR_K_W_ENTRY, 0x3C02804F, 'j', Lb[':wrap_i2cw'])
+    target.P(FIR_K_W_EXIT, 0x03E00008, 'j', Ls[':stub_unlock'])
+    # the probe hook (the FIRST stock sysfs_create_file call)
+    target.P(FIR_K_PROBE_JAL, 0x0C048C74, 'jal', Lb[':probe_hook'])
+    # the vendor FIR put: the switch runs under the mutex
+    target.P(FIR_K_SWITCH_JAL, 0x0C0D2FBA, 'jal', Lb[':wrap_switch'])
+    # the four set_operateable call sites -> the gated setter
+    for a in FIR_K_GATE_CALLS:
+        target.P(a, 0x0C0D309B, 'jal', Ls[':gatestub'])
+    target.in_group(None)
+    import hashlib
+    return {
+        'step3': {
+            'state_vaddr': f'{FIR_K_STATE:#x}',
+            'code_store_vaddr': f'{FIR_K_CODE_A:#x}',
+            'code_aux_vaddr': f'{FIR_K_CODE_B:#x}',
+            'fir_store_vaddr': f'{La[":fir_store"]:#x}',
+            'fir_show_vaddr': f'{Lb[":fir_show"]:#x}',
+            'mutex_vaddr': f'{FIR_K_STATE + FIR_K_OFF_MUTEX:#x}',
+            'fences': {
+                'i2c_write': [f'{FIR_K_W_ENTRY:#x}', f'{FIR_K_W_EXIT:#x}'],
+                'es9038_test': [f'{FIR_K_TEST_ENTRY:#x}',
+                                f'{FIR_K_TEST_EXIT:#x}'],
+                'probe_hook': f'{FIR_K_PROBE_JAL:#x}',
+                'fir_put_switch': f'{FIR_K_SWITCH_JAL:#x}',
+                'gate_calls': [f'{a:#x}' for a in FIR_K_GATE_CALLS],
+            },
+            'lock_symbols': {
+                'mutex_lock': f'{FIR_K_MUTEX_LOCK:#x}',
+                'mutex_unlock': f'{FIR_K_MUTEX_UNLOCK:#x}',
+                '__mutex_init': f'{FIR_K_MUTEX_INIT:#x}',
+            },
+            'stock1_sha256': hashlib.sha256(s1).hexdigest(),
+            'stock2_sha256': hashlib.sha256(s2).hexdigest(),
+        },
+    }
 
 ANCHORS = {
     PUT_CHECK:  0x10400024,   # beqz v0, 0x8034bcec
@@ -390,59 +987,85 @@ ANCHORS = {
     0x80353DC4: 0x27BD0030,   # hbc2500_enable: addiu sp,sp,0x30 (the kept jr delay slot)
 }
 
-def build(nos):
-    prog = FIX1 + (NOS if nos else []) + MERGE13 + IIRAPPLY + DPLL_GET
-    L = asm(CAVE, prog)
+def build(on):
+    """assemble the enabled cave programs (the shipped concatenation order)
+    and record their hook words.  on: the enabled group set."""
+    # §10.1 (the dangling-branch fix): IIRAPPLY's ignore path branches to
+    # NOS's :exit - the pre-engine --no-nos build CRASHED at assembly
+    # (an unresolved label; the mode was never exercised).  Without NOS,
+    # IIRAPPLY carries its own exit tail: IDENTICAL words in the full
+    # build are untouched (NOS keeps owning :exit there - byte-identity
+    # with the shipped kernel), and fixes-only builds assemble.
+    iir = list(IIRAPPLY)
+    if 'NOS' not in on:
+        iir += [(':exit',), ('j', PUT_EXIT), ('nop',)]
+    parts = [('FIX1', FIX1), ('MERGE13', MERGE13),
+             ('IIRAPPLY', iir), ('DPLL_GET', DPLL_GET)]
+    if 'NOS' in on:
+        parts.insert(1, ('NOS', NOS))       # the shipped order: FIX1 + NOS + ...
+    L, spans = ps.asm_cat(CAVE, parts)
+    assert spans[parts[-1][0]][1] <= CAVE_BUF, 'cave code overlaps the I2C buffer'
+    ps.emit(L, spans, CAVE, parts)
+    ps.in_group('FIX1')
     P(0x8034CB30, 0x1000000D, 'j', L[':fix1'])
     P(0x8034CB34, 0x34630050, 'nop')
+    ps.in_group('MERGE13')
     P(0x8034B704, 0x8E24B564, 'j', L[':merge'])     # reg-7/reg-13 merge (delay slot
-    data = []                                        # keeps the lbu a1 = the reg index)
+    ps.in_group('DPLL_GET')                          # keeps the lbu a1 = the reg index)
     W(0x8041D994, 0x8034B318, L[':dpll_get'])        # Set Dpll get: dummy -> readback
-    if nos:
+    if 'NOS' in on:
+        ps.in_group('NOS')
         P(PUT_CHECK, 0x10400024, 'j', L[':entry'])      # delay slot li v0,5 kept
         P(PUT_REG7,  0x0C0D2DE3, 'j', L[':off'])        # delay slot li a0,7 kept
-        data.append((STAGE1, struct.pack('<128i', *NOS_STAGE1)))
-    return data
+        ps.data(STAGE1, struct.pack('<128i', *NOS_STAGE1))
+    ps.in_group(None)
 
-def main(src, dst, nos=True):
-    raw = open(src, 'rb').read()
-    hdr = raw[:64]
-    magic, hcrc, ts, size, load, ep, dcrc, os_, arch, typ, comp = struct.unpack('>7I4B', hdr[:32])
-    assert magic == 0x27051956 and comp == 1, 'not a gzip uImage'
-    assert zlib.crc32(raw[64:64 + size]) & 0xFFFFFFFF == dcrc, 'input data CRC bad'
-    k = bytearray(zlib.decompressobj(31).decompress(raw[64:64 + size]))
-    rd = lambda a: struct.unpack_from('<I', k, a - BASE)[0]
-
+def main(src, dst, disable=(), enable=None, manifest=None):
+    # the stock sanity anchors + the cave-empty requirement: UNCONDITIONAL
+    # (every anchor below is a stock word; the group toggles only drop words)
+    ps.in_group(None)
     for a, w in ANCHORS.items():
-        if rd(a) != w:
-            sys.exit(f'anchor mismatch at {a:#x}: {rd(a):#010x} != {w:#010x} - not the stock V1.3 kernel?')
-    for a in range(CAVE - 4, CAVE_END, 4):
-        if rd(a): sys.exit(f'cave not empty at {a:#x}')
-    data = build(nos)
-    seen = set()
-    for a, orig, new in PATCHES:
-        assert a not in seen, f'{a:#x} patched twice'
-        seen.add(a)
-        if rd(a) != orig:
-            sys.exit(f'unexpected original at {a:#x}: {rd(a):#010x} != {orig:#010x}')
-    for a, orig, new in PATCHES:
-        struct.pack_into('<I', k, a - BASE, new)
-    for a, blob in data:
-        k[a - BASE:a - BASE + len(blob)] = blob
-
-    comp_data = gzip.compress(bytes(k), compresslevel=9, mtime=0)
-    hdr2 = bytearray(64)
-    struct.pack_into('>7I4B', hdr2, 0, 0x27051956, 0, int(time.time()), len(comp_data),
-                     load, ep, zlib.crc32(comp_data) & 0xFFFFFFFF, os_, arch, typ, comp)
-    hdr2[32:64] = hdr[32:64]
-    struct.pack_into('>I', hdr2, 4, zlib.crc32(bytes(hdr2)) & 0xFFFFFFFF)
-    open(dst, 'wb').write(bytes(hdr2) + comp_data)
-    open(dst + '.vmlinux', 'wb').write(k)
-    print(f'patched {len(PATCHES)} words{" + NOS stage-1 table" if data else ""}; '
-          f'uImage {len(raw)} -> {64 + len(comp_data)} bytes')
+        ps.anchor(a, w)
+    ps.require_zero(CAVE - 4, CAVE_END)
+    on = ps.select(disable=disable, enable=enable)
+    build(on)
+    extra, pre = None, None
+    if 'FIR_KTXN' in on:
+        # the staging tables come from the image we are about to patch:
+        # read it once here, hand the bytes to apply (the engine still
+        # runs its own header/CRC checks on the same raw)
+        import zlib
+        raw = open(src, 'rb').read()
+        size = struct.unpack_from('>I', raw, 12)[0]
+        kk = zlib.decompressobj(31).decompress(raw[64:64 + size])
+        extra = fir_ktxn_declare(ps, kk)
+        extra.update(fir_ktxn_declare_step3(ps, kk))
+        pre = (raw, kk)
+    man = ps.apply(src, dst, disable=disable, enable=enable,
+                   manifest_path=manifest, pre=pre, extra_manifest=extra)
+    data_lbl = ''
+    if man["data"]:
+        data_lbl = ' + ' + ','.join(sorted({d["group"] for d in man["data"]})) + ' data'
+    print(f'patched {man["words_patched"]} words{data_lbl}; groups on: '
+          f'{",".join(man["groups"]["enabled"])}; '
+          f'uImage -> {man["patched_uimage_payload_sha256"][:12]} payload sha')
 
 if __name__ == '__main__':
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    flags = [a for a in sys.argv[1:] if a.startswith('--')]
+    manifest = None
+    if '--manifest' in sys.argv:
+        manifest = sys.argv[sys.argv.index('--manifest') + 1]
+    disable = ('NOS',) if '--no-nos' in sys.argv else ()
     if '--hbc2500-proof' in sys.argv:
         hbc2500_proof()
-    main(args[0], args[1], nos='--no-nos' not in sys.argv)
+        enable = set(ps.order)          # the proof group is default_off
+    elif '--fir-ktxn' in sys.argv:
+        # the staging prototype (default_off): everything the full build
+        # carries, plus FIR_KTXN, minus the explicit disables (--no-nos
+        # composes) - and HBC2500_PROOF stays off (its hunks only exist
+        # behind --hbc2500-proof; claiming it enabled would be a lie)
+        enable = (set(ps.order) - ps.default_off - set(disable)) | {'FIR_KTXN'}
+    else:
+        enable = None
+    main(args[0], args[1], disable=disable, enable=enable, manifest=manifest)

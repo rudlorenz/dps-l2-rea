@@ -1,5 +1,12 @@
 #!/bin/bash
 # Install the userspace mods (filter menu + NOS entry, scrobbler) over ADB - no flashing.
+#
+# **DEPRECATED (build 207, Phase 2):** this pushes a STALE `.so` (a v9-era
+# build) over the shipped one and is not part of the 206/207 flow. The
+# supported update path is the image pair built by
+# `dps-l2/mod/build_206r4.sh` (and, for live debugging, copying the freshly
+# built `libdpsmod.so`/`scrobbled` from its output dir). Retire after the
+# Phase-2 migration completes.
 # The rootfs is remounted rw at boot by rcS, so files can be replaced live.
 # NOS itself needs the patched kernel (flash mod/out/customupdate.upt); on the stock
 # kernel the "NOS" entry is accepted but leaves the previous filter active.

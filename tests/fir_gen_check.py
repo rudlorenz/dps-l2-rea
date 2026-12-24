@@ -34,6 +34,8 @@ while args:
         GEN = args.pop(0)
     elif a == "--trace" and args:
         TRACE = args.pop(0)
+    elif a == "--inc" and args:
+        INC_PATH = args.pop(0)
 
 fails = 0
 
@@ -76,7 +78,19 @@ def c_arrays(text):
 # ---------------- the golden table compare ----------------
 gen = load_gen()
 trace = open(TRACE).read()
-arrays = c_arrays(trace)
+# 207 (§10.2, emit -> include): the six stage-1 images live in the
+# GENERATED include (fir_tables.inc) - parse it and assert the TU actually
+# includes it; fir_stage2 stays in the TU.  Both are verified word-for-word
+# against the generator below.
+INC = os.environ.get(
+    "INC", globals().get("INC_PATH", os.path.join(os.path.dirname(TRACE), "fir_tables.inc")))
+inc = open(INC).read()
+arrays = c_arrays(inc)
+arrays.update(c_arrays(trace))
+if '#include "fir_tables.inc"' in trace:
+    ok("libdpsmod_trace.c compiles the GENERATED fir_tables.inc (emit -> include)")
+else:
+    fail("libdpsmod_trace.c does NOT include fir_tables.inc (the hand-copied tables are back?)")
 
 NAMES = ["nos_pulse", "nos_mild", "nos_soft", "zoh", "deep_soft", "hiby_ref"]
 print("== the embedded tables == ")
@@ -117,12 +131,15 @@ for name in NAMES:
         ok(f"{name}: Q31 word sum == 2^32 within 2 ulp ({total - ulp32:+d})")
     else:
         fail(f"{name}: Q31 word sum {total - ulp32:+d} ulp off 2^32")
-    over = [hex(w & 0xFFFFFFFF) for w in signed if not (-(1 << 31) <= w < (1 << 31))]
-    neg_ok = all(w < 0 or w <= 0x7FFFFFFF for w in signed)
-    if not over and neg_ok:
-        ok(f"{name}: |coef| < 1.0 (every word inside signed Q31)")
-    else:
-        fail(f"{name}: coefficient overflow words {over[:3]}")
+    # 207: the old per-word "|coef| < 1.0" check
+    # was VACUOUS - it tested `signed`, a list already wrapped into
+    # [-2^31, 2^31) BY CONSTRUCTION, so every possible 32-bit table passed
+    # it.  The real per-word invariant is the word-for-word equality with
+    # the generator's q31_table output above (q31_table asserts its own
+    # range at generation time - "Q31 overflow"); the unity-pulse sum
+    # above is the independent property of the SHIPPED words.  No range
+    # check is expressible post-mask: any 32-bit pattern is a valid
+    # signed Q31 coefficient.
     if img[24] == 0:
         ok(f"{name}: idx 24 == 0 (the g[0] convention)")
     else:
@@ -267,7 +284,7 @@ if not ws:
 else:
     body = ws.group(1)
     # the script's protocol tokens, structurally (spacing/comments vary).
-    # VER 53 (the second review round): the counts are PER EMIT BRANCH -
+    # VER 53: the counts are PER EMIT BRANCH -
     # Standard-with-saved-NOS-while-the-kernel-table-is-gated emits its own
     # raw upload (the unity pulse IS the NOS kernel; the gated cave must
     # never fire), so the 0x04 endings, the engage and the stage-2 loop
@@ -293,7 +310,7 @@ else:
         fail("fir_write_script: the round-5 20-23-only mute is back (S29.13)")
     else:
         ok("fir_write_script: the all-eight mute holds (the S29.13 fix)")
-    # VER 52 (the pre-flash review, §29.13): Standard's reconciliation close.
+    # VER 52 (report §29.13): Standard's reconciliation close.
     # VER 53: the saved-NOS close carries the `|| cset 9+iir` volume-restore
     # fallback (a failed cave cset must not leave the raw mute standing).
     check_eq("fir_write_script: Standard reconciles the SAVED DF shape (mixer_of[data33])",
