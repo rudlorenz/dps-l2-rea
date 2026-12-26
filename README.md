@@ -164,10 +164,51 @@ Design, measured droop/image numbers and the upload protocol:
 
 ## DPSMOD versions
 
+### version 208 (the FIR_KTXN roll)
+
+Current build: **208** (`.so` VER 56 / S92 VER 57 / `scrobbled` 1.7 /
+`keymapd` 1.0 / About **2.1.0**).
+
+New in 208: the kernel FIR ABI ships — the default-ABI flip (report
+§36). BOTH clocks' kernels now carry the `FIR_KTXN` group: the
+step-2 staging (the four loader repoints + the pristine-table copy
+in the §27.3 gap — the kernel route's apply/revert source) and the
+step-3 sysfs ABI (`fir_apply` / `fir_status` on the codec's i2c
+kobject, ABI 1). The userspace auto-selects the kernel backend when
+`fir_status` reports ABI 1 — and it is **byte-identical to the 207
+pair's**: the `.so` stays VER 56, the scrobbler, the keymap daemon
+and the UI moved nothing. S92 VER 57 is the on-device marker of the
+kernel-changing pair and fires the one-time state reset (a clean
+slate for the validation session). The roll surrenders the
+byte-identical-kernel guarantee of the 205/206/207 pairs BY DESIGN
+(§33.4): the audit's kernel gates are now the ktxn md5 pins + the
+decompressed-payload composition reproducibility (sections E3/E4).
+
+The 11-clock kernel needed a patcher port (§36.2): the C1 lineage
+patched words the main patcher's stock sanity anchors pin, so
+`--fir-ktxn-c1` applies ONLY the FIR_KTXN group on a fresh patch set
+over the md5-pinned C1S base — every FIR_KTXN anchor site was
+verified IDENTICAL in both lineages first (the port is tooling, not
+new RE).
+
+Firmware: `dps-l2/firmware/custom/update_13_208.upt` (md5
+`09223c39b763a7cbb10bf6839a925114`, 1.3 clock — the primary flash
+target) and `update_11_208.upt` (md5
+`6eebfed95bf66f295c07483aef5a71c3`, 1.1 clock) — re-rolled after
+the first flash boot-looped on a pre-locked kernel mutex image
+(report §36.5: the 3.10.14 `struct mutex` count must be 1, plus the
+entry-wrapper arg-spill hardening). The 207 pair stays
+tracked as the validated record — **the rollback for this session**
+(same-image md5 reflash; the kernels and the userspace are both
+proven on device). On-device validation markers: the codec's sysfs
+dir gains `fir_apply` + `fir_status`; `cat fir_status` →
+`abi=1, …`; a FIR pick's support line shows `fir_transport=kernel-abi1`.
+
 ### version 207 (the refactor pair flip)
 
-Current build: **207** (`.so` VER 55 / S92 VER 56 / `scrobbled` 1.7 /
-`keymapd` 1.0 / About **2.1.0**).
+Superseded by 208 (kept tracked as the validated record — the 208
+session's rollback): **207** (`.so` VER 56 after the §35 re-roll /
+S92 VER 56 / `scrobbled` 1.7 / `keymapd` 1.0 / About **2.1.0**).
 
 New in 207: the `DPSMOD_RECONCILER`/`DPSMOD_UI_V2` seams are
 **default-ON** — every audio write path (FIR/DF pickers, IIR/DPLL
@@ -198,7 +239,8 @@ Firmware: `dps-l2/firmware/custom/update_13_207.upt` (md5
 `e7b67fa0ad2d853819e6228729e13765`, 1.3 clock) and
 `update_11_207.upt` (md5 `08d739f4436c0564ecdf0092527881b5`,
 1.1 clock) — kernels byte-identical to the device-proven pair; the
-206r4 pair stays tracked as the pre-refactor record. The 207 build
+206r4 pair stays tracked as the pre-refactor record (207's lineage
+base). The 207 build
 also dead-code-swept the retired v11.8 interceptor instrumentation
 (report §34.5), and its pre-flash review round (§34.6) fixed the
 scrobbler probe busy-spin, the keymap fallback's lockout hole, the

@@ -43,7 +43,7 @@
 # running; a dead daemon means the STOCK button layout resumes (the grab
 # auto-releases) - the read()-hook fallback in the .so covers daemon-less
 # boots.  Disable: touch /data/.dpsmod/nomapd.
-VER=56
+VER=57
 case "$1" in
   start)
 	M=/data/.dpsmod

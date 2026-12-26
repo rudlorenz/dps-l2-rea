@@ -7,7 +7,7 @@
 # headers by hand and do not bump a version anywhere else.
 #
 # The tree's build name (the report chapters, the builder's banner log).
-DPSMOD_BUILD=207
+DPSMOD_BUILD=208
 # libdpsmod.so's VER constant (the init/log integer).  The 207 pair flip
 # (2026-12-23) armed the DPSMOD_RECONCILER/DPSMOD_UI_V2 seams as the
 # production build: the armed .so is a NEW byte stream and the audit
@@ -20,7 +20,12 @@ DPSMOD_BUILD=207
 DPSMOD_SO_VER=56
 # S92_00_dpsmod's own script VER counter (tests/init_scripts.sh derives its
 # expectations from the script itself; the drift gate pins the two together).
-DPSMOD_S92_VER=56
+# 208 (the FIR_KTXN roll): the VER bump is the on-device marker of the
+# kernel-changing pair (boot.log says "mod version 57") and fires the
+# one-time state reset - a clean slate for the kernel-ABI validation
+# session (report §36).  The .so VER stays 56: the userspace is
+# byte-identical to the 207 pair.
+DPSMOD_S92_VER=57
 # scrobbled's version string (the start log, the queue CLIENT header stays
 # the documented 1.4 legacy format and is NOT versioned here).
 SCROBBLED_VER=1.7

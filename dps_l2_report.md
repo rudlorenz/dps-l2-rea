@@ -9251,14 +9251,16 @@ every run): `ktxn13_UIMAGE.BIN` md5 `1829735f5f1553b8ad464f783d60bf7d`,
 all default groups + `FIR_KTXN` (the step-2 staging + the step-3
 sysfs ABI: `fir_apply`/`fir_status` on the codec's i2c kobject).
 Artifacts preserved under `/tmp/opencode/ktxn/` pending the roll
-decision.  **The 11-clock kernel needs a patcher port first**: the
+decision (**the roll shipped as build 208, §36**).  **The 11-clock
+kernel needed a patcher port first**: the
 C1 line is a DIFFERENT lineage (the 204-custom base — its own
 dpsmod reg-6/7 patches — plus the V1.1 clock transplant), and the
 patcher's first unconditional anchor refuses it (0x8034bc58:
 `0x080f56eb` vs the stock `0x10400024` — the 204 custom's patched
-word).  The FIR_KTXN group's anchors/hunks must be re-derived
-against the 204/C1 base (a tracked work item; the driver is the same
-V1.3 family, so the port is anchor work, not new RE).
+word).  **Done in the 208 roll as `--fir-ktxn-c1` (§36.2): the port
+was tooling only — every FIR_KTXN anchor site proved IDENTICAL in
+both lineages, so the application is a fresh patch set (no stock
+sanity anchors) + an md5 pin on the C1S base.**
 
 **The sequencing (ratified discipline: one unvalidated
 architectural delta per flash)**: the VER-56 re-roll (kernels
@@ -9278,3 +9280,264 @@ personality_id=, reg37=, table_crc=, last_error=`; a FIR pick applies
 through the kernel route (`fir_transport=kernel-abi1` in the support
 line); the stopped-pick park works identically there (the probe is
 route-agnostic).
+
+## 36. The 208 FIR_KTXN roll (2026-12-26): the kernel FIR ABI ships
+
+Build **208** — the default-ABI flip (§35.6's sequencing, the
+owner's go after the VER-56 park validated on the legacy route).
+The pair (re-rolled after the round-1 flash failure, §36.5):
+`update_13_208.upt` (md5
+`09223c39b763a7cbb10bf6839a925114`, 1.3 clock — the primary flash
+target) / `update_11_208.upt` (md5
+`6eebfed95bf66f295c07483aef5a71c3`).  The first roll's pair
+(`7b69c279…` / `913fb493…`) never booted past the codec probe
+(§36.5) — the retired md5s are the round-1 record.  **S92 VER 57**
+is the on-device marker of the kernel-changing pair and fires the
+one-time state reset — a clean slate for the validation session.
+The userspace is **byte-identical to the 207 pair's** (`.so` VER 56
+`ba3cab8e…`, `scrobbled` 1.7 `f292754a…`, `keymapd` 1.0
+`a3730c4d…`, UI 2.1.0, the two PNGs): `audio_hw_detect`
+auto-selects the kernel backend when `fir_status` reports ABI 1, so
+nothing userspace needed to move. `DPSMOD_BUILD=208` /
+`DPSMOD_S92_VER=57` / `DPSMOD_SO_VER=56` (`gen_version --check`
+green). The rootfs is the 207 record + S92 ALONE (`SYSTEM.UBI`
+`88a9f3f827d0ce142f1856f637249901` — the bytes differ per build by
+the mkfs sequence number only; the audit's roll-delta gate proves
+the 208-vs-207 tree delta is exactly that one member, VER 56 → 57).
+
+### 36.1 The kernels
+
+**ktxn13** (`UIMAGE.BIN` md5 `a921c515da935c5a4f5d8fb517f63016`,
+2,451,362 B against the base member's 2,451,456 B sectorized
+allocation — a 94 B fit): `patch_kernel_v13.py --fir-ktxn` on the
+stock V1.3 base, 672 words + the FIR_KTXN data, the full shipped
+group set (`IIR_47K SETTINGS_V1 VOL_RAMP DSD_FMT FIX1 MERGE13
+IIRAPPLY DPLL_GET NOS` + `FIR_KTXN`), ABI 1. The step-2 staging
+carries the **pristine STOCK table** (the revert source — NOT the
+live rodata, which the NOS group holds at `fir_nos_pulse`; the
+audit's section F now pins both facts separately), and the step-3
+cave provides `fir_apply`/`fir_status` on the codec's i2c kobject.
+
+**ktxn11** (`UIMAGE.BIN` md5 `cbc32bdb66956f66a7c7e498dbee1557`,
+2,446,423 B against 2,447,360 B): the C1-lineage port, §36.2 below.
+
+**Reproducibility** (the uImage header `ts` is per-build, so the
+file md5s are NOT the gate): the DECOMPRESSED payloads are
+deterministic — ktxn13 `.vmlinux` sha256
+`2737df04636ffb2e55c142983e0145929ac562d382f1e30176e4e03a7190a602`,
+ktxn11 `d2c0a0398e3e0278708d77e55bb05e14dd5bbb23f30a817093cd9b718e6c770b`,
+byte-equal across the standalone builds, the `build_208.sh` flow and
+the audit's E3/E4 rebuilds. The shipped FILE md5s are pinned as
+inventory pins; the payload compares are the gates.
+
+### 36.2 The 11-clock patcher port (`--fir-ktxn-c1`)
+
+The C1 line is a different lineage: the C1S kernel (the 204-custom
+base + the V1.1 clock transplant + the C1S settings table,
+`build_c1s_upt.py`'s byte-reproducible output, md5
+`032fdad108d622ffe736e6cd4323324d`) — and the main patcher's
+UNCONDITIONAL stock sanity anchors pin words the 204 custom
+deliberately patched (e.g. `0x8034bc58`: `0x080f56eb` vs the stock
+`0x10400024`), so the full patcher refuses that kernel **by
+design**. Before porting, every FIR_KTXN-relevant site was verified
+IDENTICAL in both lineages against the pinned builds: the four
+loader repoint words (`0x8034bfe8/bff4`, `0x8034c13c/c148` — the
+same `lui 0x8042` + `addiu` pairs), the test/write wrapper
+entries/exits (`0x8034b51c/784/78c/828`), the probe jal
+(`0x8034b4d4`), the `fir_filter_switch` jal (`0x8034bf8c`), the
+four cache-gate jal sites (`0x8035531c/55b4c/55c48/55ebc`), and the
+four §27.3 gaps (staging `0x80410274`, state `0x803e0430`, code
+`0x803e0dc8`/`0x803ff934`) all-zero — **the port is tooling, not
+new RE**.
+
+The mode: `main_fir_ktxn_c1` — an md5 pin on the INPUT
+(`C1S_UIMAGE_MD5`; any other base dies before a word moves) + a
+FRESH `PatchSet` (no stock sanity anchors; the group's own anchored
+words + zero-gap requirements ride on top) + ONLY the `FIR_KTXN`
+group (both declare steps). 504 words + the staging data on the
+pinned base. Composition decoded against the shipped bytes: the
+staged tables are the C1 kernel's OWN tables (not the stock ones),
+both loaders compose `0x80410274`/`0x80410474`, the state block
+advertises ABI 1, every one of the 14 anchored sites was rewritten
+(incl. the two `lui` words — the whole home moves `0x8042` →
+`0x8041`), and the word-diff footprint outside the declared spans +
+anchored words is **empty**.
+
+### 36.3 The builder + the gates
+
+`dps-l2/mod/build_208.sh` (the tracked, from-sources-only builder,
+cloned from `build_207.sh`): the two ktxn kernels (the stock-V1.3
+`--fir-ktxn` patch + `build_c1s_upt.py --kernel-only` then
+`--fir-ktxn-c1`), the three binaries with the same production zig
+commands (byte-identical to the 207 ledger), the 206r4-base rootfs
++ the 13-member flip delta + S92 VER 57, mkfs.ubifs under the shared
+fakeroot state, and `repack_upt.py` replacing BOTH members
+(`UIMAGE.BIN` + `SYSTEM.UBI`) in each base image. `build_207.sh`
+stays tracked as its pair's builder.
+
+The audit rework (`tests/firmware_audit.sh`, the ledger column
+re-pinned for 208 — the 207 pins stay as the kept-record column):
+section A gains the 208 pair (ISO integrity + the
+`EXPECT_SYSTEM_208` ledger); **B** gains the ktxn md5 pins, the
+defining INVERSE gate (the 208 kernels MUST differ from the 206r4
+record's — the byte-identical guarantee is surrendered by design,
+§33.4) and the sector-allocation fit gates; **C** switches to the
+208 rootfs (the same 13-member flip delta vs 206r4) + the new
+S92-only roll-delta gate vs the kept 207 record; **E3** extends to
+the shipped-payload compare; the new **E4** gates the C1 port
+(payload + composition + the refusal); **F** adds the shipped-ktxn
+live/staged table legs; **G** switches to `build_208.sh` + the two
+kernel payload compares. Red-proofs: the wall's new C1 leg (a
+dropped step-3 + a neutered pin → 2 fails, restored → green) and
+the audit's single-substitution proof (the 207 pair standing in as
+the 208 pair → **14 gates** trip: the rootfs ledger, both kernel
+pins, both inverse gates, the S92-only gate ×3, the E3/E4 payload
+compares, the E4 pin gate, the F staged-table gates — restored →
+green, zero residue). Full cycle green: the wall 28 ✅
+(exit 0; the C1 leg rides the existing `checks.kernel-patch`), the
+plain audit PASSED, the `--rebuild` audit PASSED (binaries ==
+ledger, both ktxn payloads == shipped, the rootfs tree == shipped).
+
+### 36.3a The round-2 gate additions (the §36.5 fixes)
+
+The round-1 failure exposed that every FIR_KTXN gate decoded
+structure and encodings but **executed nothing** — and that the two
+"valid unlocked mutex" assertions encoded 4.x-era semantics. The
+fix's gate additions: the wall's step-3 leg + the audit's E3/E4 now
+assert the state block's mutex **count == 1** (the 3.10.14
+decrement-fastpath semantics, with the disassembly provenance in
+the check message), and both now decode the emitted wrappers'
+**spill/reload sequences straddling the `mutex_lock` jal** — `a0`
+only for `wrap_i2cw` (proven single-arg body), all four args for
+`wrap_test` (the sysfs store contract). The patcher's code-B
+budget assert was also corrected to count emitted words exactly
+(`len(prog)` overcounted by the label tuples and would false-fail
+an honest fit). Red-proofs: the wall (count→0 → the mutex gate; a
+dropped a0-spill → the spill gate; restored → green) and the audit
+(count→0 → **4 gates** trip: both mutex-count checks + both E3/E4
+payload compares, since the emitted bytes change; restored →
+green, zero residue).
+
+### 36.4 What the validation session checks (the next flash)
+
+The rollback is the committed 207 pair (`e7b67fa0…` /
+`08d739f44…`) — a same-image reflash, kernels and userspace both
+device-proven. The 208 session validates TWO things the 207 pair
+never exercised: the new kernel binaries (the probe-hook retarget
+is boot-critical: a bad hook = no codec probe = no audio — watch
+for the codec node in dmesg first) and the kernel apply route.
+Checklist (from §35.6, unchanged): `ls
+/sys/devices/platform/jz-i2c.1/i2c-1/1-0048/` gains `fir_apply` +
+`fir_status`; `cat fir_status` → `abi=1, active=…,
+personality_id=…, reg37=…, table_crc=…, last_error=`; a FIR pick
+applies through the kernel route (`fir_transport=kernel-abi1` in
+the support line); the stopped-pick park works identically there
+(the probe is route-agnostic). Boot markers: boot.log says
+"mod version 57" and the S92 one-time state reset fired (a clean
+`/data/.dpsmod` — the picked character/rows reset to defaults,
+by design for this session).
+
+### 36.5 Round 1 on the bench (2026-12-26): the boot loop + the postmortem
+
+The first 208 flash **never booted**: the updater flashed OK, the
+device rebooted, and the SPL re-entered recovery, which re-flashed
+the same package — the infinite loop of §29.3's v205p1 incident
+(any boot that fails to reach `S99__99__end`'s
+`echo clear > /proc/jz/reset/reset` leaves the reset cause armed).
+The owner's visual: DPS-L2 logo ~1 s → black → logo again →
+updater — U-Boot splash, the kernel starting and dying at the
+codec probe, the watchdog reset, recovery. No adb in the recovery
+environment; the SD mirror received nothing new (no boot ever
+reached S95). Recovery: reflash the committed 207 pair (§36.4's
+rollback, exercised for real); `/data` survives reflashes, so the
+recovered device's `/data/.dpsmod/boot.log` still holds the
+evidence — **no `mod version 57` line anywhere**: no 208 boot ever
+reached S92, i.e. death was in the kernel or early init (owner
+confirmation pending for the record).
+
+**The triage.** Ruled out first: the kernel partition (4 MiB at
+`0x300000`, §3 — the ktxn13 is *smaller* than the stock kernel the
+partition was sized for), the ISO/repack mechanics (the updater's
+own md5 verification passed; the audit re-extracts and decompresses
+every member), the uImage header (load `0x80010000` / entry
+`0x803ca220`, byte-identical to every device-proven kernel), and
+the rootfs (the device-proven 207 tree + one S92 line). That left
+the only thing this flash changed that had **never executed
+anywhere**: the FIR_KTXN cave code — and its boot-time hooks (the
+probe hook, the i2c-write wrapper, the gate stubs) fire during the
+codec probe, before init.
+
+**Defect 1 — the boot-killer: the static mutex image was
+pre-locked.** The kernel is **3.10.14** (`Linux version 3.10.14
+(fkp@HiBy-Linux)`), where `struct mutex.count` is
+"1: unlocked, 0: locked, negative: locked, possible waiters": the
+lock fastpath is an atomic DECREMENT (disassembled at
+`0x803cf4ec`: `ll v0,(a0) / addiu v1,v0,-1 / sc v1,(a0) / … /
+addiu v0,v0,-1 / bgez v0,<acquired> / j <slowpath>`) and
+`__mutex_init` writes **1** (disassembled at `0x8005a124`:
+`addiu v0,zero,1 … sw v0,(a0)`). The state block shipped
+`count = 0` — built to 4.x-era semantics where 0 means unlocked.
+So the FIRST boot-time codec write (the probe's register-cache
+sync — the `es9038_pro_i2c_write` callers at `0x8034cb6c`+ — which
+runs BEFORE the probe hook's `__mutex_init` at the end of probe)
+detoured into `wrap_i2cw`, took `mutex_lock` on a "locked" mutex,
+went to the slowpath, and slept forever with no owner ever
+releasing: boot died in `do_basic_setup`, before init, before S99.
+**The fix**: the state block's count is 1 (the patcher carries the
+disassembly provenance in the comment).
+
+**Defect 2 — latent, same class: the entry wrappers rode the
+fastpath's register accident.** `wrap_i2cw`/`wrap_test` did not
+spill their live args across the `mutex_lock` call. The
+uncontended fastpath happens to preserve `a0`–`a3` (it touches
+only `v0`/`v1`, per the disassembly) — but the contended slowpath
+is a full kernel function that clobbers everything caller-saved,
+and the fenced bodies consume args immediately
+(`es9038_pro_i2c_write`'s instr2 is `sll v1,a0,3`;
+`set_es9038_test`'s `move s0,a3`). A slowpath loser would have
+resumed into the body with garbage args → a wild cache deref →
+an oops. Rare (it needs lock contention) but the same defect
+class, so it rode the same fix. **Right-sized per the disassembled
+bodies**: `es9038_pro_i2c_write` is a SINGLE-ARGUMENT function
+(verified across its whole 40-word body — `a1`/`a2`/`a3` are each
+written before any read), so `wrap_i2cw` spills `a0` only;
+`set_es9038_test` is a 4-arg sysfs store handler keeping `a0`
+(the reloaded buf cursor), `a2` (the buf base) and `a3` (count)
+live, so `wrap_test` spills all four (`a1` not proven dead on
+every path). Both wrappers were hand-verified instruction by
+instruction from the emitted build: the spill frames balance, the
+replayed stock words land, the resumes are `entry+8`, and the
+code-B fit (868 of 872 B) is asserted with exact word counts.
+
+Everything else in the cave re-audited clean during the triage:
+the exit-stub delay slots (both fenced epilogues restore `sp` in
+the original `jr ra` delay slot, which still executes), the four
+gate-call sites (none uses `set_es9038_pro_operateable`'s return
+value — all four rewrite `a0` immediately — so the gatestub's
+`v0` clobber is safe; the original is a 3-instruction leaf that
+only writes the flag), `wrap_switch`'s caller (does not read
+`v0`), no lock recursion anywhere (nested paths use the unfenced
+raw helper), `probe_hook` sound (saves what it clobbers, preserves
+`s0`/`s1`, returns the stock call's result).
+
+**Why no gate caught it**: every FIR_KTXN gate decodes structure
+and encodings — none *executes* the cave — and the two mutex-image
+assertions themselves encoded the wrong semantics. The lesson
+(recorded in the round-2 gates, §36.3a): a synthesized data
+structure must be decoded against the SHIPPED kernel's own
+implementation of its operations, not against the upstream
+convention of a different era — the disassembly of `mutex_lock`
+and `__mutex_init` in the target kernel is now the cited
+provenance of the check.
+
+**The re-roll**: the same build 208 (S92 stays VER 57 — no 208 boot
+ever reached S92, so the marker/reset logic is untouched), the
+userspace still byte-identical, both kernels rebuilt with the two
+fixes. Re-pinned: ktxn13 `a921c515…`, ktxn11 `cbc32bdb…`,
+`SYSTEM.UBI` `88a9f3f8…`, `update_13_208.upt`
+`09223c39b763a7cbb10bf6839a925114` / `update_11_208.upt`
+`6eebfed95bf66f295c07483aef5a71c3` — the first roll's pins are
+the retired round-1 record. Gate cycle: the wall 28 ✅, the plain
+audit PASSED, the `--rebuild` audit PASSED, both red-proofs
+re-run. The 207 pair remains the rollback; the §36.4 validation
+checklist is unchanged.

@@ -476,7 +476,7 @@ FIR_K_GATE_CALLS   = (0x8035531C, 0x80355B4C, 0x80355C48, 0x80355EBC)
 FIR_K_ST_TEST      = 0x8034B524   # set_es9038_test +8  (the wrapper resume)
 FIR_K_ST_IW        = 0x8034B794   # i2c_write +8          (the wrapper resume)
 # the state block layout (relative to FIR_K_STATE):
-FIR_K_OFF_MUTEX    = 0x00   # 16 B: owner / wait_lock / wait_list
+FIR_K_OFF_MUTEX    = 0x00   # 16 B: count / wait_lock / wait_list
 FIR_K_OFF_ABI      = 0x20
 FIR_K_OFF_ACTIVE   = 0x24
 FIR_K_OFF_PERSON    = 0x28
@@ -767,12 +767,23 @@ def _fir_wrap_i2cw_prog():
     return [
         # es9038_pro_i2c_write's entry fence: the stock instr0 (lui v0,0x804f)
         # is replaced by j :wrap_i2cw; the DELAY SLOT (addiu sp,sp,-0x20)
-        # already ran (the frame is allocated) - lock, replay instr0, resume
+        # already ran (the frame is allocated) - lock, replay instr0, resume.
+        # a0 is SPILLED around the mutex_lock call: the fastpath happens to
+        # preserve it (ll/sc on v0/v1 only), but the CONTENDED slowpath is a
+        # full function that clobbers everything caller-saved - and the body
+        # consumes a0 at its second instruction (sll v1,a0,3).  a1/a2/a3
+        # need no spill: the body is a SINGLE-ARGUMENT function (verified
+        # against the full stock body 0x8034b78c..0x8034b828 - a1/a2/a3 are
+        # each written before any read: move a1,a0 / addiu a2,zero,1 /
+        # addiu a3,sp,0x10).  v0 is replayed below; v1 is rewritten by the
+        # body's instr2 and needs no replay (dps_l2_report.md §36.5).
         (':wrap_i2cw',),
-        ('addiu', 'sp', 'sp', -8), ('sw', 'ra', 4, 'sp'),
+        ('addiu', 'sp', 'sp', -8),
+        ('sw', 'ra', 4, 'sp'), ('sw', 'a0', 0, 'sp'),
         ('lui', 'a0', 0x803E), ('addiu', 'a0', 'a0', 0x430),
         ('jal', FIR_K_MUTEX_LOCK), ('nop',),
-        ('lw', 'ra', 4, 'sp'), ('addiu', 'sp', 'sp', 8),
+        ('lw', 'a0', 0, 'sp'), ('lw', 'ra', 4, 'sp'),
+        ('addiu', 'sp', 'sp', 8),
         ('lui', 'v0', 0x804F),          # the replaced stock instr0
         ('j', FIR_K_ST_IW), ('nop',),
     ]
@@ -782,12 +793,23 @@ def _fir_wrap_test_prog():
     return [
         # set_es9038_test's entry fence: the stock instr0 (addiu sp,sp,-0x28)
         # is replaced by j :wrap_test; the DELAY SLOT (move v1,zero) already
-        # ran but mutex_lock clobbers v1 - replay BOTH, resume at +8
+        # ran but mutex_lock clobbers v1 - replay BOTH, resume at +8.
+        # ALL FOUR args are spilled: the body is a sysfs store handler
+        # (dev, attr, buf, count) that keeps a0 (the reloaded buf cursor),
+        # a2 (the buf base - addu a0,a2,v1) and a3 (move s0,a3) live, and
+        # a1 is not proven dead on every path - the slowpath clobbers all
+        # caller-saved regs, so nothing live may ride across the lock call
+        # (dps_l2_report.md §36.5).
         (':wrap_test',),
-        ('addiu', 'sp', 'sp', -8), ('sw', 'ra', 4, 'sp'),
+        ('addiu', 'sp', 'sp', -0x18),
+        ('sw', 'ra', 0x14, 'sp'), ('sw', 'a0', 0x10, 'sp'),
+        ('sw', 'a1', 0xc, 'sp'), ('sw', 'a2', 0x8, 'sp'),
+        ('sw', 'a3', 0x4, 'sp'),
         ('lui', 'a0', 0x803E), ('addiu', 'a0', 'a0', 0x430),
         ('jal', FIR_K_MUTEX_LOCK), ('nop',),
-        ('lw', 'ra', 4, 'sp'), ('addiu', 'sp', 'sp', 8),
+        ('lw', 'a3', 0x4, 'sp'), ('lw', 'a2', 0x8, 'sp'),
+        ('lw', 'a1', 0xc, 'sp'), ('lw', 'a0', 0x10, 'sp'),
+        ('lw', 'ra', 0x14, 'sp'), ('addiu', 'sp', 'sp', 0x18),
         ('addiu', 'sp', 'sp', -0x28),   # the replaced stock instr0
         ('move', 'v1', 'zero'),         # the stock instr1, replayed
         ('j', FIR_K_ST_TEST), ('nop',),
@@ -851,7 +873,7 @@ def fir_ktxn_declare_step3(target, k):
     # the show/probe/wrappers fill code B; the two small stubs ride the
     # state block's tail (the blob ends at +0x350, 172 B free) ----
     La = target.asm(FIR_K_CODE_A, _fir_store_prog())
-    Ls = target.asm(FIR_K_STATE + FIR_K_OFF_TAILCODE, [
+    Ls_prog = [
         # the shared exit stub: reached via j from both fenced epilogues
         # (their delay slots already restored sp); ra = the caller's
         (':stub_unlock',),
@@ -874,23 +896,36 @@ def fir_ktxn_declare_step3(target, k):
         ('jal', FIR_K_MUTEX_UNLOCK), ('nop',),
         ('lw', 'ra', 4, 'sp'), ('addiu', 'sp', 'sp', 8),
         ('jr', 'ra'), ('nop',),
-    ])
+    ]
+    Ls = target.asm(FIR_K_STATE + FIR_K_OFF_TAILCODE, Ls_prog)
     Lb = target.asm(FIR_K_CODE_B,
                        _fir_show_prog() + _fir_probe_hook_prog() +
                        _fir_wrap_i2cw_prog() + _fir_wrap_test_prog() +
                        _fir_wrap_switch_prog())
-    # the layout fits (the engine emits blindly - assert the budgets)
-    assert Ls[':gatestub'] + 18 * 4 <= FIR_K_STATE + FIR_K_STATE_LEN, \
+    # the layout fits (the engine emits blindly - assert the budgets).
+    # The word counts are EXACT (label tuples emit nothing - len(prog)
+    # would overcount by the labels and false-fail an honest fit).
+    _nw = lambda prog: sum(1 for p in prog if not p[0].startswith(':'))
+    assert Ls[':gatestub'] + _nw(Ls_prog) * 4 <= FIR_K_STATE + FIR_K_STATE_LEN, \
         'the state-tail stubs overran the state gap'
-    assert (Lb[':wrap_switch'] + len(_fir_wrap_switch_prog()) * 4
+    assert (Lb[':wrap_switch'] + _nw(_fir_wrap_switch_prog()) * 4
             <= FIR_K_CODE_B + FIR_K_CODE_B_LEN), 'code B overran its gap'
     assert (La[':fir_store'] + len([p for p in _fir_store_prog()
                                     if not p[0].startswith(':')]) * 4
             <= FIR_K_CODE_A + FIR_K_CODE_A_LEN), 'the store handler overran code A'
     # ---- the state block (data) ----
     st = bytearray(FIR_K_STATE_LEN)
-    # struct mutex (kernel 3.0, 32-bit): owner, wait_lock, wait_list{self}
-    _s.pack_into('<I', st, FIR_K_OFF_MUTEX + 0, 0)
+    # struct mutex (the shipped kernel is 3.10.14, 32-bit):
+    # count / wait_lock / wait_list{self}.  count MUST be 1: on 3.10 the
+    # lock fastpath is an atomic DECREMENT that acquires only when the
+    # old value is >= 1 (mutex_lock @ 0x803cf4ec: ll / addiu -1 / sc /
+    # bgez) and __mutex_init @ 0x8005a120 writes 1.  The 4.x-era
+    # "0 = unlocked" reading is WRONG on this kernel: a zero count is
+    # LOCKED, and the first boot-time codec write (the probe's cache
+    # sync, which runs BEFORE the probe hook's __mutex_init) would
+    # sleep forever on a pre-locked mutex - the 208 round-1 boot loop
+    # (dps_l2_report.md §36.5).
+    _s.pack_into('<I', st, FIR_K_OFF_MUTEX + 0, 1)
     _s.pack_into('<I', st, FIR_K_OFF_MUTEX + 4, 0)
     _s.pack_into('<II', st, FIR_K_OFF_MUTEX + 8,
                  FIR_K_STATE + FIR_K_OFF_MUTEX + 8,
@@ -1050,6 +1085,47 @@ def main(src, dst, disable=(), enable=None, manifest=None):
           f'{",".join(man["groups"]["enabled"])}; '
           f'uImage -> {man["patched_uimage_payload_sha256"][:12]} payload sha')
 
+# ---- 7c. the C1 (11-clock) FIR_KTXN application --------------------------
+# The 11-clock kernel is a DIFFERENT lineage: the C1S build (the 204-custom
+# base + the V1.1 clock transplant + the C1S settings table), not the
+# stock-V1.3-plus-groups image the main flow patches - and the main flow's
+# unconditional sanity anchors pin stock words the 204 custom deliberately
+# patched (e.g. 0x8034bc58), so the full patcher refuses the C1 kernel BY
+# DESIGN.  Every FIR_KTXN site is IDENTICAL in both lineages (verified
+# 2026-12-26 against the pinned builds: the four loader repoint words, the
+# test/write wrapper entries/exits, the probe jal, the fir_filter_switch
+# jal, the four cache-gate jal sites all hold the same stock words, and
+# the four §27.3 gaps are all-zero) - the port is tooling only: apply the
+# group onto the md5-pinned C1S kernel with a fresh patch set (no stock
+# sanity anchors).  The INPUT md5 pin IS the base anchor: the C1S kernel is
+# byte-gated (the audit's E2 reproduces it), so any other input dies here;
+# the group's own anchored words + zero-gap requirements ride on top.
+C1S_UIMAGE_MD5 = '032fdad108d622ffe736e6cd4323324d'   # the audit's EXPECT_UIMAGE_11 co-gate
+
+def main_fir_ktxn_c1(src, dst, manifest=None):
+    """apply ONLY the FIR_KTXN group (the step-2 staging + the step-3 sysfs
+    ABI) onto the pinned C1S 11-clock kernel."""
+    import hashlib as _h
+    import zlib as _z
+    raw = open(src, 'rb').read()
+    if _h.md5(raw).hexdigest() != C1S_UIMAGE_MD5:
+        sys.exit('patch_kernel_v13: --fir-ktxn-c1 refuses the input - '
+                 'not the pinned C1S 11-kernel (md5 mismatch)')
+    size = struct.unpack_from('>I', raw, 12)[0]
+    kk = _z.decompressobj(31).decompress(raw[64:64 + size])
+    ps_c1 = PatchSet(kernel='Ingenic X1000 ES9038PRO driver, DPS-L2 C1S '
+                          '1.1-clock kernel (md5-pinned base)',
+                    base=BASE)
+    ps_c1.declare('FIR_KTXN')
+    extra = fir_ktxn_declare(ps_c1, kk)
+    extra.update(fir_ktxn_declare_step3(ps_c1, kk))
+    man = ps_c1.apply(src, dst, enable={'FIR_KTXN'}, manifest_path=manifest,
+                      pre=(raw, kk), extra_manifest=extra)
+    print(f'patched {man["words_patched"]} words + FIR_KTXN data on the C1S '
+          f'11-kernel; groups on: {",".join(man["groups"]["enabled"])}; '
+          f'uImage -> {man["patched_uimage_payload_sha256"][:12]} payload sha')
+    return man
+
 if __name__ == '__main__':
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     flags = [a for a in sys.argv[1:] if a.startswith('--')]
@@ -1057,7 +1133,9 @@ if __name__ == '__main__':
     if '--manifest' in sys.argv:
         manifest = sys.argv[sys.argv.index('--manifest') + 1]
     disable = ('NOS',) if '--no-nos' in sys.argv else ()
-    if '--hbc2500-proof' in sys.argv:
+    if '--fir-ktxn-c1' in sys.argv:
+        main_fir_ktxn_c1(args[0], args[1], manifest)
+    elif '--hbc2500-proof' in sys.argv:
         hbc2500_proof()
         enable = set(ps.order)          # the proof group is default_off
     elif '--fir-ktxn' in sys.argv:
@@ -1068,4 +1146,5 @@ if __name__ == '__main__':
         enable = (set(ps.order) - ps.default_off - set(disable)) | {'FIR_KTXN'}
     else:
         enable = None
-    main(args[0], args[1], disable=disable, enable=enable, manifest=manifest)
+    if '--fir-ktxn-c1' not in sys.argv:
+        main(args[0], args[1], disable=disable, enable=enable, manifest=manifest)

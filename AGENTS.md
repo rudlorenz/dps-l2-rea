@@ -15,13 +15,16 @@ images, extracted artifacts, mod sources and device log mirrors.
 - **Never commit without explicit approval.** Ask first, every time,
   including for files under `dps-l2/`.
 - New firmware images go in `dps-l2/firmware/custom/` (e.g.
-  `update_<version>.upt`). Tracked there: the current pair (207),
-  the 206r4 pair (**KEPT as the pre-refactor record per the owner's
-  call — 207's lineage base, the audit's flip-delta gate measures
-  against it**), the 205 pair (the campaign lineage base the audit's
-  C2 delta is measured against + the C1 chain's output), and the
-  vendor 204 base (the C1 builder's input) — other superseded pairs
-  are untracked once their round ships (the report is the record).
+  `update_<version>.upt`). Tracked there: the current pair (208, the
+  FIR_KTXN roll), the 207 pair (**KEPT as the validated record — the
+  208 session's rollback, and the audit's S92-only roll-delta gate
+  measures against it**), the 206r4 pair (**KEPT as the pre-refactor
+  record per the owner's call — 207's lineage base, the audit's
+  flip-delta gate measures against it**), the 205 pair (the campaign
+  lineage base the audit's C2 delta is measured against + the C1
+  chain's output), and the vendor 204 base (the C1 builder's input) —
+  other superseded pairs are untracked once their round ships (the
+  report is the record).
 - `dps-l2/` is mostly untracked by design, with tracked exceptions:
   `dps-l2/firmware/` (Git LFS for `.upt` images) and `dps-l2/mod/`
   (the dpsmod sources and build flow); `dps-l2/analysis/` is
@@ -132,22 +135,37 @@ images, extracted artifacts, mod sources and device log mirrors.
   legacy_sync guard + the mirror reconcile, the edge apply at the
   first audio DMA edge, the re-armable watcher's arm/exit lifecycle,
   the reboot re-park via the boot seed, and the idempotent Standard
-  resolution.
+  resolution; since the 208 FIR_KTXN roll the kernel-patch battery
+  also drives `patch_kernel_v13.py`'s own `--fir-ktxn-c1` entry
+  point synthetically (a monkey-patched pin): the fresh-patch-set
+  application must equal the direct group application byte-for-byte,
+  and a non-pinned base must be refused before any word moves; since
+  the 208 round-2 re-roll it also asserts the step-3 state block's
+  mutex **count == 1** (the 3.10.14 decrement-fastpath semantics —
+  a zero count is LOCKED there and boot-looped the first 208 flash,
+  report §36.5) and the entry wrappers' arg spill/reload sequences
+  straddling the `mutex_lock` call (the contended slowpath clobbers
+  everything caller-saved).
 - **Firmware images are LFS content — invisible to nix**: the
   shipped-pair audit is a LOCAL script,
   `nix develop -c bash tests/firmware_audit.sh` (ISO integrity,
-  the kernel pair's byte-identity, the 207-vs-206r4 flip delta +
-  the kept record's own 206r4-vs-205 campaign delta, the patcher
-  reproducibility, and the C1 11-kernel builder reproducibility
-  from the tracked `dps-l2/mod/` scripts). `--rebuild` (run under
+  the 208 ktxn kernel pins + the differs-by-design gate (the roll
+  surrenders the byte-identical-kernel guarantee, §33.4), the
+  208-vs-207 S92-only roll delta + the 207-vs-206r4 flip delta +
+  the kept record's own 206r4-vs-205 campaign delta, the `--fir-ktxn`
+  / `--fir-ktxn-c1` payload reproducibility + composition, and the
+  C1 11-kernel builder reproducibility from the tracked
+  `dps-l2/mod/` scripts). `--rebuild` (run under
   `nix develop .#fwbuild`) additionally rebuilds the `.so`,
   `scrobbled` and `keymapd` from source via the tracked
-  `build_207.sh` — byte-compare vs the md5 ledger — and the full
-  rootfs from the 206r4 extraction, gated as a
-  tree compare (mkfs.ubifs embeds a build-time-derived superblock
-  sequence number, so SYSTEM.UBI bytes are NOT reproducible).
-  A rebuild must re-run it and update its md5
-  ledger at the top of the script (plus the report's §30.2).
+  `build_208.sh` — byte-compare vs the md5 ledger + the ktxn kernel
+  payloads — and the full rootfs from the 206r4 extraction, gated
+  as a tree compare (mkfs.ubifs embeds a build-time-derived
+  superblock sequence number, so SYSTEM.UBI bytes are NOT
+  reproducible; the uImage header ts is per-build, so the ktxn
+  kernel GATES are the decompressed payloads). A rebuild must
+  re-run it and update its md5 ledger at the top of the script
+  (plus the report's round chapter).
 
 ## Shells
 
@@ -162,13 +180,15 @@ images, extracted artifacts, mod sources and device log mirrors.
 - `nix develop .#fwbuild` — the dpsmod build environment: zig
   (mipsel cross via `zig cc`), mkfs.ubifs, python3+fontTools+Pillow;
   builds `libdpsmod.so`, `scrobbled`, `keymapd` and the full update
-  image (`dps-l2/mod/build_207.sh` — the tracked, from-sources-only
-  builder of the 207 pair flip: the armed `.so`, the §7.2/§7.4
-  scrobbler, the new `keymapd`, S92 VER 56, the fixed-font scale
-  bars, derived from the kept 206r4 pair; gated by
-  `tests/firmware_audit.sh --rebuild`; `build_206r4.sh` stays
-  tracked as the pre-refactor pair's builder — the old
-  `build_v13.sh`/`adb_install.sh` are deprecated)
+  image (`dps-l2/mod/build_208.sh` — the tracked, from-sources-only
+  builder of the 208 FIR_KTXN pair: the ktxn kernels (the stock-V1.3
+  `--fir-ktxn` patch + the md5-pinned C1S base via `--fir-ktxn-c1`),
+  the byte-identical-to-207 `.so`/`scrobbled`/`keymapd`, S92 VER 57,
+  the 13-member rootfs delta, derived from the kept 206r4 pair;
+  gated by `tests/firmware_audit.sh --rebuild`;
+  `build_207.sh`/`build_206r4.sh` stay tracked as their pairs'
+  builders — the old `build_v13.sh`/`adb_install.sh` are
+  deprecated)
 
 Files an agent may touch: `pkgs/rea-agents.nix` (REA from the npm
 tarball; update = bump version+hash, rebuild, re-copy the skill into

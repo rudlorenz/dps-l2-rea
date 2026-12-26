@@ -404,10 +404,45 @@ def main():
               o3[st + 0x310 - BASE:st + 0x310 - BASE + 64] ==
               bytes(k3[0x8041d7b8 - BASE:0x8041d7b8 - BASE + 64]))
 
-        # the mutex image: owner/wait_lock zero, the wait list self-linked
-        check("FIR_KTXN step3: the mutex image is a valid unlocked mutex",
-              r3(st) == 0 and r3(st + 4) == 0 and
+        # the mutex image: count 1 (the shipped kernel is 3.10.14 - the lock
+        # fastpath is an atomic DECREMENT acquiring only when the old value
+        # is >= 1, and __mutex_init writes 1; a zero count is LOCKED there),
+        # wait_lock zero, the wait list self-linked
+        check("FIR_KTXN step3: the mutex image is a valid unlocked mutex "
+              "(count=1, the 3.10.14 decrement fastpath)",
+              r3(st) == 1 and r3(st + 4) == 0 and
               r3(st + 8) == st + 8 and r3(st + 12) == st + 8)
+        # the entry wraps spill their LIVE args around the mutex_lock call:
+        # the fastpath happens to preserve them (ll/sc on v0/v1 only) but
+        # the CONTENDED slowpath clobbers everything caller-saved.  Right-
+        # sized per the stock bodies: es9038_pro_i2c_write consumes a0 only
+        # (its a1/a2/a3 are each written before any read), while the test
+        # store handler (dev, attr, buf, count) keeps all four args live.
+        iw_save = b''.join(struct.pack('<I', _ins(0, 'sw', r, off, 'sp'))
+                           for r, off in (('ra', 4), ('a0', 0)))
+        iw_rest = b''.join(struct.pack('<I', _ins(0, 'lw', r, off, 'sp'))
+                           for r, off in (('a0', 0), ('ra', 4)))
+        te_save = b''.join(struct.pack('<I', _ins(0, 'sw', r, off, 'sp'))
+                           for r, off in (('ra', 0x14), ('a0', 0x10),
+                                          ('a1', 0xc), ('a2', 0x8),
+                                          ('a3', 0x4)))
+        te_rest = b''.join(struct.pack('<I', _ins(0, 'lw', r, off, 'sp'))
+                           for r, off in (('a3', 0x4), ('a2', 0x8),
+                                          ('a1', 0xc), ('a0', 0x10),
+                                          ('ra', 0x14)))
+        jal_lock = struct.pack('<I', _ins(0, 'jal', v13.FIR_K_MUTEX_LOCK))
+        codeB = o3[0x803e0dc8 - BASE:0x803e0dc8 - BASE + 872]
+        def spans_lock(save, rest):
+            i, j = codeB.find(save), codeB.find(rest)
+            return (i >= 0 and j >= 0 and i < j and
+                    codeB.find(jal_lock, i, j) >= 0 and
+                    codeB.count(save) == 1 and codeB.count(rest) == 1)
+        check("FIR_KTXN step3: wrap_i2cw spills + reloads a0 (its only live "
+              "arg) across the lock call",
+              spans_lock(iw_save, iw_rest))
+        check("FIR_KTXN step3: wrap_test spills + reloads all four args "
+              "across the lock call",
+              spans_lock(te_save, te_rest))
 
         # a dirty state gap must fail validation (require_zero)
         k4 = bytearray(k3)
@@ -424,6 +459,46 @@ def main():
         except SystemExit as e:
             check("FIR_KTXN step3: a dirty state gap fails validation",
                   "range not zero" in str(e))
+
+        # ---- FIR_KTXN C1 (--fir-ktxn-c1): the 11-clock lineage port ----
+        # the C1 application (dps_l2_report.md §36.2) is a FRESH patch set
+        # (the C1 lineage patched words the stock sanity anchors pin, so
+        # the main flow refuses that kernel BY DESIGN) + an md5 pin on the
+        # INPUT image.  Driven synthetically: the step-3-seeded image (the
+        # full anchor set) with its own md5 monkey-patched into the pin,
+        # run through v13.main_fir_ktxn_c1 itself (the real entry point,
+        # not a re-driven descriptor) - the payload must equal the direct
+        # group application byte-for-byte (the fresh-set path may not
+        # drift from the proven one), and a wrong-md5 input must die.
+        import hashlib as _hl
+        c1_img = os.path.join(d, "c1_synth_uimage.bin")
+        open(c1_img, 'wb').write(wrap_uimage(k3))
+        real_pin = v13.C1S_UIMAGE_MD5
+        v13.C1S_UIMAGE_MD5 = _hl.md5(open(c1_img, 'rb').read()).hexdigest()
+        try:
+            manc = v13.main_fir_ktxn_c1(c1_img, os.path.join(d, "c1_out.bin"))
+        finally:
+            v13.C1S_UIMAGE_MD5 = real_pin
+        oc = open(os.path.join(d, "c1_out.bin.vmlinux"), 'rb').read()
+        check("FIR_KTXN C1: the pinned-base application == the direct "
+              "group application on the same image (the fresh patch set "
+              "does not drift)",
+              oc == o3)
+        check("FIR_KTXN C1: the manifest reports ONLY the group",
+              manc["groups"]["enabled"] == ["FIR_KTXN"] and
+              manc["groups"]["disabled"] == [])
+        # the md5 pin: any other base is refused before a word moves
+        k_badpin = bytearray(k3)
+        struct.pack_into('<I', k_badpin, v13.FIR_KTXN_STAGING + 4 - BASE, 7)
+        open(c1_img, 'wb').write(wrap_uimage(k_badpin))
+        try:
+            v13.main_fir_ktxn_c1(c1_img, os.path.join(d, "c1_bad_out.bin"))
+            fail("FIR_KTXN C1: a non-pinned base was accepted")
+        except SystemExit as e:
+            check("FIR_KTXN C1: a non-pinned base is refused (the md5 gate)",
+                  "refuses the input" in str(e))
+        check("FIR_KTXN C1: the refusal never touched the output",
+              not os.path.exists(os.path.join(d, "c1_bad_out.bin")))
 
     print(f"== {fails} KERNEL PATCH CHECK(S) FAILED ==" if fails
           else "ALL KERNEL PATCH CHECKS PASSED")

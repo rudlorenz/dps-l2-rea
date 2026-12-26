@@ -5,35 +5,56 @@
 #
 #   nix develop -c bash tests/firmware_audit.sh
 #
-# What it verifies on the built 207 pair (the pair flip), its kept 206r4
-# base (the pre-refactor record) and the 205 lineage base:
+# What it verifies on the built 208 pair (the FIR_KTXN roll, report §36),
+# its kept 207 record (the validated rollback for the 208 session) and the
+# kept 206r4/205 lineage bases:
 #   A. ISO integrity: every UPDATE.TXT md5= line matches the actual member
-#   B. the kernel pair is byte-identical to the device-proven kernels and
-#      to the 206r4 pair (kernels never change at the flip)
-#   C. the 207 rootfs delta vs the 206r4 base is EXACTLY the flip's 13
+#   B. the kernel pair: the 208 ktxn kernels match the ledger md5s, DIFFER
+#      from the kept 206r4/207 records BY DESIGN (the roll surrenders the
+#      byte-identical-kernel guarantee of the 205/206/207 pairs, §33.4),
+#      and fit their base members' sector allocations; the kept 207 record
+#      is still byte-identical to the 206r4 pair (kernels never moved
+#      before the roll)
+#   C. the 208 rootfs delta vs the 206r4 base is EXACTLY the flip's 13
 #      members (the armed .so hardlink pair, the §7.2/§7.4 scrobbled, the
-#      NEW keymapd, S92 VER 56 + the §8.1 script set S93/S95/S89adb/
+#      NEW keymapd, S92 VER 57 + the §8.1 script set S93/S95/S89adb/
 #      adbserver/hiby_player.sh + the NEW usr/lib/dpsmod.sh they source,
 #      the two fixed-font scale bars), with modes/ownership intact (the
-#      fakeroot trap) and dash -n clean.  The §8.1 set is BOOT-CRITICAL:
+#      fakeroot trap) and dash -n clean - AND the 208-vs-207 delta is S92
+#      ALONE (the roll's one rootfs member: the VER bump is the on-device
+#      marker + the one-time state reset).  The §8.1 set is BOOT-CRITICAL:
 #      the shipped S92 sources /usr/lib/dpsmod.sh unguarded, and dash
 #      EXITS a script whose `.` cannot open - the pair must never roll
 #      without the library (a staged S92 without it aborts at boot)
 #   C2. the kept 206r4 record's own delta vs the 205 lineage base is
-#      exactly the 206-campaign files (unchanged by the flip)
+#      exactly the 206-campaign files (unchanged by the flip and the roll)
 #   D. shipped binary content: no removed scrobbler strings, the version
-#      markers (S92 VER 56, the .so build-207 script header), the .so's
+#      markers (S92 VER 57, the .so build-207 script header - the .so is
+#      byte-identical to the 207 pair's), the .so's
 #      fixed FIR byte-register emit
 #   E. patcher reproducibility: patch_kernel_v13.py on the stock V1.3
-#      UIMAGE reproduces the shipped 13-kernel BYTE-FOR-BYTE, and refuses
-#      an already-patched kernel (anchor guard)
+#      UIMAGE reproduces the KEPT 207 record's 13-kernel BYTE-FOR-BYTE,
+#      and refuses an already-patched kernel (anchor guard)
+#   E3. --fir-ktxn (the 208 roll's 13-kernel): the staged tables, the
+#      loader repoints, the step-3 sysfs ABI cave decoded against the
+#      manifest, and the rebuilt DECOMPRESSED payload == the shipped
+#      208 ktxn 13-kernel's (the uImage header ts is per-build - the
+#      payload, not the file md5, is the reproducibility gate)
 #   E2. the C1 builder (build_c1_upt.py -> build_c1s_upt.py, now tracked in
-#      dps-l2/mod/) reproduces the shipped 11-kernel byte-for-byte in
+#      dps-l2/mod/) reproduces the pinned C1S 11-kernel byte-for-byte in
 #      kernel-only mode (no ISO/rootfs inputs; every word verify-then-write)
+#   E4. --fir-ktxn-c1 (the 208 roll's 11-kernel, report §36.2): the
+#      md5-pinned C1S base + ONLY the FIR_KTXN group on a FRESH patch set
+#      (the C1 lineage patched words the main flow's stock sanity anchors
+#      pin - the main patcher refuses that kernel BY DESIGN); the rebuilt
+#      payload == the shipped one, the staged tables == the C1 kernel's
+#      OWN tables, the composition footprint is the anchored words + the
+#      declared gaps and NOTHING else, and a non-pinned base is refused
 #   F. the stock V1.3 kernel's own FIR tables match the tables embedded
 #      in the .so source (fir_tables.inc + libdpsmod_trace.c: hiby_ref
 #      + the vendor stage-2 image), and
-#      the patched kernel's table is the NOS pulse (the kernel-NOS route)
+#      the patched kernel's table is the NOS pulse (the kernel-NOS route),
+#      with the shipped 208 ktxn kernel's live + staged tables the same
 #   H. the player profile (player_profile.h): the exact ELF
 #      size + the fingerprint sentinel words + EVERY patch-table anchor
 #      word in the TU, validated against the real hiby_player extracted
@@ -43,13 +64,15 @@
 #      `nix develop .#fwbuild -c bash tests/firmware_audit.sh --rebuild`)
 #      from-source reproducibility: the .so and scrobbled rebuilt with the
 #      production zig commands must equal the md5 ledger BYTE-FOR-BYTE,
-#      and the full rootfs rebuilt from the flashed-206 extraction + the
-#      rebuilt binaries must be TREE-IDENTICAL to the shipped 206r4
-#      rootfs (content, modes, owners).  SYSTEM.UBI bytes are NOT
+#      the ktxn kernel payloads must equal the shipped ones, and the full
+#      rootfs rebuilt from the kept 206r4 extraction + the rebuilt
+#      binaries must be TREE-IDENTICAL to the shipped 208 rootfs
+#      (content, modes, owners).  SYSTEM.UBI bytes are NOT
 #      compared: mkfs.ubifs embeds a build-time-derived superblock
 #      sequence number (~7.7 KB of SB/LPT drift between two builds from
 #      identical trees) - the tree comparison is the reproducibility
-#      gate for the rootfs, the md5 ledger for the binaries.
+#      gate for the rootfs, the md5 ledger for the binaries, the
+#      decompressed payloads for the kernels.
 #
 # The expected md5s below are the ledger - a rebuild changes them, and the
 # update is a conscious edit here plus the report's §30.2 ledger.
@@ -61,19 +84,23 @@ FW="$ROOT/dps-l2/firmware"
 ISO="$HERE/upt_iso.py"
 WORK="${AUDIT_DIR:-$(mktemp -d)}"
 
-# the ledger (the 207 pair flip, 2026-12-23) - a rebuild changes these,
-# and the update is a conscious edit here plus the report's §30.2 ledger
-# (the retired 206r4 pins stay below as the kept-record column).
-EXPECT_SO_MD5=ba3cab8e24b31be81138e9a44d7b4b3e  # libdpsmod VER 56 (the flip: the armed seams + the §34.6 fixes + the rails-down pick park, report §35.2)
+# the ledger (the 208 FIR_KTXN roll, 2026-12-26 - report §36) - a rebuild
+# changes these, and the update is a conscious edit here plus the report's
+# §30.2 ledger (the 207 and 206r4 pins stay below as the kept-record
+# columns: the 207 pair is the validated rollback for the 208 session).
+EXPECT_SO_MD5=ba3cab8e24b31be81138e9a44d7b4b3e  # libdpsmod VER 56 (BYTE-IDENTICAL to the 207 pair's - the roll changes no userspace byte; the armed flip build, report §35.2)
 EXPECT_SO_MD5_206R4=c8b81b19fbfc112c1ca9efffed3a6ffb  # the kept pre-refactor record (206r4, VER 54)
 EXPECT_SCROB_MD5=f292754a17dc59f293dd3c3c4f10653e    # scrobbled 1.7 (207 §7.2/§7.4 + the probe-deadline clear, the flush_one byte accounting)
 EXPECT_SCROB_MD5_206R4=b359f8d98d063b254d90b2b4b9edba3c  # the kept record (§29.13: the STALL policy accepted as-is)
 EXPECT_KEYMAPD_MD5=a3730c4d693370863983d24ffeabe9d7  # keymapd 1.0 (report §33.6 + the marker-ownership guard, the refused-file dedup)
 EXPECT_PNG_IIR=28914efef47f654e4b54b43a54e56849        # §9.5/§33.6: the fixed-font iir bar (msyh.ttf, no silent fallback)
 EXPECT_PNG_DPLL=94f77446565411d301d50f0412819298     # §9.5/§33.6: the fixed-font dpll bar
-EXPECT_UIMAGE_13=80012db241480898974524bef4d71b83     # the device-proven 1.3-clock kernel (unchanged by the flip)
-EXPECT_UIMAGE_11=032fdad108d622ffe736e6cd4323324d     # the device-proven C1 1.1-clock kernel (unchanged by the flip)
-EXPECT_SYSTEM_207=805b2e6cc943cdecfd57b446cc04d10d     # the 207 rootfs (the armed build + the §8.1 script set + dpsmod.sh + the VER-56 park)
+EXPECT_UIMAGE_13=80012db241480898974524bef4d71b83     # the kept 207 record's 13-kernel (the device-proven pair, unchanged since the flip)
+EXPECT_UIMAGE_11=032fdad108d622ffe736e6cd4323324d     # the kept 207 record's 11-kernel (the device-proven C1 kernel; the --fir-ktxn-c1 pin, section E4)
+EXPECT_KTXN_UIMAGE_13=a921c515da935c5a4f5d8fb517f63016  # the 208 ktxn 13-kernel (all shipped groups + FIR_KTXN on stock V1.3; the round-2 fix: the mutex count=1 + the wrapper arg spills, report §36.5; the uImage header ts is per-build - the DECOMPRESSED payload is the reproducibility gate, sections E3/G)
+EXPECT_KTXN_UIMAGE_11=cbc32bdb66956f66a7c7e498dbee1557  # the 208 ktxn 11-kernel (the md5-pinned C1S base + ONLY the FIR_KTXN group, report §36.2; the same round-2 fixes; payload gate in E4/G)
+EXPECT_SYSTEM_207=805b2e6cc943cdecfd57b446cc04d10d     # the kept 207 rootfs record (the armed build + the §8.1 script set + dpsmod.sh + the VER-56 park)
+EXPECT_SYSTEM_208=88a9f3f827d0ce142f1856f637249901     # the 208 rootfs (the 207 record + S92 VER 57 ONLY - the roll's one rootfs member, report §36; the first roll's 642c486b… is the retired round-1 record)
 EXPECT_SYSTEM_R2=a9c76cbe2f294cc456ffa7bbe60de514     # the 206r4 rootfs (the flip's base, kept tracked as the pre-refactor record)
 
 FAILS=0
@@ -84,8 +111,10 @@ check_eq() { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1 (got '$2', want '$3
 need() { command -v "$1" >/dev/null 2>&1 || { echo "missing tool: $1 (run in: nix develop -c)"; exit 2; }; }
 need python3; need ubireader_extract_files; need fakeroot; need md5sum; need gunzip
 
-img13_207="$FW/custom/update_13_207.upt"     # 207 (the pair flip): the current pair
-img11_207="$FW/custom/update_11_207.upt"
+img13_208="$FW/custom/update_13_208.upt"     # 208 (the FIR_KTXN roll): the CURRENT pair
+img11_208="$FW/custom/update_11_208.upt"
+img13_207="$FW/custom/update_13_207.upt"     # 207 (the pair flip): the kept VALIDATED
+img11_207="$FW/custom/update_11_207.upt"     # record - the 208 session's rollback
 img13r3="$FW/custom/update_13_206r4.upt"     # 206r4 (§29.13): the kept pre-refactor
 img11r3="$FW/custom/update_11_206r4.upt"     # record (the flip's base pair)
 img13="$FW/custom/update_13_205.upt"     # the 206 campaign's lineage base: the
@@ -93,7 +122,7 @@ img11="$FW/custom/update_11_205.upt"     # shipped 205 pair (the superseded
                                          # 206/206r2 images were untracked,
                                          # §29.12)
 imgstock="$FW/L2-V1.3/update.upt"
-for f in "$img13_207" "$img11_207" "$img13r3" "$img11r3" "$img13" "$img11" "$imgstock"; do
+for f in "$img13_208" "$img11_208" "$img13_207" "$img11_207" "$img13r3" "$img11r3" "$img13" "$img11" "$imgstock"; do
     [ -f "$f" ] || { echo "missing image: $f"; exit 2; }
 done
 mkdir -p "$WORK"
@@ -101,7 +130,7 @@ cd "$WORK"
 
 # ---- A. ISO integrity: UPDATE.TXT md5= lines vs the actual members -------
 printf 'A. ISO integrity\n'
-for img in "$img13_207" "$img11_207"; do
+for img in "$img13_208" "$img11_208" "$img13_207" "$img11_207"; do
     python3 "$ISO" "$img" upd_$(basename "$img").txt UPDATE.TXT >/dev/null
     python3 "$ISO" "$img" > members_$(basename "$img").txt
     u="$(basename "$img")"
@@ -112,57 +141,105 @@ for img in "$img13_207" "$img11_207"; do
         check_eq "$u: UPDATE.TXT $1 md5 matches the $2 member" "$got" "$want"
     done
 done
-check_eq "both 207 images carry the same SYSTEM.UBI" \
+check_eq "both 208 images carry the same SYSTEM.UBI" \
+    "$(awk '$3=="SYSTEM.UBI"{print $1}' members_update_13_208.upt.txt)" \
+    "$(awk '$3=="SYSTEM.UBI"{print $1}' members_update_11_208.upt.txt)"
+check_eq "the 208 rootfs md5 (the ledger)" \
+    "$(awk '$3=="SYSTEM.UBI"{print $1}' members_update_13_208.upt.txt)" "$EXPECT_SYSTEM_208"
+check_eq "both 207 images carry the same SYSTEM.UBI (the kept record)" \
     "$(awk '$3=="SYSTEM.UBI"{print $1}' members_update_13_207.upt.txt)" \
     "$(awk '$3=="SYSTEM.UBI"{print $1}' members_update_11_207.upt.txt)"
-check_eq "the 207 rootfs md5 (the ledger)" \
+check_eq "the kept 207 rootfs md5 (the rollback record)" \
     "$(awk '$3=="SYSTEM.UBI"{print $1}' members_update_13_207.upt.txt)" "$EXPECT_SYSTEM_207"
 # the kept 206r4 record is intact (the flip's base must never drift)
 python3 "$ISO" "$img13r3" > members_update_13_206r4.upt.txt
 check_eq "the kept 206r4 rootfs md5 (the record)" \
     "$(awk '$3=="SYSTEM.UBI"{print $1}' members_update_13_206r4.upt.txt)" "$EXPECT_SYSTEM_R2"
 
-# ---- B. the kernel pair: byte-identical to the device-proven kernels ----
+# ---- B. the kernel pair ----------------------------------------------------
+# the 208 pair's kernels CARRY FIR_KTXN (the roll's delta - the byte-
+# identical-kernel guarantee of the 205/206/207 pairs is surrendered BY
+# DESIGN, report §33.4/§36); the kept 207/206r4/205 records must still
+# hold their proven bytes.
 printf 'B. the kernel pair\n'
+python3 "$ISO" "$img13_208" k_13_UIMAGE.BIN UIMAGE.BIN
+python3 "$ISO" "$img11_208" k_11_UIMAGE.BIN UIMAGE.BIN
 python3 "$ISO" "$img13_207" r3_13_UIMAGE.BIN UIMAGE.BIN
 python3 "$ISO" "$img11_207" r3_11_UIMAGE.BIN UIMAGE.BIN
 python3 "$ISO" "$img13r3"   r4_13_UIMAGE.BIN UIMAGE.BIN
 python3 "$ISO" "$img11r3"   r4_11_UIMAGE.BIN UIMAGE.BIN
 python3 "$ISO" "$img13"     f13_UIMAGE.BIN  UIMAGE.BIN
 python3 "$ISO" "$img11"     f11_UIMAGE.BIN  UIMAGE.BIN
-check_eq "13-kernel == the device-proven pair (md5)" "$(md5sum r3_13_UIMAGE.BIN | cut -d' ' -f1)" "$EXPECT_UIMAGE_13"
-check_eq "11-kernel == the device-proven pair (md5)" "$(md5sum r3_11_UIMAGE.BIN | cut -d' ' -f1)" "$EXPECT_UIMAGE_11"
-cmp -s r3_13_UIMAGE.BIN r4_13_UIMAGE.BIN && ok "the 13 UIMAGE is byte-identical to the 206r4 pair's (kernels never change at the flip)" \
-                                            || fail "the 13 UIMAGE differs from the 206r4 pair's"
-cmp -s r3_11_UIMAGE.BIN r4_11_UIMAGE.BIN && ok "the 11 UIMAGE is byte-identical to the 206r4 pair's" \
-                                            || fail "the 11 UIMAGE differs from the 206r4 pair's"
+check_eq "the 208 ktxn 13-kernel md5 (the ledger)" "$(md5sum k_13_UIMAGE.BIN | cut -d' ' -f1)" "$EXPECT_KTXN_UIMAGE_13"
+check_eq "the 208 ktxn 11-kernel md5 (the ledger)" "$(md5sum k_11_UIMAGE.BIN | cut -d' ' -f1)" "$EXPECT_KTXN_UIMAGE_11"
+# the roll's defining INVERSE gate: the 208 kernels differ from the kept
+# 206r4 record's (if they do not, the FIR_KTXN application did not ship)
+cmp -s k_13_UIMAGE.BIN r4_13_UIMAGE.BIN && fail "the 208 13-kernel is byte-identical to the 206r4 record's (the FIR_KTXN roll did not land)" \
+                                              || ok "the 208 13-kernel differs from the 206r4 record's (the FIR_KTXN roll - the design delta, report §36)"
+cmp -s k_11_UIMAGE.BIN r4_11_UIMAGE.BIN && fail "the 208 11-kernel is byte-identical to the 206r4 record's (the FIR_KTXN roll did not land)" \
+                                              || ok "the 208 11-kernel differs from the 206r4 record's (the FIR_KTXN roll - the design delta, report §36)"
+# the repack-in-place constraint: each ktxn kernel must fit the sector
+# allocation its 206r4 base member occupies (repack refuses overflow at
+# build time; this pins the tight 13-kernel fit as an audit gate)
+for pr in "k_13 r4_13" "k_11 r4_11"; do
+    set -- $pr
+    cap=$(( ($(stat -c %s "$2"_UIMAGE.BIN) + 2047) / 2048 * 2048 ))
+    if [ "$(stat -c %s "$1"_UIMAGE.BIN)" -le "$cap" ]; then
+        ok "the $1 kernel fits the base member's sector allocation ($cap B)"
+    else
+        fail "the $1 kernel overflows the base member's allocation ($cap B)"
+    fi
+done
+check_eq "the kept 207 record's 13-kernel == the device-proven pair (md5)" "$(md5sum r3_13_UIMAGE.BIN | cut -d' ' -f1)" "$EXPECT_UIMAGE_13"
+check_eq "the kept 207 record's 11-kernel == the device-proven pair (md5)" "$(md5sum r3_11_UIMAGE.BIN | cut -d' ' -f1)" "$EXPECT_UIMAGE_11"
+cmp -s r3_13_UIMAGE.BIN r4_13_UIMAGE.BIN && ok "the kept 207 13 UIMAGE is byte-identical to the 206r4 pair's (the flip never touched the kernels)" \
+                                            || fail "the kept 207 13 UIMAGE differs from the 206r4 pair's"
+cmp -s r3_11_UIMAGE.BIN r4_11_UIMAGE.BIN && ok "the kept 207 11 UIMAGE is byte-identical to the 206r4 pair's" \
+                                            || fail "the kept 207 11 UIMAGE differs from the 206r4 pair's"
 cmp -s r4_13_UIMAGE.BIN f13_UIMAGE.BIN && ok "the 206r4 13 UIMAGE still matches the flashed 206 one (the record)" \
                                           || fail "the 206r4 13 UIMAGE differs from the flashed 206 one"
 cmp -s r4_11_UIMAGE.BIN f11_UIMAGE.BIN && ok "the 206r4 11 UIMAGE still matches the flashed 206 one (the record)" \
                                           || fail "the 206r4 11 UIMAGE differs from the flashed 206 one"
 
-# ---- C. the 207 rootfs delta vs the kept 206r4 base (THE FLIP GATE) ------
-printf 'C. the 207 rootfs delta vs 206r4 (ubireader under fakeroot, modes kept)\n'
+# ---- C. the 208 rootfs delta vs the kept 206r4 base (THE ROLL GATE) --------
+# the 208 rootfs is the 207 flip's tree + S92 VER 57 ONLY (report §36): the
+# delta vs 206r4 is still exactly the flip's 13 members, and the delta vs
+# the kept 207 record is S92 alone.
+printf 'C. the 208 rootfs delta vs 206r4 (ubireader under fakeroot, modes kept)\n'
+python3 "$ISO" "$img13_208" sys_208.UBI SYSTEM.UBI
 python3 "$ISO" "$img13_207" sys_207.UBI SYSTEM.UBI
 python3 "$ISO" "$img13r3"   sys_r2.UBI SYSTEM.UBI
-rm -rf rt_207 rt_r3 rt_f
+rm -rf rt_208 rt_207 rt_r3 rt_f
+fakeroot -s fk_208.state -- ubireader_extract_files -k sys_208.UBI -o rt_208 >/dev/null 2>&1
 fakeroot -s fk_207.state -- ubireader_extract_files -k sys_207.UBI -o rt_207 >/dev/null 2>&1
 fakeroot -s fk_audit.state -- ubireader_extract_files -k sys_r2.UBI -o rt_r3 >/dev/null 2>&1
-delta=$(diff -rq rt_207 rt_r3 2>/dev/null | sed 's|rt_207/||;s|rt_r3/||' | sort)
-# the flip delta: the armed .so's hardlink pair (usr/lib + usr/lib32
-# extracts as TWO members - usr/lib32 is a SYMLINK to lib that
-# ubireader flattens into a copy), the §7.2/§7.4 scrobbled, S92 VER 56,
-# the §8.1 script set (S93/S95/S89adb/adbserver.sh/hiby_player.sh), and
-# the two fixed-font scale bars = ELEVEN changed files; the NEW members
-# are keymapd + dpsmod.sh (which extracts TWICE, like the .so pair) =
-# THREE "Only in" lines
+# the roll's second rootfs gate FIRST: the 208 rootfs vs the kept 207
+# record is EXACTLY one member - S92 (the VER bump: the on-device marker
+# of the kernel-changing pair + the one-time state reset, report §36).
+# Nothing else may move between the two shipped pairs.
+delta7=$(diff -rq rt_208 rt_207 2>/dev/null | sed 's|rt_208/||;s|rt_207/||' | sort)
+n7=$(printf '%s\n' "$delta7" | grep -c '^Files ')
+nn7=$(printf '%s\n' "$delta7" | grep -c '^Only in ')
+if [ "$n7" -eq 1 ] && [ "$nn7" -eq 0 ]; then ok "the 208-vs-207 rootfs delta is exactly one member (the roll's S92 VER bump)"; else fail "the 208-vs-207 delta is $n7 changed / $nn7 new (want 1 / 0)"; printf '%s\n' "$delta7"; fi
+printf '%s\n' "$delta7" | grep -q "etc/init.d/S92_00_dpsmod" && ok "  . the one changed member is S92" || fail "S92 missing from the 208-vs-207 delta"
+check_eq "the 208 S92 carries VER=57 (the marker + the one-time state reset)" "$(sed -n 's/^VER=//p' rt_208/etc/init.d/S92_00_dpsmod)" "57"
+check_eq "the kept 207 record's S92 still carries VER=56" "$(sed -n 's/^VER=//p' rt_207/etc/init.d/S92_00_dpsmod)" "56"
+delta=$(diff -rq rt_208 rt_r3 2>/dev/null | sed 's|rt_208/||;s|rt_r3/||' | sort)
+# the flip delta (unchanged by the roll): the armed .so's hardlink pair
+# (usr/lib + usr/lib32 extracts as TWO members - usr/lib32 is a SYMLINK to
+# lib that ubireader flattens into a copy), the §7.2/§7.4 scrobbled, S92
+# (VER 57 in the 208 pair), the §8.1 script set
+# (S93/S95/S89adb/adbserver.sh/hiby_player.sh), and the two fixed-font
+# scale bars = ELEVEN changed files; the NEW members are keymapd +
+# dpsmod.sh (which extracts TWICE, like the .so pair) = THREE "Only in"
+# lines
 n=$(printf '%s\n' "$delta" | grep -c '^Files ')
 nnew=$(printf '%s\n' "$delta" | grep -c '^Only in ')
-if [ "$n" -eq 11 ] && [ "$nnew" -eq 3 ]; then ok "the flip delta vs 206r4 is exactly the 13 members (11 changed + keymapd + dpsmod.sh x2 new)"; else fail "the delta is $n changed / $nnew new (want 11 / 3)"; printf '%s\n' "$delta"; fi
+if [ "$n" -eq 11 ] && [ "$nnew" -eq 3 ]; then ok "the flip delta vs 206r4 is exactly the 13 members (11 changed + keymapd + dpsmod.sh x2 new) - the roll adds none"; else fail "the delta is $n changed / $nnew new (want 11 / 3)"; printf '%s\n' "$delta"; fi
 printf '%s\n' "$delta" | grep -q "usr/bin/scrobbled"    && ok "  . the §7.2/§7.4 scrobbled in the delta" || fail "scrobbled missing from the delta"
 printf '%s\n' "$delta" | grep -q "usr/lib/libdpsmod.so" && ok "  . the armed libdpsmod.so in the delta"   || fail "libdpsmod.so missing from the delta"
 printf '%s\n' "$delta" | grep -q "usr/lib32/libdpsmod.so" && ok "  . the lib32 hardlink member in the delta" || fail "the lib32 .so member missing from the delta"
-printf '%s\n' "$delta" | grep -q "etc/init.d/S92_00_dpsmod" && ok "  . S92 (VER 56 + the daemon start) in the delta" || fail "S92 missing from the delta"
+printf '%s\n' "$delta" | grep -q "etc/init.d/S92_00_dpsmod" && ok "  . S92 (VER 57 + the daemon start) in the delta" || fail "S92 missing from the delta"
 printf '%s\n' "$delta" | grep -q "etc/init.d/S93_scrobbled" && ok "  . S93 (the §7.5 lifecycle + the shared library) in the delta" || fail "S93 missing from the delta"
 printf '%s\n' "$delta" | grep -q "etc/init.d/S95_dpsmark" && ok "  . S95 (the §8 mirror mount-predicate fix) in the delta" || fail "S95 missing from the delta"
 printf '%s\n' "$delta" | grep -q "etc/init.d/S89adb" && ok "  . S89adb (the §8.1 wiring) in the delta" || fail "S89adb missing from the delta"
@@ -176,50 +253,50 @@ printf '%s\n' "$delta" | grep -q "^Only in usr/bin: keymapd$" && ok "  . keymapd
 # the boot-critical pairing: the shipped S92 sources /usr/lib/dpsmod.sh
 # unguarded, and dash EXITS a script whose `.` cannot open - the library
 # MUST be in the same image (the builder/audit consistency rule)
-if grep -qF '. /usr/lib/dpsmod.sh' rt_207/etc/init.d/S92_00_dpsmod && [ -f rt_207/usr/lib/dpsmod.sh ]; then
+if grep -qF '. /usr/lib/dpsmod.sh' rt_208/etc/init.d/S92_00_dpsmod && [ -f rt_208/usr/lib/dpsmod.sh ]; then
     ok "S92's unguarded '. /usr/lib/dpsmod.sh' has its target in the image"
 else
     fail "S92 sources /usr/lib/dpsmod.sh but the image lacks the file (S92 aborts at boot)"
 fi
 check_eq "the shipped .so md5 (the ledger, the armed build)" \
-    "$(md5sum rt_207/usr/lib/libdpsmod.so | cut -d' ' -f1)" "$EXPECT_SO_MD5"
+    "$(md5sum rt_208/usr/lib/libdpsmod.so | cut -d' ' -f1)" "$EXPECT_SO_MD5"
 check_eq "the base's .so md5 (the kept 206r4 record)" \
     "$(md5sum rt_r3/usr/lib/libdpsmod.so | cut -d' ' -f1)" "$EXPECT_SO_MD5_206R4"
 check_eq "the shipped scrobbled md5 (the ledger)" \
-    "$(md5sum rt_207/usr/bin/scrobbled | cut -d' ' -f1)" "$EXPECT_SCROB_MD5"
+    "$(md5sum rt_208/usr/bin/scrobbled | cut -d' ' -f1)" "$EXPECT_SCROB_MD5"
 check_eq "the base's scrobbled md5 (the kept record)" \
     "$(md5sum rt_r3/usr/bin/scrobbled | cut -d' ' -f1)" "$EXPECT_SCROB_MD5_206R4"
 check_eq "the shipped keymapd md5 (the ledger)" \
-    "$(md5sum rt_207/usr/bin/keymapd | cut -d' ' -f1)" "$EXPECT_KEYMAPD_MD5"
+    "$(md5sum rt_208/usr/bin/keymapd | cut -d' ' -f1)" "$EXPECT_KEYMAPD_MD5"
 check_eq "the iir bar md5 (the §33.6 fixed-font regeneration)" \
-    "$(md5sum rt_207/usr/resource/litegui/theme1/adjust/iir_scale.png | cut -d' ' -f1)" "$EXPECT_PNG_IIR"
+    "$(md5sum rt_208/usr/resource/litegui/theme1/adjust/iir_scale.png | cut -d' ' -f1)" "$EXPECT_PNG_IIR"
 check_eq "the dpll bar md5 (the §33.6 fixed-font regeneration)" \
-    "$(md5sum rt_207/usr/resource/litegui/theme1/adjust/dpll_scale.png | cut -d' ' -f1)" "$EXPECT_PNG_DPLL"
-i1=$(stat -c %i rt_207/usr/lib/libdpsmod.so 2>/dev/null)
-i2=$(stat -c %i rt_207/usr/lib32/libdpsmod.so 2>/dev/null)
+    "$(md5sum rt_208/usr/resource/litegui/theme1/adjust/dpll_scale.png | cut -d' ' -f1)" "$EXPECT_PNG_DPLL"
+i1=$(stat -c %i rt_208/usr/lib/libdpsmod.so 2>/dev/null)
+i2=$(stat -c %i rt_208/usr/lib32/libdpsmod.so 2>/dev/null)
 if [ "$i1" = "$i2" ] && [ -n "$i1" ]; then
     ok "usr/lib + usr/lib32 are one hardlink pair (inode $i1)"
 else
     # ubireader may materialize hardlinks as content copies - content equality is the floor
-    if cmp -s rt_207/usr/lib/libdpsmod.so rt_207/usr/lib32/libdpsmod.so; then
+    if cmp -s rt_208/usr/lib/libdpsmod.so rt_208/usr/lib32/libdpsmod.so; then
         ok "usr/lib + usr/lib32 carry identical content (hardlink pair in the image)"
     else
         fail "usr/lib and usr/lib32 differ"
     fi
 fi
-km=$(fakeroot -i fk_207.state -- stat -c "%a %U" rt_207/usr/bin/keymapd)
+km=$(fakeroot -i fk_208.state -- stat -c "%a %U" rt_208/usr/bin/keymapd)
 check_eq "keymapd is 755 root-owned (the daemon start line's -x depends on it)" "$km" "755 root"
 m=$(fakeroot -i fk_audit.state -- stat -c %a rt_r3/etc/init.d/rcS)
-m2=$(fakeroot -i fk_207.state -- stat -c %a rt_207/etc/init.d/rcS)
+m2=$(fakeroot -i fk_208.state -- stat -c %a rt_208/etc/init.d/rcS)
 check_eq "rcS mode preserved through the rebuild (the fakeroot trap)" "$m2" "$m"
 check_eq "rcS mode is 775" "$m2" "775"
-o=$(fakeroot -i fk_207.state -- stat -c %U rt_207/bin/busybox)
+o=$(fakeroot -i fk_208.state -- stat -c %U rt_208/bin/busybox)
 check_eq "busybox owner root (under the fakeroot view)" "$o" "root"
 for s in S92_00_dpsmod S93_scrobbled S95_dpsmark S89adb; do
-    dash -n "rt_207/etc/init.d/$s" && ok "dash -n the shipped $s" || fail "shipped $s does not parse"
+    dash -n "rt_208/etc/init.d/$s" && ok "dash -n the shipped $s" || fail "shipped $s does not parse"
 done
 for s in sbin/adbserver.sh usr/bin/hiby_player.sh usr/lib/dpsmod.sh; do
-    dash -n "rt_207/$s" && ok "dash -n the shipped $s" || fail "shipped $s does not parse"
+    dash -n "rt_208/$s" && ok "dash -n the shipped $s" || fail "shipped $s does not parse"
 done
 
 # ---- C2. the kept 206r4 record's own delta vs the 205 lineage base ------
@@ -244,50 +321,50 @@ done
 
 # ---- D. shipped binary content -------------------------------------------
 printf 'D. the shipped binaries\n'
-if strings rt_207/usr/bin/scrobbled | grep -qE "settime|clock_ok|/dev/rtc|noscrobble"; then
+if strings rt_208/usr/bin/scrobbled | grep -qE "settime|clock_ok|/dev/rtc|noscrobble"; then
     fail "scrobbled still carries 1.3-era clock machinery strings"
 else
     ok "scrobbled: no settime/clock_ok//dev/rtc/noscrobble strings"
 fi
-grep -q "alive after start" rt_207/etc/init.d/S93_scrobbled \
+grep -q "alive after start" rt_208/etc/init.d/S93_scrobbled \
     && ok "S93: the post-start liveness line" || fail "S93: the liveness line missing"
-check_eq "S92: VER=56" "$(sed -n 's/^VER=//p' rt_207/etc/init.d/S92_00_dpsmod)" "56"
-grep -q 'keymapd started (pid' rt_207/etc/init.d/S92_00_dpsmod \
-    && grep -q 'nomapd' rt_207/etc/init.d/S92_00_dpsmod \
+check_eq "S92: VER=57 (the roll's marker; tests/init_scripts.sh pins it to the script)" "$(sed -n 's/^VER=//p' rt_208/etc/init.d/S92_00_dpsmod)" "57"
+grep -q 'keymapd started (pid' rt_208/etc/init.d/S92_00_dpsmod \
+    && grep -q 'nomapd' rt_208/etc/init.d/S92_00_dpsmod \
     && ok "S92: the keymapd start line + the nomapd opt-out" || fail "S92: the keymapd start block missing"
 # 206r3 (§29.12): the S38 factory-reset wipe - present, executable, and
 # wired to the vendor recovery_all flag
-if [ -x rt_207/etc/init.d/S38_00_dpsmod_reset ] \
-    && grep -q 'recovery_all' rt_207/etc/init.d/S38_00_dpsmod_reset \
-    && grep -q 'rm -rf "$M"' rt_207/etc/init.d/S38_00_dpsmod_reset; then
+if [ -x rt_208/etc/init.d/S38_00_dpsmod_reset ] \
+    && grep -q 'recovery_all' rt_208/etc/init.d/S38_00_dpsmod_reset \
+    && grep -q 'rm -rf "$M"' rt_208/etc/init.d/S38_00_dpsmod_reset; then
     ok "S38: the factory-reset wipe script (flag-gated, wipes the state dir)"
 else
     fail "S38: the factory-reset wipe script missing or malformed"
 fi
-if strings rt_207/usr/lib/libdpsmod.so | grep -q "libdpsmod build 207"; then
-    ok "the .so carries the 207 script header"
+if strings rt_208/usr/lib/libdpsmod.so | grep -q "libdpsmod build 207"; then
+    ok "the .so carries the 207 script header (the .so is byte-identical to the 207 pair's - the roll changes no userspace byte, so the header stays 207)"
 else
     fail "the .so's 207 script header string missing"
 fi
-if strings -e l rt_207/usr/lib/libdpsmod.so | grep -qF '2.1.0'; then
+if strings -e l rt_208/usr/lib/libdpsmod.so | grep -qF '2.1.0'; then
     ok "the .so carries the 2.1.0 About/UI string (the UTF-16 DPSMOD_UI_TEXT)"
 else
     fail "the .so's 2.1.0 About/UI string missing"
 fi
 # 207 (report §33.6): the daemon's content markers - the virtual device name
 # and the daemon's own log line format
-if strings rt_207/usr/bin/keymapd | grep -q "gpio-keys" \
-    && strings rt_207/usr/bin/keymapd | grep -q "/dev/uinput"; then
+if strings rt_208/usr/bin/keymapd | grep -q "gpio-keys" \
+    && strings rt_208/usr/bin/keymapd | grep -q "/dev/uinput"; then
     ok "keymapd: the uinput pipeline strings (the virtual gpio-keys device)"
 else
     fail "keymapd: the uinput pipeline strings missing"
 fi
-if strings rt_207/usr/lib/libdpsmod.so | grep -q '3%d 0x%02X'; then
+if strings rt_208/usr/lib/libdpsmod.so | grep -q '3%d 0x%02X'; then
     fail "the .so carries the §29.10 buggy data-byte format (regs 31-34!)"
 else
     ok "the .so: no 3%d byte-emit format (the §29.10 fix)"
 fi
-if strings rt_207/usr/lib/libdpsmod.so | grep -q '%d 0x%02X'; then
+if strings rt_208/usr/lib/libdpsmod.so | grep -q '%d 0x%02X'; then
     ok "the .so: the fixed data-byte format (regs 33-36)"
 else
     fail "the .so: the fixed data-byte format missing"
@@ -300,8 +377,8 @@ python3 "$ROOT/dps-l2/mod/patch_kernel_v13.py" stock_UIMAGE.BIN rep_13_UIMAGE.BI
         --manifest "$WORK/rep_13.json" >/dev/null 2>&1
 dd if=rep_13_UIMAGE.BIN bs=64 skip=1 2>/dev/null | gunzip -c > rep_13.vmlinux
 dd if=r3_13_UIMAGE.BIN    bs=64 skip=1 2>/dev/null | gunzip -c > r2_13.vmlinux
-cmp -s rep_13.vmlinux r2_13.vmlinux && ok "patch_kernel_v13.py(stock V1.3) reproduces the shipped 13-kernel byte-for-byte" \
-                                       || fail "the 13-kernel does not reproduce from stock"
+cmp -s rep_13.vmlinux r2_13.vmlinux && ok "patch_kernel_v13.py(stock V1.3) reproduces the KEPT 207 record's 13-kernel byte-for-byte (the default group set, no FIR_KTXN)" \
+                                       || fail "the kept 207 13-kernel does not reproduce from stock"
 # 207 (§10.1): the descriptor manifest - the patch's provenance record
 python3 - "$WORK" <<'EOF'
 import hashlib, json, sys
@@ -332,15 +409,23 @@ else
     ok "the patcher refuses an already-patched kernel (anchor guard)"
 fi
 
-# ---- E3. the FIR_KTXN staging prototype (Phase 3 §5 step 2) --------------
-# default_off: the shipped build above never carries it; --fir-ktxn emits
-# the four loader repoints + the staged STOCK tables into the §27.3 gap.
+# ---- E3. the FIR_KTXN application (the 208 roll's 13-kernel) --------------
+# the group SHIPS in the 208 pair (report §36): --fir-ktxn emits the four
+# loader repoints + the staged STOCK tables into the §27.3 gap + the
+# step-3 sysfs ABI cave.  The rebuilt DECOMPRESSED payload must equal the
+# shipped 208 13-kernel's byte-for-byte (the uImage header ts is per-build
+# - the file md5 cannot reproduce; the payload does).
 python3 "$ROOT/dps-l2/mod/patch_kernel_v13.py" stock_UIMAGE.BIN ktxn_13_UIMAGE.BIN \
         --fir-ktxn --manifest "$WORK/ktxn_13.json" >/dev/null 2>&1
 dd if=ktxn_13_UIMAGE.BIN bs=64 skip=1 2>/dev/null | gunzip -c > ktxn_13.vmlinux
-python3 - "$WORK" <<'EOF'
+dd if=k_13_UIMAGE.BIN    bs=64 skip=1 2>/dev/null | gunzip -c > ship_ktxn13.vmlinux
+cmp -s ktxn_13.vmlinux ship_ktxn13.vmlinux && ok "E3: --fir-ktxn reproduces the shipped 208 ktxn 13-kernel payload byte-for-byte" \
+                                               || fail "E3: the rebuilt ktxn 13-kernel payload != the shipped one"
+python3 - "$WORK" "$ROOT" <<'EOF'
 import gzip, hashlib, json, struct, sys
-work = sys.argv[1]
+work, root = sys.argv[1], sys.argv[2]
+sys.path.insert(0, f"{root}/dps-l2/mod")
+from kernel_patch import ins as _ins
 BASE = 0x80010000
 def ok(m_): print(f"  ok   {m_}")
 def fail(m_): print(f"FAIL   {m_}")
@@ -450,11 +535,47 @@ if s3:
         ok("E3: the kernel's REVERT source == the pristine stock tables")
     else:
         fail("E3: the state-block stock copies are wrong")
-    if rd(ktxn, st_) == 0 and rd(ktxn, st_ + 4) == 0 and \
+    # the mutex image: count 1 - the shipped kernel is 3.10.14, where the
+    # lock fastpath is an atomic DECREMENT acquiring only when the old value
+    # is >= 1 (mutex_lock @ 0x803cf4ec) and __mutex_init writes 1.  A zero
+    # count is LOCKED there: the first boot-time codec write would sleep
+    # forever on the pre-locked mutex (the 208 round-1 boot loop).
+    if rd(ktxn, st_) == 1 and rd(ktxn, st_ + 4) == 0 and \
        rd(ktxn, st_ + 8) == st_ + 8 and rd(ktxn, st_ + 12) == st_ + 8:
-        ok("E3: the mutex image is a valid unlocked mutex")
+        ok("E3: the mutex image is a valid unlocked mutex (count=1, the 3.10.14 decrement fastpath)")
     else:
-        fail("E3: the mutex image is wrong")
+        fail("E3: the mutex image is wrong (count must be 1 on 3.10.14)")
+    # the entry wraps spill their live args around the lock call (the
+    # slowpath clobbers everything caller-saved).  Right-sized per the
+    # stock bodies: i2c_write consumes a0 only; the test store handler
+    # keeps all four args live.
+    iw_save = b''.join(struct.pack('<I', _ins(0, 'sw', r, off, 'sp'))
+                       for r, off in (('ra', 4), ('a0', 0)))
+    iw_rest = b''.join(struct.pack('<I', _ins(0, 'lw', r, off, 'sp'))
+                       for r, off in (('a0', 0), ('ra', 4)))
+    te_save = b''.join(struct.pack('<I', _ins(0, 'sw', r, off, 'sp'))
+                       for r, off in (('ra', 0x14), ('a0', 0x10),
+                                      ('a1', 0xc), ('a2', 0x8),
+                                      ('a3', 0x4)))
+    te_rest = b''.join(struct.pack('<I', _ins(0, 'lw', r, off, 'sp'))
+                       for r, off in (('a3', 0x4), ('a2', 0x8),
+                                      ('a1', 0xc), ('a0', 0x10),
+                                      ('ra', 0x14)))
+    jal_lock = struct.pack('<I', _ins(0, 'jal', 0x803CF4EC))
+    codeB = ktxn[0x803e0dc8 - BASE:0x803e0dc8 - BASE + 872]
+    def spans_lock(save, rest):
+        i, j = codeB.find(save), codeB.find(rest)
+        return (i >= 0 and j >= 0 and i < j and
+                codeB.find(jal_lock, i, j) >= 0 and
+                codeB.count(save) == 1 and codeB.count(rest) == 1)
+    if spans_lock(iw_save, iw_rest):
+        ok("E3: wrap_i2cw spills + reloads a0 (its only live arg) across the lock call")
+    else:
+        fail("E3: wrap_i2cw lost its a0 spill/reload around the lock call")
+    if spans_lock(te_save, te_rest):
+        ok("E3: wrap_test spills + reloads all four args across the lock call")
+    else:
+        fail("E3: wrap_test lost its arg spill/reload around the lock call")
 else:
     fail("E3: the step-3 manifest record is missing")
 EOF
@@ -467,10 +588,122 @@ EOF
 # outside its declared spans, so the md5 compare below is the byte gate.
 printf 'E2. the C1 (11-kernel) builder\n'
 if python3 "$ROOT/dps-l2/mod/build_c1s_upt.py" --kernel-only "$WORK/rep_11_UIMAGE.BIN" > "$WORK/e2_c1s.log" 2>&1; then
-    check_eq "build_c1s_upt.py --kernel-only(stock 204/V1.1/V1.3) reproduces the shipped 11-kernel (md5)" \
+    check_eq "build_c1s_upt.py --kernel-only(stock 204/V1.1/V1.3) reproduces the pinned C1S 11-kernel (the kept 207 record's member == the --fir-ktxn-c1 base)" \
         "$(md5sum "$WORK/rep_11_UIMAGE.BIN" | cut -d' ' -f1)" "$EXPECT_UIMAGE_11"
 else
     fail "the C1 kernel-only build failed (see $WORK/e2_c1s.log)"
+fi
+
+# ---- E4. the C1 FIR_KTXN port reproduces the shipped 208 11-kernel ---------
+# --fir-ktxn-c1 (report §36.2): the md5-pinned C1S base + a FRESH patch set
+# (the C1 lineage patched words the main flow's stock sanity anchors pin,
+# so the main patcher refuses that kernel BY DESIGN) + ONLY the FIR_KTXN
+# group.  The DECOMPRESSED payload + the decoded composition are the gates
+# (the uImage header ts is per-build).
+printf 'E4. the C1 (11-kernel) FIR_KTXN port\n'
+if python3 "$ROOT/dps-l2/mod/patch_kernel_v13.py" --fir-ktxn-c1 "$WORK/rep_11_UIMAGE.BIN" \
+        "$WORK/ktxn_11_UIMAGE.BIN" --manifest "$WORK/ktxn_11.json" >"$WORK/e4.log" 2>&1; then
+    dd if="$WORK/ktxn_11_UIMAGE.BIN" bs=64 skip=1 2>/dev/null | gunzip -c > ktxn_11.vmlinux
+    dd if=k_11_UIMAGE.BIN           bs=64 skip=1 2>/dev/null | gunzip -c > ship_ktxn11.vmlinux
+    dd if="$WORK/rep_11_UIMAGE.BIN" bs=64 skip=1 2>/dev/null | gunzip -c > c1s.vmlinux
+    cmp -s ktxn_11.vmlinux ship_ktxn11.vmlinux && ok "E4: --fir-ktxn-c1 reproduces the shipped 208 ktxn 11-kernel payload byte-for-byte" \
+                                                   || fail "E4: the rebuilt ktxn 11-kernel payload != the shipped one"
+    python3 - "$WORK" "$ROOT" <<'EOF'
+import json, struct, sys
+work, root = sys.argv[1], sys.argv[2]
+sys.path.insert(0, f"{root}/dps-l2/mod")
+from kernel_patch import ins as _ins
+BASE = 0x80010000
+def ok(m_): print(f"  ok   {m_}")
+def fail(m_): print(f"FAIL   {m_}")
+def rd(k, va): return struct.unpack_from('<I', k, va - BASE)[0]
+c1s = open(f"{work}/c1s.vmlinux", "rb").read()
+ktxn = open(f"{work}/ktxn_11.vmlinux", "rb").read()
+m = json.load(open(f"{work}/ktxn_11.json"))
+if m["groups"]["enabled"] == ["FIR_KTXN"] and m["groups"]["disabled"] == []:
+    ok("E4: the manifest: ONLY the FIR_KTXN group applied (a fresh patch set - no stock sanity anchors)")
+else:
+    fail(f"E4: the group set: {m['groups']}")
+s1s, s2s = 0x80410274, 0x80410474
+if ktxn[s1s - BASE:s1s - BASE + 512] == c1s[0x8041d5a4 - BASE:0x8041d5a4 - BASE + 512]:
+    ok("E4: the staged stage-1 == the C1 kernel's OWN table (not the stock one)")
+else:
+    fail("E4: the staged stage-1 != the C1 kernel's own table")
+if ktxn[s2s - BASE:s2s - BASE + 64] == c1s[0x8041d7b8 - BASE:0x8041d7b8 - BASE + 64]:
+    ok("E4: the staged stage-2 == the C1 kernel's own table")
+else:
+    fail("E4: the staged stage-2 != the C1 kernel's own table")
+def comp(lui_a, add_a):
+    lo = rd(ktxn, add_a) & 0xFFFF
+    return ((rd(ktxn, lui_a) & 0xFFFF) << 16) + (lo - 0x10000 if lo >= 0x8000 else lo)
+if comp(0x8034bfe8, 0x8034bff4) == s1s and comp(0x8034c13c, 0x8034c148) == s2s:
+    ok("E4: both loaders compose their staging homes")
+else:
+    fail("E4: a loader does not compose its staging home")
+st = 0x803e0430
+if rd(ktxn, st) == 1:
+    ok("E4: the mutex count is 1 (the 3.10.14 unlocked value - the 208 round-1 boot-loop fix)")
+else:
+    fail("E4: the mutex count is wrong (must be 1 on 3.10.14)")
+save_blk = b''.join(struct.pack('<I', _ins(0, 'sw', r, off, 'sp'))
+                    for r, off in (('ra', 4), ('a0', 0)))
+rest_blk = b''.join(struct.pack('<I', _ins(0, 'lw', r, off, 'sp'))
+                    for r, off in (('a0', 0), ('ra', 4)))
+te_save = b''.join(struct.pack('<I', _ins(0, 'sw', r, off, 'sp'))
+                   for r, off in (('ra', 0x14), ('a0', 0x10),
+                                  ('a1', 0xc), ('a2', 0x8), ('a3', 0x4)))
+te_rest = b''.join(struct.pack('<I', _ins(0, 'lw', r, off, 'sp'))
+                   for r, off in (('a3', 0x4), ('a2', 0x8),
+                                  ('a1', 0xc), ('a0', 0x10), ('ra', 0x14)))
+jal_lock = struct.pack('<I', _ins(0, 'jal', 0x803CF4EC))
+codeB = ktxn[0x803e0dc8 - BASE:0x803e0dc8 - BASE + 872]
+def spans_lock(save, rest):
+    i, j = codeB.find(save), codeB.find(rest)
+    return (i >= 0 and j >= 0 and i < j and
+            codeB.find(jal_lock, i, j) >= 0 and
+            codeB.count(save) == 1 and codeB.count(rest) == 1)
+if spans_lock(save_blk, rest_blk) and spans_lock(te_save, te_rest):
+    ok("E4: the entry wraps spill + reload their live args around the lock call")
+else:
+    fail("E4: an entry wrap lost its arg spill/reload around the lock call")
+if rd(ktxn, st + 0x20) == 1:
+    ok("E4: the state block advertises FIR ABI 1")
+else:
+    fail("E4: the ABI word is wrong")
+# the composition footprint: the anchored words + the declared gap spans,
+# and NOTHING else (the C1 lineage's own words are untouched)
+patch_words = {0x8034bfe8, 0x8034bff4, 0x8034c13c, 0x8034c148,
+               0x8034b51c, 0x8034b784, 0x8034b78c, 0x8034b828,
+               0x8034b4d4, 0x8034bf8c, 0x8035531c, 0x80355b4c,
+               0x80355c48, 0x80355ebc}
+spans = [(s1s, s1s + 664), (st, st + 1020), (0x803e0dc8, 0x803e0dc8 + 872),
+         (0x803ff934, 0x803ff934 + 1020)]
+stray = [hex(BASE + i) for i in range(0, len(ktxn), 4)
+         if ktxn[i:i + 4] != c1s[i:i + 4]
+         and (BASE + i) not in patch_words
+         and not any(a <= BASE + i < b for a, b in spans)]
+if not stray:
+    ok("E4: zero stray word diffs outside the anchored words + the declared gaps")
+else:
+    fail(f"E4: stray diffs: {stray[:8]}")
+# the anchored sites: all 14 rewrite sites moved (the two lui words too -
+# the repoint is lui 0x8042 -> 0x8041 + addiu, the whole home moves)
+moved = [a for a in sorted(patch_words)
+         if ktxn[a - BASE:a - BASE + 4] != c1s[a - BASE:a - BASE + 4]]
+if set(moved) == patch_words:
+    ok("E4: every anchored site was rewritten (the hooks landed)")
+else:
+    fail(f"E4: the moved-site set is wrong: {[hex(a) for a in moved]}")
+EOF
+    [ $? -eq 0 ] || FAILS=$((FAILS + 1))
+    # the md5 pin: any other base dies before a word moves
+    if python3 "$ROOT/dps-l2/mod/patch_kernel_v13.py" --fir-ktxn-c1 k_11_UIMAGE.BIN "$WORK/e4_refuse.bin" >/dev/null 2>&1; then
+        fail "E4: --fir-ktxn-c1 accepted a non-pinned base (the C1S md5 gate is broken)"
+    else
+        ok "E4: --fir-ktxn-c1 refuses a non-pinned base (the C1S md5 gate)"
+    fi
+else
+    fail "the --fir-ktxn-c1 application failed (see $WORK/e4.log)"
 fi
 
 # ---- F. the kernel FIR tables vs the embedded tables ----------------------
@@ -516,9 +749,32 @@ else:
     fail("the patched kernel's stage-1 table is not the NOS pulse")
 s2p = words(f"{work}/r2_13.vmlinux", TAB2, 16)
 if s2p == c_arr("fir_stage2"):
-    ok("the patched kernel's stage-2 == the vendor image (unpatched, as designed)")
+    ok("the kept 207 kernel's stage-2 == the vendor image (unpatched, as designed)")
 else:
-    fail("the patched kernel's stage-2 mismatch")
+    fail("the kept 207 kernel's stage-2 mismatch")
+# the SHIPPED 208 ktxn 13-kernel (section E3's ship_ktxn13.vmlinux): the
+# group set keeps NOS on, so the live rodata stage-1 is the NOS pulse and
+# the staging copy in the §27.3 gap carries the SAME table (the staging is
+# a copy - the kernel route's apply/revert source, report §36)
+k24 = words(f"{work}/ship_ktxn13.vmlinux", TAB1, 128)
+if k24 == c_arr("fir_nos_pulse"):
+    ok("the shipped 208 ktxn 13-kernel's stage-1 == fir_nos_pulse (NOS rides along, rodata unchanged by FIR_KTXN)")
+else:
+    fail("the shipped ktxn 13-kernel's stage-1 is not the NOS pulse")
+stg = words(f"{work}/ship_ktxn13.vmlinux", 0x80410274 - 0x80010000, 128)
+if stg == words(f"{work}/stock.vmlinux", TAB1, 128):
+    ok("the ktxn staged stage-1 == the pristine STOCK table (the revert source - NOT the live NOS pulse, by design)")
+else:
+    fail("the ktxn staged stage-1 != the pristine stock table")
+s2k = words(f"{work}/ship_ktxn13.vmlinux", TAB2, 16)
+if s2k == c_arr("fir_stage2"):
+    ok("the shipped 208 ktxn 13-kernel's stage-2 == the vendor image")
+else:
+    fail("the ktxn stage-2 mismatch")
+if words(f"{work}/ship_ktxn13.vmlinux", 0x80410474 - 0x80010000, 16) == s2k:
+    ok("the ktxn staged stage-2 == the live stage-2 table")
+else:
+    fail("the ktxn staged stage-2 != the live table")
 sys.exit(1 if fails else 0)
 EOF
 [ $? -eq 0 ] || FAILS=$((FAILS + 1))
@@ -527,20 +783,20 @@ EOF
 printf 'H. the player profile vs the shipped rootfs player\n'
 # 207 Phase 6: the versioned profile (player_profile.h) and EVERY patch-table
 # anchor word in the TU, validated against the real hiby_player extracted
-# from the shipped 207 rootfs (section C's rt_207 - the flip never touches
-# the player).  This is the fixture half of the profile contract; the source
+# from the shipped 208 rootfs (section C's rt_208 - neither the flip nor the
+# roll touches the player).  This is the fixture half of the profile contract; the source
 # half (the header is consumed, no re-definitions, the fingerprint gate is
 # default-armed since the flip) runs in the WALL (checks.player-profile) -
 # together they prove the profile matches both the source that consumes it
 # and the binary it pins.
-if [ -f rt_207/usr/bin/hiby_player ]; then
+if [ -f rt_208/usr/bin/hiby_player ]; then
     python3 "$HERE/player_profile_check.py" \
-        --player rt_207/usr/bin/hiby_player \
+        --player rt_208/usr/bin/hiby_player \
         "$ROOT/dps-l2/mod/libdpsmod/libdpsmod_trace.c" \
         "$ROOT/dps-l2/mod/libdpsmod/player_profile.h"
     [ $? -eq 0 ] || FAILS=$((FAILS + 1))
 else
-    fail "H skipped: rt_207/usr/bin/hiby_player missing (section C extraction failed?)"
+    fail "H skipped: rt_208/usr/bin/hiby_player missing (section C extraction failed?)"
 fi
 
 # ---- G. from-source rebuild (--rebuild only) ------------------------------
@@ -549,14 +805,17 @@ printf 'G. from-source rebuild (zig + mkfs.ubifs: nix develop .#fwbuild)\n'
 if ! command -v zig >/dev/null 2>&1 || ! command -v mkfs.ubifs >/dev/null 2>&1; then
     fail "G skipped: zig/mkfs.ubifs missing - run under 'nix develop .#fwbuild'"
 else
-    # G1-G3. the promoted tracked builder (dps-l2/mod/build_207.sh - the
-    #     207 pair flip's from-source flow, report §34) is the SINGLE
-    #     from-source flow: binaries with the production zig commands, the
-    #     206r4-base extraction + the flip's 7-member delta + the fixed-font
-    #     scale-bar regeneration, mkfs under fakeroot.  The audit consumes
+    # G1-G3. the promoted tracked builder (dps-l2/mod/build_208.sh - the
+    #     FIR_KTXN roll's from-source flow, report §36) is the SINGLE
+    #     from-source flow: the ktxn kernels (the stock-V1.3 patcher run +
+    #     the pinned C1S base + --fir-ktxn-c1), the binaries with the
+    #     production zig commands (byte-identical to the 207 pair's), the
+    #     206r4-base extraction + the flip's 13-member delta + S92 VER 57
+    #     + the fixed-font scale-bar regeneration, mkfs under fakeroot,
+    #     the pair repacked with BOTH members replaced.  The audit consumes
     #     its outputs - there is one flow, gated here.
-    if bash "$ROOT/dps-l2/mod/build_207.sh" "$WORK/built" >"$WORK/built.log" 2>&1; then
-        ok "the tracked builder ran clean (dps-l2/mod/build_207.sh)"
+    if bash "$ROOT/dps-l2/mod/build_208.sh" "$WORK/built" >"$WORK/built.log" 2>&1; then
+        ok "the tracked builder ran clean (dps-l2/mod/build_208.sh)"
     else
         fail "the tracked builder failed:"; sed -n '1,25p' "$WORK/built.log"
     fi
@@ -571,19 +830,27 @@ else
     else
         fail "the rootfs rebuild produced no image"
     fi
-    # G4. tree compare: the builder's SYSTEM.UBI vs the shipped 207 extraction.
+    # the ktxn kernels: the DECOMPRESSED payloads are the gates (the uImage
+    # header ts is per-build - the file md5s cannot reproduce)
+    dd if="$WORK/built/ktxn13_UIMAGE.BIN" bs=64 skip=1 2>/dev/null | gunzip -c > rb_ktxn13.vmlinux
+    cmp -s rb_ktxn13.vmlinux ship_ktxn13.vmlinux && ok "the rebuilt ktxn 13-kernel payload == the shipped 208 one" \
+                                                    || fail "the rebuilt ktxn 13-kernel payload differs from the shipped one"
+    dd if="$WORK/built/ktxn11_UIMAGE.BIN" bs=64 skip=1 2>/dev/null | gunzip -c > rb_ktxn11.vmlinux
+    cmp -s rb_ktxn11.vmlinux ship_ktxn11.vmlinux && ok "the rebuilt ktxn 11-kernel payload == the shipped 208 one" \
+                                                    || fail "the rebuilt ktxn 11-kernel payload differs from the shipped one"
+    # G4. tree compare: the builder's SYSTEM.UBI vs the shipped 208 extraction.
     #     NOTE: bytes are NOT compared - mkfs.ubifs embeds a build-time-derived
     #     superblock sequence number (SB/LPT drift between identical-input
     #     builds); the tree is the gate.
     rm -rf rt_rbx
     fakeroot -s fk_rbx.state -- ubireader_extract_files -k "$WORK/built/SYSTEM.UBI" -o rt_rbx >/dev/null 2>&1
-    if diff -rq --no-dereference rt_rbx rt_207 >"$WORK/rb_tree.diff" 2>&1; then
-        ok "the rebuilt rootfs tree == the shipped 207 tree (content)"
+    if diff -rq --no-dereference rt_rbx rt_208 >"$WORK/rb_tree.diff" 2>&1; then
+        ok "the rebuilt rootfs tree == the shipped 208 tree (content)"
     else
         fail "the rebuilt tree differs from the shipped one:"; head -5 "$WORK/rb_tree.diff"
     fi
     fakeroot -i fk_rbx.state -- find rt_rbx -printf '%p %m %U %G\n' | sed 's|^rt_rbx||' | sort > "$WORK/rb.listing"
-    fakeroot -i fk_207.state -- find rt_207  -printf '%p %m %U %G\n' | sed 's|^rt_207||'  | sort > "$WORK/r2.listing"
+    fakeroot -i fk_208.state -- find rt_208  -printf '%p %m %U %G\n' | sed 's|^rt_208||'  | sort > "$WORK/r2.listing"
     if diff -q "$WORK/rb.listing" "$WORK/r2.listing" >/dev/null; then
         ok "modes and owners preserved through the rebuild (the fakeroot trap)"
     else
