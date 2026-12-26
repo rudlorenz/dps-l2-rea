@@ -9541,3 +9541,122 @@ the retired round-1 record. Gate cycle: the wall 28 ✅, the plain
 audit PASSED, the `--rebuild` audit PASSED, both red-proofs
 re-run. The 207 pair remains the rollback; the §36.4 validation
 checklist is unchanged.
+
+### 36.6 Round 2 on the bench: the second boot loop, the diagnostic ladder, and the composition class (2026-12-26)
+
+The round-2 flash (`update_13_208.upt` `09223c39…`) **still
+boot-looped** — the mutex fix was real but not the whole story.
+Two new evidence bits arrived with it: the owner had cleaned
+`/data/.dpsmod` before the flash and it stayed **empty**, which
+means **no 208 boot ever reached S92's first log write** (its first
+action is `dpsmod_log "mod version 57"`) — the death is still
+kernel-side, in the same pre-init window. And the owner has no
+USB-UART adapter, so there is no oops channel: with the
+bit-identical-kernel guarantee already deliberately surrendered
+(§33.4), the only instrument left was **empirical bisection on the
+device itself** — the diagnostic ladder. Each rung = one
+unvalidated architectural delta per flash, built in a throwaway
+`/tmp` tree (never tracked, not gated by the release wall), always
+with the proven 207 rootfs (`805b2e6c…`) so userspace stays
+exonerated by construction and every successful boot lands the
+device in the known-good state.
+
+**The ladder** (each image verified as an exact intended-word diff
+against the shipped round-2 payload before flashing):
+
+- **D1** (`4e1e3b87…`) = the proven 207 kernel + FIR_KTXN
+  **step-2 only** (the 4 loader repoints + 9 staged words —
+  verified zero stray diffs). **BOOTS.** Step-2 exonerated; the
+  `/data/.dpsmod` evidence channel confirmed working (boot.log
+  repopulates, VER 56 marker present).
+- **D2** (`b07ffd47…`) = the shipped round-2 ktxn13 **minus only
+  the four gate-jal retargets**. **LOOPS.** The gatestub exonerated
+  (its may-sleep-from-atomic-context worry was the standing
+  suspect; the four `set_es9038_pro_operateable` sites back at
+  their stock leaf changes nothing).
+- **D3** (`c2edb29a…`) = D1 + the full cave data + **only the
+  `wrap_i2cw` fences** (the other 8 fences restored to stock).
+  **BOOTS.** The highest-exposure hook — every boot-time codec
+  write — plus `stub_unlock` and the static mutex image all run
+  under real traffic: the round-1/2 locking machinery is *proven on
+  hardware*.
+- That pinned the killer inside **{probe hook, `wrap_test`,
+  `wrap_switch`}** — the exact D2-minus-D3 word set.
+
+**The reachability census**: `set_es9038_test` has **no jal
+callers** (its only reference is the `es9038_test` sysfs attr's
+store pointer, `0x804ee680`), `es9038_pro_fir_filter_put` is
+referenced only by the `ES9038_PRO FIR Filter` ALSA kcontrol
+(`0x8041d91c`), and **no string in the whole V1.3 rootfs references
+either** (`hiby_player` names only `ES9038_PRO Digital Filter`) —
+so both wrapper fences are boot-dead, and the probe hook (the only
+step-3 code the boot runs unconditionally, at codec probe via
+`es9038_pro_i2c_probe`) was guilty by elimination. But it decoded
+perfectly, seven ways: the fence is a proper `jal`, the hook saves
+`ra`/`s0`/`s1`, it replays the stock call and returns its `v0`,
+the callee addresses are verified kernel functions, and the attr
+structs are well-formed at their state-block homes.
+
+**The audit that found it**: compose — don't just decode — every
+`lui`+`addiu`/`ori`/offset pair in the emitted cave. The hook loads
+its attr pointers as `lui a1, 0x803E; addiu a1, a1, 0x60` —
+**`0x803E0060`**, but the attrs live at `FIR_K_STATE + 0x60` =
+**`0x803E0490`**. The `+0x430` state-block base was never added:
+the patcher's step-3 programs used STATE-RELATIVE offsets as if
+they were `0x803E0000`-relative. The bytes at `0x803E0060` are
+zero — so the hook handed `sysfs_create_file` an "attr" whose
+`name` pointer is NULL, and the sysfs dirent creation hashes the
+name: **NULL deref at codec-probe time → the boot loop**. **D4**
+(`54d24384…`) = D2 + only the two-immediate fix — **BOOTS** —
+root cause proven on hardware in one flash.
+
+**The class, all of it**: the same composition audit found six
+more wrong pairs, all *post-boot* (feature-level, not boot-fatal):
+the show handler's 8 format strings (`0x803E0098…` instead of
+`0x803E04C8…`), the store handler's volume-save area
+(`0x803E0040` → `0x803E0470`) and REVERT source (`0x803E0110` →
+`0x803E0540` — the round-2 REVERT path would have replayed
+zeros), and the register cache addressed at **`0x804DE430`**
+instead of `0x804EE430` in *both* `fir_store` and `wrap_switch`
+(`lui 0x804E` where `0x804F` was needed — a wild **write** into
+live kernel data at `0x804DE46C` on every FIR transaction).
+
+**Why no gate caught it** (round 2's version of the round-1
+lesson): every FIR_KTXN gate decodes instructions and structures —
+each word was exactly as the source intended, and the attr structs
+themselves were verified *as bytes at their homes*. The defect was
+in the pair's *arithmetic* — an argument register pointing 0x430
+below the data it names — which only composing addresses exposes.
+**The fix**: every absolute address load in the cave code now goes
+through `_fir_addr(rt, addr)` (a correct split, carry handled),
+`_fir_compose_audit` asserts every composed pair at emit time
+against the state block + the known set (staging, cache, gate,
+codec pointer, the store's constants), and the shared
+`kernel_patch.compose_pairs` decoder drives independent decoded
+gates in `tests/kernel_patch_check.py` (36 pairs, both specific
+boot-killer compositions pinned) and in the audit's E3/E4 legs
+against the *shipped* payloads. Red-proved both layers: a
+sabotaged probe-hook site trips the emit-time assertion (the exact
+`0x803E0060` message), and with the internal audit neutered the
+battery's decoded gate fails with 2 FAILs; restored, all green
+(`grep -c SABOTAGE` = 0).
+
+**The round-3 re-roll**: same build 208 (S92 stays VER 57 — no 208
+boot ever reached S92; this flash is the first that ever will, so
+the VER-57 one-time reset block gets its first device validation
+along with the fixed kernels), userspace unchanged. New pins:
+ktxn13 `1006a5ab…` (payload sha256 `34898675…`), ktxn11
+`4ceadd36…` (payload `b3a36354…`), `SYSTEM.UBI` `5b6fc7ef…` (same
+tree as round 2 — mkfs.ubifs embeds a per-build superblock seq, so
+the bytes moved while the content did not; the round-2 `88a9f3f8…`
+and round-1 `642c486b…` are the retired records),
+`update_13_208.upt` `d032f45e3e85cef20f9ea390addb4132` /
+`update_11_208.upt` `6ad27f43d8d47c8c5afe3533ba4aa45c`. Gate
+cycle: the wall ✅, the plain audit PASSED, the `--rebuild` audit
+PASSED (the rebuilt kernel payloads byte-equal the shipped ones;
+the rootfs tree compares clean), both red-proofs re-run. The 207
+pair remains the rollback; the §36.4 validation checklist applies,
+plus one round-3 addition: on a successful boot, `cat
+/sys/.../fir_status` now actually exercises the *fixed* show path
+(the format-string compositions) — the first live read of the node
+is itself a gate.

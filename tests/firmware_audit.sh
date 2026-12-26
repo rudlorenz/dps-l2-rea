@@ -97,10 +97,10 @@ EXPECT_PNG_IIR=28914efef47f654e4b54b43a54e56849        # §9.5/§33.6: the fixed
 EXPECT_PNG_DPLL=94f77446565411d301d50f0412819298     # §9.5/§33.6: the fixed-font dpll bar
 EXPECT_UIMAGE_13=80012db241480898974524bef4d71b83     # the kept 207 record's 13-kernel (the device-proven pair, unchanged since the flip)
 EXPECT_UIMAGE_11=032fdad108d622ffe736e6cd4323324d     # the kept 207 record's 11-kernel (the device-proven C1 kernel; the --fir-ktxn-c1 pin, section E4)
-EXPECT_KTXN_UIMAGE_13=a921c515da935c5a4f5d8fb517f63016  # the 208 ktxn 13-kernel (all shipped groups + FIR_KTXN on stock V1.3; the round-2 fix: the mutex count=1 + the wrapper arg spills, report §36.5; the uImage header ts is per-build - the DECOMPRESSED payload is the reproducibility gate, sections E3/G)
-EXPECT_KTXN_UIMAGE_11=cbc32bdb66956f66a7c7e498dbee1557  # the 208 ktxn 11-kernel (the md5-pinned C1S base + ONLY the FIR_KTXN group, report §36.2; the same round-2 fixes; payload gate in E4/G)
+EXPECT_KTXN_UIMAGE_13=1006a5ab140f6d63ba657d4cd37ab5d0  # the 208 ktxn 13-kernel (all shipped groups + FIR_KTXN on stock V1.3; the round-3 composition fix: every absolute cave address now composes through _fir_addr and the emit-time + decoded pair audits gate the class, report §36.5; the round-2 mutex/spill fixes ride along; the uImage header ts is per-build - the DECOMPRESSED payload is the reproducibility gate, sections E3/G)
+EXPECT_KTXN_UIMAGE_11=4ceadd363ebd60f55fbb873342d347f9  # the 208 ktxn 11-kernel (the md5-pinned C1S base + ONLY the FIR_KTXN group, report §36.2; the same round-2 + round-3 fixes; payload gate in E4/G)
 EXPECT_SYSTEM_207=805b2e6cc943cdecfd57b446cc04d10d     # the kept 207 rootfs record (the armed build + the §8.1 script set + dpsmod.sh + the VER-56 park)
-EXPECT_SYSTEM_208=88a9f3f827d0ce142f1856f637249901     # the 208 rootfs (the 207 record + S92 VER 57 ONLY - the roll's one rootfs member, report §36; the first roll's 642c486b… is the retired round-1 record)
+EXPECT_SYSTEM_208=5b6fc7ef98ce5658e97ef425309d0148     # the 208 rootfs (the 207 record + S92 VER 57 ONLY - the roll's one rootfs member, report §36; unchanged TREE since the round-1 pair - the round-3 rebuild re-ran mkfs.ubifs so the bytes carry a new build-time superblock seq; the round-1 642c486b… and round-2 88a9f3f8… are the retired records)
 EXPECT_SYSTEM_R2=a9c76cbe2f294cc456ffa7bbe60de514     # the 206r4 rootfs (the flip's base, kept tracked as the pre-refactor record)
 
 FAILS=0
@@ -576,6 +576,37 @@ if s3:
         ok("E3: wrap_test spills + reloads all four args across the lock call")
     else:
         fail("E3: wrap_test lost its arg spill/reload around the lock call")
+    # the composed-address audit (the 208 round-3 boot-killer class,
+    # dps_l2_report.md §36.5): the round-2 hook's attr pointers composed
+    # 0x803E0060 - zeroed kernel memory - and sysfs_create_file
+    # dereferenced it at codec-probe time.  Every instruction decoded
+    # exactly as written; only composing the PAIRS exposes the class.
+    # This gate decodes the SHIPPED-equivalent payload's cave code.
+    import patch_kernel_v13 as _v13
+    from kernel_patch import compose_pairs as _cpair
+    known = {_v13.FIR_KTXN_STAGING, _v13.FIR_K_CACHE, _v13.FIR_K_GATE,
+             _v13.FIR_K_CODEC, 0x44464952, 0x00010001, 0x00020001,
+             0xEDB88320}
+    pairs = _cpair(ktxn,
+                   ((_v13.FIR_K_CODE_A, _v13.FIR_K_CODE_A_LEN),
+                    (_v13.FIR_K_CODE_B, _v13.FIR_K_CODE_B_LEN),
+                    (st_ + _v13.FIR_K_OFF_TAILCODE,
+                     _v13.FIR_K_STATE_LEN - _v13.FIR_K_OFF_TAILCODE)),
+                   BASE)
+    caddrs = [a for _v, a in pairs]
+    if len(pairs) == 36 and all((st_ <= a < st_ + _v13.FIR_K_OFF_TAILCODE)
+                                or a in known for _v, a in pairs):
+        ok("E3: every composed cave address is known-good (the round-3 pair-composition gate)")
+    else:
+        fail(f"E3: a composed cave address is wrong ({len(pairs)} pairs)")
+    if st_ + 0x60 in caddrs and st_ + 0x70 in caddrs:
+        ok("E3: the probe hook composes the REAL attr addresses (the round-2 boot killer, fixed)")
+    else:
+        fail("E3: the probe hook's attr composition is wrong")
+    if caddrs.count(_v13.FIR_K_CACHE) == 2:
+        ok("E3: both register-cache compositions point at 0x804ee430 (not one 0x10000 low)")
+    else:
+        fail("E3: a register-cache composition is wrong")
 else:
     fail("E3: the step-3 manifest record is missing")
 EOF
@@ -666,6 +697,29 @@ if spans_lock(save_blk, rest_blk) and spans_lock(te_save, te_rest):
     ok("E4: the entry wraps spill + reload their live args around the lock call")
 else:
     fail("E4: an entry wrap lost its arg spill/reload around the lock call")
+# the composed-address audit (the round-3 class, §36.5) on the 11-kernel:
+# the C1 port shares the step-3 cave code, so its pairs get the same gate
+import patch_kernel_v13 as _v13
+from kernel_patch import compose_pairs as _cpair
+known = {_v13.FIR_KTXN_STAGING, _v13.FIR_K_CACHE, _v13.FIR_K_GATE,
+         _v13.FIR_K_CODEC, 0x44464952, 0x00010001, 0x00020001,
+         0xEDB88320}
+pairs = _cpair(ktxn,
+               ((_v13.FIR_K_CODE_A, _v13.FIR_K_CODE_A_LEN),
+                (_v13.FIR_K_CODE_B, _v13.FIR_K_CODE_B_LEN),
+                (st + _v13.FIR_K_OFF_TAILCODE,
+                 _v13.FIR_K_STATE_LEN - _v13.FIR_K_OFF_TAILCODE)),
+               BASE)
+caddrs = [a for _v, a in pairs]
+if len(pairs) == 36 and all((st <= a < st + _v13.FIR_K_OFF_TAILCODE)
+                            or a in known for _v, a in pairs):
+    ok("E4: every composed cave address is known-good (the round-3 pair-composition gate)")
+else:
+    fail(f"E4: a composed cave address is wrong ({len(pairs)} pairs)")
+if st + 0x60 in caddrs and st + 0x70 in caddrs and caddrs.count(_v13.FIR_K_CACHE) == 2:
+    ok("E4: the hook's attr + both cache compositions are the real state/cache addresses")
+else:
+    fail("E4: an attr or cache composition is wrong")
 if rd(ktxn, st + 0x20) == 1:
     ok("E4: the state block advertises FIR ABI 1")
 else:

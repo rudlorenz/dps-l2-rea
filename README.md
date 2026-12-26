@@ -192,12 +192,23 @@ verified IDENTICAL in both lineages first (the port is tooling, not
 new RE).
 
 Firmware: `dps-l2/firmware/custom/update_13_208.upt` (md5
-`09223c39b763a7cbb10bf6839a925114`, 1.3 clock — the primary flash
+`d032f45e3e85cef20f9ea390addb4132`, 1.3 clock — the primary flash
 target) and `update_11_208.upt` (md5
-`6eebfed95bf66f295c07483aef5a71c3`, 1.1 clock) — re-rolled after
-the first flash boot-looped on a pre-locked kernel mutex image
-(report §36.5: the 3.10.14 `struct mutex` count must be 1, plus the
-entry-wrapper arg-spill hardening). The 207 pair stays
+`6ad27f43d8d47c8c5afe3533ba4aa45c`, 1.1 clock). Rolled twice on the
+bench: round 2 fixed a pre-locked kernel mutex image (§36.5: the
+3.10.14 `struct mutex` count must be 1, plus the entry-wrapper
+arg-spill hardening) and still looped; round 3 (§36.6) found the
+second boot killer by a device-side diagnostic ladder (D1 step-2
+only boots / D2 no-gates loops / D3 i2c-wrapper-only boots / D4 the
+one-word fix boots): the probe hook loaded its attr pointers as
+`0x803E0060` — zeroed kernel memory — instead of the state block's
+`0x803E0490`, and `sysfs_create_file` dereferenced the NULL name at
+codec-probe time. Every instruction decoded correctly — only the
+lui+addiu COMPOSITION was wrong, the class that now gates at two
+layers (the patcher's emit-time audit + the decoded test gates).
+Six feature-level sibling bugs (show formats, the store's
+volume-save/REVERT sources, the register cache address ×2) rode
+the same fix. The 207 pair stays
 tracked as the validated record — **the rollback for this session**
 (same-image md5 reflash; the kernels and the userspace are both
 proven on device). On-device validation markers: the codec's sysfs

@@ -444,6 +444,38 @@ def main():
               "across the lock call",
               spans_lock(te_save, te_rest))
 
+        # the composed-address audit (the round-3 boot-killer class,
+        # dps_l2_report.md §36.5): the round-2 hook loaded its attr
+        # pointers as lui 0x803E + a STATE-RELATIVE offset, composing
+        # 0x803E0060 - zeroed kernel memory - and sysfs_create_file
+        # dereferenced that at codec-probe time: the device boot-looped
+        # while every instruction decoded exactly as written.  Only
+        # COMPOSING the pairs exposes the class.  The patcher asserts it
+        # at emit time (patch_kernel_v13._fir_compose_audit); this gate
+        # re-derives it from the OUTPUT bytes, independently.
+        KNOWN_C = {v13.FIR_KTXN_STAGING, v13.FIR_K_CACHE, v13.FIR_K_GATE,
+                   v13.FIR_K_CODEC, 0x44464952, 0x00010001, 0x00020001,
+                   0xEDB88320}
+        from kernel_patch import compose_pairs as _cp
+        comps = _cp(o3, ((v13.FIR_K_CODE_A, v13.FIR_K_CODE_A_LEN),
+                         (v13.FIR_K_CODE_B, v13.FIR_K_CODE_B_LEN),
+                         (v13.FIR_K_STATE + v13.FIR_K_OFF_TAILCODE,
+                          v13.FIR_K_STATE_LEN - v13.FIR_K_OFF_TAILCODE)),
+                   BASE)
+        check("FIR_KTXN step3: every composed lui+addiu/ori/offset pair in "
+              "the cave code lands in the state block or the known set "
+              "(the round-3 composition gate)",
+              len(comps) == 36 and
+              all((st <= a < st + v13.FIR_K_OFF_TAILCODE) or a in KNOWN_C
+                  for _va, a in comps))
+        caddrs = [a for _va, a in comps]
+        check("FIR_KTXN step3: the probe hook composes the REAL attr "
+              "addresses in the state block (the round-2 boot killer)",
+              (st + 0x60) in caddrs and (st + 0x70) in caddrs)
+        check("FIR_KTXN step3: both register-cache compositions point at "
+              "0x804ee430 (not one 0x10000 low, in code A and B)",
+              caddrs.count(v13.FIR_K_CACHE) == 2)
+
         # a dirty state gap must fail validation (require_zero)
         k4 = bytearray(k3)
         struct.pack_into('<I', k4, v13.FIR_K_STATE + 1000 - BASE, 5)

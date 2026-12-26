@@ -145,7 +145,16 @@ images, extracted artifacts, mod sources and device log mirrors.
   a zero count is LOCKED there and boot-looped the first 208 flash,
   report §36.5) and the entry wrappers' arg spill/reload sequences
   straddling the `mutex_lock` call (the contended slowpath clobbers
-  everything caller-saved).
+  everything caller-saved); since the 208 round-3 re-roll it also
+  composes **every `lui`+`addiu`/`ori`/offset pair in the emitted
+  cave code** and asserts each lands in the state block or the known
+  set (the pair-composition class: the round-2 boot killer was the
+  probe hook loading its attr pointers as `0x803E0060` — zeroed
+  memory — instead of `0x803E0490`; every instruction decoded
+  correctly, only the composition was wrong, report §36.6) —
+  enforced at TWO layers: the patcher's emit-time
+  `_fir_compose_audit` and the battery's decoded gate over the
+  output bytes (`kernel_patch.compose_pairs`).
 - **Firmware images are LFS content — invisible to nix**: the
   shipped-pair audit is a LOCAL script,
   `nix develop -c bash tests/firmware_audit.sh` (ISO integrity,
@@ -153,7 +162,9 @@ images, extracted artifacts, mod sources and device log mirrors.
   surrenders the byte-identical-kernel guarantee, §33.4), the
   208-vs-207 S92-only roll delta + the 207-vs-206r4 flip delta +
   the kept record's own 206r4-vs-205 campaign delta, the `--fir-ktxn`
-  / `--fir-ktxn-c1` payload reproducibility + composition, and the
+  / `--fir-ktxn-c1` payload reproducibility + composition + the
+  round-3 composed-cave-address gates on both shipped payloads, and
+  the
   C1 11-kernel builder reproducibility from the tracked
   `dps-l2/mod/` scripts). `--rebuild` (run under
   `nix develop .#fwbuild`) additionally rebuilds the `.so`,

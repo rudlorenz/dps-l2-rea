@@ -110,6 +110,48 @@ def ins(pc, kind, *a):
     raise ValueError(kind)
 
 
+def compose_pairs(k, regions, base):
+    """decode a vmlinux image and return every composed address PAIR in
+    the given regions - the lui+addiu/ori/xori/lw/sw/lb/lbu/sb forms -
+    as (vaddr, composed_addr) tuples.
+
+    The 208 round-2/3 boot killer class (dps_l2_report.md §36.5): every
+    instruction decoded exactly as written, but a hand-split pair
+    composed the wrong address (the probe hook's attr pointers missed
+    the state-block base and landed on zeroed memory; the register-cache
+    high half sat one 0x10000 low).  Byte-level decodes cannot see that
+    - composing the pairs can.  The CALLER asserts the returned
+    addresses against its known-good set."""
+    out = []
+    for lo, ln in regions:
+        hi = {}                       # reg -> the pending lui high half
+        for off in range(0, ln, 4):
+            va = lo + off
+            w = struct.unpack_from('<I', k, va - base)[0]
+            op = w >> 26
+            rt, rs = (w >> 16) & 31, (w >> 21) & 31
+            if op == 0x0F:            # lui rt, imm
+                hi[rt] = (w & 0xFFFF) << 16
+                continue
+            if rs in hi:
+                imm = w & 0xFFFF
+                if op in (0x09, 0x23, 0x2B, 0x20, 0x24, 0x28):
+                    # addiu / base+offset: sign-extended
+                    out.append((va, hi[rs] +
+                                (imm - 0x10000 if imm & 0x8000 else imm)))
+                elif op in (0x0D, 0x0E):      # ori / xori: zero-extended
+                    out.append((va, (hi[rs] | imm) if op == 0x0D
+                                else (hi[rs] ^ imm)))
+            # only register-WRITING ops drop a pending high half (sw/sb
+            # READ rt as the store source)
+            if op == 0:                # R-type: rd is written
+                rt = (w >> 11) & 31
+            if (op in (0x09, 0x0C, 0x0D, 0x0E, 0x0B, 0x23, 0x20, 0x24)
+                    or op == 0) and rt:
+                hi.pop(rt, None)
+    return out
+
+
 class PatchSet:
     """Group-tagged declarative kernel patch set.
 

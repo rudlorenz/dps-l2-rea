@@ -504,6 +504,96 @@ FIR_K_SHOW_FIELDS = ((FIR_K_OFF_ABI,    0x98), (FIR_K_OFF_ACTIVE, 0xA0),
                      (FIR_K_OFF_VOLR,   0xE5), (FIR_K_OFF_GEN,     0xFA))
 
 
+def _fir_addr(rt, addr):
+    """a lui+addiu pair composing the absolute `addr` (register rt).
+
+    Round-3 rule (dps_l2_report.md §36.5): every absolute address the
+    cave code loads goes through here - hand-split immediates are the
+    class that killed the first two 208 flashes (the probe hook's attr
+    pointers missed the +0x430 state base and landed on zeroed memory,
+    and the register-cache high half split one 0x10000 low), and the
+    emitted words are then audited by _fir_compose_audit, so a wrong
+    composition can no longer ship."""
+    hi, lo = addr >> 16, addr & 0xFFFF
+    if lo & 0x8000:                # addiu sign-extends its immediate
+        hi += 1
+    assert 0 <= hi < 0x10000, f'{addr:#x} does not split into lui+addiu'
+    return [('lui', rt, hi), ('addiu', rt, rt, lo)]
+
+
+# the addresses the emitted cave code is ALLOWED to compose - everything
+# else (an address outside the state block, a typo'd high half, a state
+# offset used 0x803E0000-relative) is a boot-path or feature defect
+_FIR_COMPOSE_KNOWN = frozenset({
+    FIR_KTXN_STAGING,             # the staged FIR tables (the step-2 home)
+    FIR_K_CACHE,                  # the register cache base
+    FIR_K_GATE,                   # the cache-gate flag
+    FIR_K_CODEC,                  # the i2c client pointer word
+    0x44464952,                   # the store's record magic
+    0x00010001, 0x00020001,       # the store's flag encodings
+    0xEDB88320,                   # the crc32 reflected polynomial
+})
+
+
+def _fir_compose_audit(target):
+    """walk the emitted step-3 CAVE CODE and assert every composed
+    lui+addiu / lui+ori / lui+offset address lands in the known set
+    (the state block or _FIR_COMPOSE_KNOWN).
+
+    The round-2 boot killer was invisible to every byte-level decode:
+    each instruction was exactly as written, but the PAIR composed the
+    wrong address (attr pointers at 0x803e0060 instead of 0x803e0490 -
+    sysfs_create_file then dereferenced zeroed memory at codec-probe
+    time and the device boot-looped, dps_l2_report.md §36.5).  Only
+    composing the pairs catches the class - so the patcher asserts it
+    here at emit time, and tests/kernel_patch_check.py re-derives it
+    from the OUTPUT bytes (the gate pair: source assert + decoded
+    audit)."""
+    for lo, ln in ((FIR_K_CODE_A, FIR_K_CODE_A_LEN),
+                   (FIR_K_CODE_B, FIR_K_CODE_B_LEN),
+                   (FIR_K_STATE + FIR_K_OFF_TAILCODE,
+                    FIR_K_STATE_LEN - FIR_K_OFF_TAILCODE)):
+        emitted = sorted(a for a in target.words if lo <= a < lo + ln)
+        assert emitted, f'no cave words emitted in {lo:#x}..{lo+ln:#x}'
+        hi = {}                       # reg -> the pending lui high half
+        for va in emitted:
+            w = target.words[va][2]
+            op = w >> 26
+            rt, rs = (w >> 16) & 31, (w >> 21) & 31
+            if op == 0x0F:            # lui rt, imm
+                hi[rt] = (w & 0xFFFF) << 16
+                continue
+            if rs in hi:
+                imm = w & 0xFFFF
+                if op == 0x09:        # addiu: sign-extended add
+                    addr = hi[rs] + (imm - 0x10000 if imm & 0x8000 else imm)
+                elif op == 0x0D:      # ori: zero-extended or
+                    addr = hi[rs] | imm
+                elif op == 0x0E:      # xori: zero-extended xor
+                    addr = hi[rs] ^ imm
+                elif op in (0x23, 0x2B, 0x20, 0x24, 0x28):
+                    # lw/sw/lb/lbu/sb base+offset: sign-extended
+                    addr = hi[rs] + (imm - 0x10000 if imm & 0x8000 else imm)
+                else:
+                    addr = None
+                if addr is not None:
+                    good = (FIR_K_STATE <= addr <
+                            FIR_K_STATE + FIR_K_OFF_TAILCODE) or \
+                        addr in _FIR_COMPOSE_KNOWN
+                    assert good, (f'cave code at {va:#x} composes '
+                                  f'{addr:#x} - not a known-good address '
+                                  f'(the state block is {FIR_K_STATE:#x}..'
+                                  f'{FIR_K_STATE + FIR_K_OFF_TAILCODE:#x})')
+            # the register no longer holds the bare high half - but only
+            # if this instruction WRITES it (sw/sb read rt as the source
+            # and must keep the tracking alive)
+            if op == 0:               # R-type: rd is written
+                rt = (w >> 11) & 31
+            if op in (0x09, 0x0C, 0x0D, 0x0E, 0x0B, 0x23, 0x20, 0x24) or op == 0:
+                if rt:
+                    hi.pop(rt, None)
+
+
 def _fir_store_prog():
     return [
         # ssize_t fir_store(dev a0, attr a1, buf a2, count a3): the whole
@@ -576,15 +666,17 @@ def _fir_store_prog():
         ('li', 'v0', -16), ('b', ':out'), ('nop',),      # switch owns it
         (':gate_ok',),
         ('lui', 't0', 0x8059), ('lw', 's5', -0x4A9C, 't0'),   # the client
-        ('lui', 's3', 0x804E), ('addiu', 's3', 's3', -0x1BD0),  # the cache
+        *_fir_addr('s3', FIR_K_CACHE),          # the register cache
         ('li', 't6', 0),                        # the volume phase: 0 = mute
         ('li', 's2', 16),
         (':vol_loop',),                         # one loop, two phases: the
         # mute pass saves every cache value then writes 0xFF raw; the
         # restore pass writes the saved values back (the mod's cave
         # discipline - the driver cache is never muted)
-        ('lui', 't4', 0x803E),
-        ('addiu', 't4', 't4', FIR_K_OFF_SAVED),
+        # the volume save area lives in the STATE BLOCK - composed via
+        # _fir_addr (the round-3 fix: the round-2 pair read 0x803e0040,
+        # zeroed memory, and the restore pass replayed garbage)
+        *_fir_addr('t4', FIR_K_STATE + FIR_K_OFF_SAVED),
         ('addiu', 't5', 's2', -16), ('sll', 't5', 't5', 2),
         ('addu', 't4', 't4', 't5'),              # t4 = &saved[reg-16]
         ('bnez', 't6', ':vol_restore'), ('nop',),
@@ -604,8 +696,9 @@ def _fir_store_prog():
         # copy 144 words into the staging home: APPLY from the record,
         # REVERT from the kernel's own stock copy
         ('li', 't1', 2), ('bne', 's4', 't1', ':src_apply'), ('nop',),
-        ('lui', 't3', 0x803E),
-        ('addiu', 't3', 't3', FIR_K_OFF_STOCK1),
+        # the REVERT source: the kernel's stock copy in the STATE BLOCK
+        # (composed via _fir_addr - the round-2 pair read 0x803e0110)
+        *_fir_addr('t3', FIR_K_STATE + FIR_K_OFF_STOCK1),
         ('b', ':do_copy'), ('nop',),
         (':src_apply',),
         ('addiu', 't3', 's0', 24),
@@ -718,7 +811,9 @@ def _fir_show_prog():
     for foff, fmt_off in FIR_K_SHOW_FIELDS:
         prog += [
             ('lw', 'a3', foff, 's2'),
-            ('lui', 'a2', 0x803E), ('addiu', 'a2', 'a2', fmt_off),
+            # the format strings live in the STATE BLOCK - composed via
+            # _fir_addr (the round-3 fix: 0x803E0000-relative was wrong)
+            *_fir_addr('a2', FIR_K_STATE + fmt_off),
             ('move', 'a0', 's0'), ('addu', 'a0', 'a0', 's1'),
             ('li', 'a1', 0x1000), ('subu', 'a1', 'a1', 's1'),
             ('jal', FIR_K_SNPRINTF), ('nop',),
@@ -748,12 +843,14 @@ def _fir_probe_hook_prog():
         ('move', 'a1', 'zero'), ('move', 'a2', 'zero'),
         ('jal', FIR_K_MUTEX_INIT), ('nop',),
         ('move', 'a0', 's0'),
-        ('lui', 'a1', 0x803E),
-        ('addiu', 'a1', 'a1', FIR_K_OFF_ATTR_A),
+        # the two attrs: absolute state-block addresses via _fir_addr
+        # (the round-2 pair composed 0x803E0000+0x60 - zeroed kernel
+        # memory - and sysfs_create_file dereferenced it at codec-probe
+        # time; the round-3 boot fix, dps_l2_report.md §36.5)
+        *_fir_addr('a1', FIR_K_STATE + FIR_K_OFF_ATTR_A),
         ('jal', FIR_K_SYSFS_CREATE), ('nop',),
         ('move', 'a0', 's0'),
-        ('lui', 'a1', 0x803E),
-        ('addiu', 'a1', 'a1', FIR_K_OFF_ATTR_S),
+        *_fir_addr('a1', FIR_K_STATE + FIR_K_OFF_ATTR_S),
         ('jal', FIR_K_SYSFS_CREATE), ('nop',),
         ('move', 'a0', 's0'), ('move', 'a1', 's1'),
         ('jal', FIR_K_SYSFS_CREATE), ('nop',),   # the stock call
@@ -829,7 +926,7 @@ def _fir_wrap_switch_prog():
         ('jal', FIR_K_MUTEX_LOCK), ('nop',),
         ('lui', 't0', 0x804F), ('lw', 't0', -0x1B10, 't0'),   # the gate
         ('beqz', 't0', ':sw_skip'), ('nop',),   # clear: i2c_write no-ops
-        ('lui', 'v1', 0x804E), ('addiu', 'v1', 'v1', -0x1BD0),
+        *_fir_addr('v1', FIR_K_CACHE),          # the register cache
         ('lw', 'v0', 0x3C, 'v1'),               # cache[7].val
         ('lw', 't1', 8, 'sp'),                  # the switch argument
         ('beqz', 't1', ':sw_dis'), ('nop',),
@@ -970,6 +1067,11 @@ def fir_ktxn_declare_step3(target, k):
     for a in FIR_K_GATE_CALLS:
         target.P(a, 0x0C0D309B, 'jal', Ls[':gatestub'])
     target.in_group(None)
+    # the composed-address audit: every lui+addiu/ori/offset PAIR in the
+    # emitted cave code must land in the state block or the known set -
+    # the round-2 boot killer was a perfectly-decoded instruction pair
+    # composing a wrong address (dps_l2_report.md §36.5)
+    _fir_compose_audit(target)
     import hashlib
     return {
         'step3': {
