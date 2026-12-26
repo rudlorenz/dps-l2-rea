@@ -108,18 +108,37 @@ phase produces an apply long enough to matter):
    Stale requests (generation mismatch) are skipped, never applied.
    The boot reconcile re-reads `data33` at t+6 (the mid-boot-pick
    adoption, §29.13).
-3. Build an idempotent apply sequence (stock shape / cave / raw
+3. FIR-axis requests probe the rails first (§5, the VER-56 park): a
+   dead bus parks the pick as the pending intent and the sequence
+   never runs.
+4. Build an idempotent apply sequence (stock shape / cave / raw
    settings / FIR route; which transitions need mute/restore).
-4. Execute; record per-step status.
-5. Verify what is verifiable; commit `committed`/`observed` **only after
+5. Execute; record per-step status.
+6. Verify what is verifiable; commit `committed`/`observed` **only after
    verification**.
-6. On failure: apply §5. UI refreshes only from the committed snapshot.
+7. On failure: apply §5. UI refreshes only from the committed snapshot.
 
-## 5. Failure-commit policy (normative — the VER-54 semantics)
+## 5. Failure-commit policy (normative — the VER-54 semantics + the VER-56 rails-down park)
 
 The rules below are the re-anchored post-VER-53 semantics
-(report §29.13). The refactor must implement exactly these;
-the harness scenarios `ver53_fixes_scenario`/`ver54_fixes_scenario` assert them.
+(report §29.13) plus the VER-56 amendment (report §35.2, ratified by
+the owner 2026-12-25); the harness scenarios
+`ver53_fixes_scenario`/`ver54_fixes_scenario`/`ver56_fixes_scenario`
+assert them.
+
+**The rails probe (VER-56, request entry)**: a FIR-axis USER request
+probes the codec's readability first (the two-pass reg-37 readback
+count, value-bearing pattern). A pick against a DEAD bus (the idle
+device powers the DAC down; every transfer NOACKs) does NOT run the
+apply sequence and does NOT consume the failure policy — it PARKS as
+the pending intent: `requested = pick`, `committed` untouched,
+`pending = 1`, persisted (the boot seed re-parks it after a restart),
+the row claims the pick through the transitional mirror (the
+saved-view rule), and the edge watcher (the boot body's own loop,
+re-armable) applies it at the first audio DMA edge. A pick equal to
+the committed state resolves idempotently (APPLIED). The probe is
+backend-agnostic (the legacy two-pass readback; the kernel ABI backend
+inherits it with the ops copy).
 
 | Situation | Committed state must be |
 |---|---|
@@ -161,7 +180,7 @@ Normative for converted paths; asserted by the harness:
 | Spec section | Test |
 |---|---|
 | §1 schema/defaults/migration | persistence unit tests (crash/corrupt/legacy import); factory-reset contract in the fresh-boot scenario |
-| §4 transaction order | model tests: stale-generation skip, t+6 `data33` re-read |
+| §4 transaction order | model tests: stale-generation skip, t+6 `data33` re-read, the VER-56 rails-down park (probe → park → edge apply → reboot re-park) |
 | §5 failure table | the `prev × requested × failure-point` matrix; the VER 53/54 fix scenarios stay green with their re-anchored assertions |
 | §6 budget | fake-shell spawn counter; real-shell `fir.sh` gate |
 | §7 selection | fake ABI backend model + legacy backend dual-run |

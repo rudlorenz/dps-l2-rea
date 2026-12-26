@@ -64,7 +64,7 @@ WORK="${AUDIT_DIR:-$(mktemp -d)}"
 # the ledger (the 207 pair flip, 2026-12-23) - a rebuild changes these,
 # and the update is a conscious edit here plus the report's §30.2 ledger
 # (the retired 206r4 pins stay below as the kept-record column).
-EXPECT_SO_MD5=cf7b47591c91ca5fd95de48c1555f069  # libdpsmod VER 55 (the flip: the armed seams + the lockout-refusal fallback, the persist-retry commit)
+EXPECT_SO_MD5=ba3cab8e24b31be81138e9a44d7b4b3e  # libdpsmod VER 56 (the flip: the armed seams + the §34.6 fixes + the rails-down pick park, report §35.2)
 EXPECT_SO_MD5_206R4=c8b81b19fbfc112c1ca9efffed3a6ffb  # the kept pre-refactor record (206r4, VER 54)
 EXPECT_SCROB_MD5=f292754a17dc59f293dd3c3c4f10653e    # scrobbled 1.7 (207 §7.2/§7.4 + the probe-deadline clear, the flush_one byte accounting)
 EXPECT_SCROB_MD5_206R4=b359f8d98d063b254d90b2b4b9edba3c  # the kept record (§29.13: the STALL policy accepted as-is)
@@ -73,7 +73,7 @@ EXPECT_PNG_IIR=28914efef47f654e4b54b43a54e56849        # §9.5/§33.6: the fixed
 EXPECT_PNG_DPLL=94f77446565411d301d50f0412819298     # §9.5/§33.6: the fixed-font dpll bar
 EXPECT_UIMAGE_13=80012db241480898974524bef4d71b83     # the device-proven 1.3-clock kernel (unchanged by the flip)
 EXPECT_UIMAGE_11=032fdad108d622ffe736e6cd4323324d     # the device-proven C1 1.1-clock kernel (unchanged by the flip)
-EXPECT_SYSTEM_207=88e92a0810128f2e8a339f52ad8bf02c     # the 207 rootfs (the flip: the armed build + the §8.1 script set + dpsmod.sh)
+EXPECT_SYSTEM_207=805b2e6cc943cdecfd57b446cc04d10d     # the 207 rootfs (the armed build + the §8.1 script set + dpsmod.sh + the VER-56 park)
 EXPECT_SYSTEM_R2=a9c76cbe2f294cc456ffa7bbe60de514     # the 206r4 rootfs (the flip's base, kept tracked as the pre-refactor record)
 
 FAILS=0

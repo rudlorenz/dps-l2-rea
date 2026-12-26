@@ -123,7 +123,16 @@ images, extracted artifacts, mod sources and device log mirrors.
   stale restore, the give-up stomp, the t+6 data33 stomp, the
   worker state-committed-on-failure — are caught by
   `ver54_fixes_scenario` + the stale-bytes, mid-pick, and
-  test-node-failure seams).
+  test-node-failure seams); since the 207 device round it also carries
+  `ver56_fixes_scenario`: the rails-down FIR pick PARKS as the pending
+  intent (report §35.2, the round's finding 1) — the probe (the
+  value-pattern two-pass reg-37 readback), the park in `audio_request`
+  (no mute writes against the dead bus, the pick persists, the row
+  claims it), the re-park over a parked pick, the pending-intent
+  legacy_sync guard + the mirror reconcile, the edge apply at the
+  first audio DMA edge, the re-armable watcher's arm/exit lifecycle,
+  the reboot re-park via the boot seed, and the idempotent Standard
+  resolution.
 - **Firmware images are LFS content — invisible to nix**: the
   shipped-pair audit is a LOCAL script,
   `nix develop -c bash tests/firmware_audit.sh` (ISO integrity,

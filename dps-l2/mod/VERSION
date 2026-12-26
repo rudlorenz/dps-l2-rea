@@ -14,7 +14,10 @@ DPSMOD_BUILD=207
 # ledger re-pins to it (the shipped-206r4 md5 c8b81b19fbfc112c1ca9efffed3a6ffb
 # dies with the flip BY DESIGN - the retired pin and the new one are
 # recorded in the report's release ledger).
-DPSMOD_SO_VER=55
+# VER 56 (2026-12-25, report §35.2): the rails-down FIR pick PARKS as
+# the pending intent (the device round's finding 1) - the probe, the
+# park in audio_request, and the re-armable edge watcher.
+DPSMOD_SO_VER=56
 # S92_00_dpsmod's own script VER counter (tests/init_scripts.sh derives its
 # expectations from the script itself; the drift gate pins the two together).
 DPSMOD_S92_VER=56

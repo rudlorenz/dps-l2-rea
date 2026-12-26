@@ -8679,8 +8679,8 @@ own `gpio` LE word during development — the gate has teeth).
 
 Build **207** — the refactor's workstreams leave the
 seam world and become the production firmware. The pair:
-`update_13_207.upt` (md5 `9421031bbeee41f03268751f8ac41eec`) /
-`update_11_207.upt` (md5 `3bb630727e85e3884e4adb5fe5e5a67e`),
+`update_13_207.upt` (md5 `e7b67fa0ad2d853819e6228729e13765`) /
+`update_11_207.upt` (md5 `08d739f4436c0564ecdf0092527881b5`),
 kernels byte-identical to the device-proven pair (FIR_KTXN stays
 default-off pending device validation). The §34.6 pre-flash review
 round re-rolled the pair once more (its fixes + the §8.1 script set
@@ -8735,7 +8735,7 @@ roll was 7 members, the review round added the §8.1 script set —
 
 | member | md5 | what |
 |---|---|---|
-| `usr/lib/libdpsmod.so` (+ the `usr/lib32` symlink view) | `cf7b47591c91ca5fd95de48c1555f069` | VER 55, the armed seams + the keymap passivity seam (§34.4) + the sweep (§34.5) + the §34.6 fixes |
+| `usr/lib/libdpsmod.so` (+ the `usr/lib32` symlink view) | `ba3cab8e24b31be81138e9a44d7b4b3e` | VER 56, the armed seams + the keymap passivity seam (§34.4) + the sweep (§34.5) + the §34.6 fixes + the rails-down pick park (§35.2) |
 | `usr/bin/scrobbled` | `f292754a17dc59f293dd3c3c4f10653e` | 1.7 + the §7.2/§7.4 sanitizers + the §34.6 probe/flush fixes (the STALL issue stays accepted-as-is) |
 | `usr/bin/keymapd` | `a3730c4d693370863983d24ffeabe9d7` | NEW, 1.0 (plan §9.4, the live-held marker flock + the §34.6 ownership guard) |
 | `etc/init.d/S92_00_dpsmod` | — | VER 56 + the daemon start + the §34.6 changelog trim |
@@ -8990,3 +8990,291 @@ discard (1) — zero sabotage residue after restore. The audit's new
 pairing gate is red-proven by the round itself (the pre-fix image
 fails it — the §8.1 set was missing while S92's source line
 shipped).
+
+## 35. The 207 device round 1 (2026-12-25): the first-flash validation + the three findings
+
+The committed 207 pair (the first roll: `9421031b…`/`3bb63072…`) flashed clean — no update-loop, no
+`player_profile_mismatch`, the player booted and played on every
+reboot of the session (10 boots in the harvested `boot.log`).  The
+round plan was delivered to the owner step-by-step in chat (the
+planned §34.7 report section was lost in the pre-commit transfer —
+it appears in no commit; the checklist is retro-recorded in §35.5).
+The harvest lives at `dps-l2/dpsmod/harvest-207r1/` (committed
+verbatim by the owner as `dpsmod-harvest/`).
+
+### 35.1 What passed (the evidence)
+
+- **S92 / the §8.1 script set**: every marker line present on every
+  boot — `mod version 56 installed (dpsmod 2.1.0; adb default-off;
+  keymapd)`, `keymapd started (pid N)`, the scrobble-state honored,
+  `up=…s init reached S95`, `player start (preload, mode 7)`.  The
+  library source line passed each time (the boot-critical §34.6 fix
+  holds live).
+- **keymapd**: `pipeline owned (real fd 5, virtual fd created,
+  grabbed)` — the daemon owns the input pipeline and logs clean.
+  (The map tests never ran: no `keymap.txt` was placed, so the
+  daemon ran the stock layout all round — §35.5.)
+- **scrobbled 1.7, the full chain live**: start/stop cycles from row
+  15 (multiple `scrobbled started rc=0` / `scrobbled stopped` lines),
+  `now playing` rows from the media DB, **the detector settled mode 1
+  — `playback detection: audio DMA interrupt 'pdma_desc' (no ALSA
+  status files)`** (§34.7.6's open detector question: this device has
+  no ALSA status files, the IRQ detector owns it, 72 irq/s while
+  playing), a full scrobble delivered to the SD
+  (`SCROBBLED Bonobo - Shadows … -> .scrobbler-timeless.log`), the
+  stall state machine (`track stalled (no playback for 15000 ms, 0 s
+  counted) - idle until it resumes`), and the card-removal path
+  (`SD card removed`).  Cosmetic residuals: two stale-lock removals
+  (`pid 303/203 not running`) after UI-toggle killalls, and one
+  `stopped (pid )` with the lock already gone — the daemon's own
+  exit beat S93's pid read; both harmless.
+- **Idle CPU**: `top` at 83.3% idle with adbd at 0% — no spinner.
+- **State coherence**: `state/audio.conf` (generation 34), the
+  mirror files, and `runtime/status` agree field-for-field; the
+  expected `audio_table_unverified=1` present; `keymapd.on` present.
+
+### 35.2 Finding 1: a FIR pick with playback STOPPED burns the sequence and kills the intent
+
+**Symptom**: ENTER on a FIR character with no track playing → a
+couple of seconds pass → back in the Playback menu, no character
+applied; with a track playing everything works.
+
+**Evidence**: `runtime/status` = `audio_code=pending,
+audio_pending=1, audio_desired_fir=6, audio_effective_fir=0,
+audio_reg37=-1, audio_seq=0` — exactly the boot seed (the saved
+character parked pending; seq 0 = no user request in the final
+session).  The harvested `fir37` is EMPTY (zero `index:37` dmesg
+lines this boot), and dmesg shows the I2C bus ABORTing every codec
+transfer with `ADDR_NOACK` at t+12 (the t+6 row assert window) —
+**the ES9038PRO does not ACK when no track is playing; its rails
+are down at idle**.  The 206-era logs prove the same device
+property (`boot7_dmesg.log`: the t+6 assert NOACKs at 47 s, the
+rails come up at play, `set_dac_pwr, 1` at 59 s) — and the 206-era
+r7 working apply happened mid-playback (t=180 s).
+
+**Mechanism** (all verified in the 207 source): `picker_tail` →
+`fir_apply` → `dpsmod_request_fir` → `audio_request` →
+`fir_apply_target` → `lhw_fir_apply_seq` (the mute script + cave
+cset — every write NOACKs, but the es9038_test sysfs path still
+returns success to the shell, so the script runs to completion) →
+`fir_verify_engaged` → `fir_verify_reg37`: the reg-37 read NACKs,
+no fresh `index:37` line, the two-pass count check fails → the §5
+failure reconcile: `obs_refresh` (two more NACKing reads),
+`kept_prev_gate` fails (prev = 0), reg37 is `-1` → **the blind arm
+("rails down / NACK / blind")**: the prev claim (Standard), the
+saved-shape close + volume restore attempted against dead rails,
+`code=unverified` → back in `audio_request`: `requested =
+committed` — **the user's pick is dead** ("a completed user request
+defines the new desired state - success OR reconciled failure").
+The slow close is the failing path's extra work: ~15–20 ABORTed
+transfers (10–90 ms each) + the script's usleeps + two `sh()` dmesg
+greps + the reconcile's own csets, vs the fast successful path
+while playing.
+
+**Verdict**: NOT a 207 regression — the shipped 206r4 pick had the
+same kill-on-failed-verify semantics (VER 52's own comment names
+"a pick taken while the codec rails are down"; VER 53's rollback:
+"the row must claim what actually plays"), and the owner never
+picked-while-stopped in the earlier rounds.  But it IS a real defect
+to fix now: the reconciler already OWNS the right primitive — the
+pending intent + the audio-edge loop that applies it at the first
+DMA edge (exactly how the saved character is re-engaged after
+boot).
+
+**The ratified fix (the owner's call, 2026-12-25; `.so` VER 56)**:
+a FIR user pick whose rails probe fails (the value-bearing two-pass
+reg-37 readback count — `index:37,data:` — one `echo 37` + grep
+pair, ~150 ms) PARKS as the pending intent instead of running the
+sequence: `requested.fir = pick; pending = 1; code = pending`,
+persisted like a successful pick (the boot seed re-parks it after a
+reboot), the row claims the pick through the transitional mirror
+(the saved-view rule), NO script/cset fired (the 2–3 s stall
+disappears).  A re-ARMABLE edge watcher (the boot body's loop
+extracted into `dpsmod_edge_loop`; a parked USER pick after the
+boot thread's wait ends re-arms the same 1 s loop — one watcher at
+a time, the flag + the exit re-check mx-guarded so a park can never
+strand) applies it at the first playback edge; `AUDIO_RETRY_MAX` (5)
+at one edge/second covers the rails' ~1.5 s settle after stream
+start.  The mid-apply blind arm (rails dying between a passing probe
+and the verify) keeps the current §5 semantics.
+
+Three implementation findings from the harness work (all part of the
+fix, all red-proven):
+- **The probe's pattern must be value-bearing** (`index:37,data:`):
+  the REAL device's failed read prints `es9038_i2c_read
+  set_es9038_test err` (no register named), but the harness's fake
+  NACK line does name the register — a plain `index:37` count would
+  count the fake's NACK line as "the chip answered".  The verify's
+  own `index:37` count stays correct on both (its value parse
+  guards).
+- **The pending-intent `legacy_sync` guard**: at request entry the
+  transitional sync adopts the mirror's `firchar` into `committed` —
+  while an intent is pending, the mirror holds the intent's CLAIM
+  (the saved-view rule), not the verified playing state, and adopting
+  it would collapse the pending diff into an unverified claim (the
+  boot seed already had this hole; the park made it reachable from
+  the picker).  `committed.fir` is now held across the sync while
+  `pending`.
+- **The mirror reconcile on resolution**: a request that entered over
+  a pending intent and resolved WITHOUT moving `committed.fir` (a
+  Standard close over a parked character commits `0 == 0`; a
+  reconciled failure keeps prev) never reached `commit_notify`'s
+  moved guard, leaving the row claiming the dead intent — the request
+  now reconciles the mirror to the final committed FIR whenever it
+  entered with a pending intent (a no-op otherwise; the VER-54
+  commit-on-failure legs keep their never-create-files guarantee).
+
+The harness gate: `ver56_fixes_scenario` (the TU's own
+`dpsmod_request_fir` — the picker's real path) asserts the park (no
+chip writes, the row claim, the persisted pick, the runtime/status
+pending snapshot, the armed watcher), the re-park over a parked pick,
+the edge apply at the first audio DMA edge (volumes restored, no
+duplicate committed write), the watcher's exit, the reboot re-park
+via the boot seed, and the idempotent Standard resolution; the
+206-era rails-down block in the fake-chip scenario was re-anchored
+from the VER-53 rollback to the park.  Four sabotages red-prove the
+gates: the park disabled (19 fails), the mirror-reconcile disabled
+(2), the watcher arm disabled (1), the pending-guard disabled (2) —
+zero residue after restore, ALL CHECKS PASSED on the final state.
+
+### 35.3 Finding 2: adb — the device side is healthy; the host never attached
+
+**Evidence**: `adbon` consumed at boot (S92's note fired, twice);
+the singleton service up (`adb.lock/pid` = 92 = the running
+`adbserver.sh`, adbd pid 122 alive in `top`); and dmesg shows the
+gadget fully armed at plug time: `adb_bind_config` at t=14.5 s, then
+at the owner's plug (t=94 s) `DWC USB connect` → `android_usb
+gadget: high-speed config #1: android` → `USB_STATE=CONFIGURED` —
+**the host DID enumerate the composite**.  But there is NO
+`adb_open` after CONFIGURED in the visible window (the dmesg
+snapshot ends 8 s post-plug): the host's adb server never opened
+the adb interface.
+
+**No mechanism found for the scrobbler correlation**: nothing in
+`scrobbled`/`S93` touches the gadget, the armer recipe is
+byte-identical to 206r4's (`18d1`/`d002`, `mass_storage,adb`), and
+the 207 service refactor (the singleton lock, the owned watchdog)
+is proven live by the harvest itself.  The plausible causes: the
+player's USB-mode dialog rewriting `functions` to plain
+mass_storage at plug (the watchdog re-adds adb within 5 s — a
+possible flap the host may lose), or the host side (adb server,
+udev permissions, cable).  The round-2 probe settles it:
+
+1. **Baseline with the scrobbler OFF** (the current device state):
+   plug USB, wait 10 s, then `cat
+   /sys/class/android_usb/android0/{functions,state,enable,
+   idVendor,idProduct}` and `dmesg | grep -E 'adb|USB' | tail -20`.
+2. On the host: `lsusb` (the device must list; note the interfaces),
+   `adb kill-server && adb devices -l`.
+3. A/B: enable the scrobbler again and repeat — if the failure
+   follows the scrobbler, the correlation is real and the hunt
+   narrows to the SD/MSC interplay; if not, it is gadget/host-side.
+
+### 35.4 Finding 3: the FIR_KTXN nodes are ABSENT BY DESIGN — the plan's expectation was wrong
+
+`fir_apply`/`fir_status` not present in
+`/sys/devices/platform/jz-i2c.1/i2c-1/1-0048/` — **correct
+behavior of the shipped kernels**: the FIR_KTXN group is
+`default_off` (`patch_kernel_v13.py`, "the full/shipped build is
+byte-identical"), and BOTH its arms — the step-2 staging prototype
+AND the step-3 sysfs ABI (`fir_ktxn_declare_step3`, the probe-hook
+retarget of §33.5) — are emitted only under `--fir-ktxn`.  The
+shipped 207 kernels are byte-identical to 206r4's by the flip's own
+guarantee, so no shipped kernel ever carried the nodes; the
+in-chat §34.7.9 expectation ("fir_status and fir_apply present")
+was wrong.  The correct next-round check is the INVERSE: the
+directory shows ONLY the stock nodes (`debug`, `es9038_test`) —
+their presence re-confirms the shipped-kernel guarantee.
+
+**The milestone order stands** (unblocked, not blocked on a defect):
+roll a `--fir-ktxn` kernel pair (the step-2 staging + step-3 sysfs
+ABI) → the dedicated on-device validation session on both clock
+variants (§33.4's acknowledged cost — the byte-identical-to-205
+kernel guarantee is surrendered there, deliberately) → the
+default-ABI flip (the userspace kernel backend activates when
+`fir_status` reports ABI 1).
+
+### 35.5 The evidence gaps + the round-2 checklist
+
+- **The keymap battery never ran**: no `keymap.txt` was placed —
+  keymapd ran the stock layout all round.  Round 2 needs the §34.7.3
+  sequence (the chained `enter = back` + `back = menu`
+  double-translation probe, the lockout refusal, the fallback
+  takeover, `nomapd`).
+- **`/proc/bus/input/devices` was never captured** — the harvest
+  script's typo (`/proc/bust/input/devices`) produced the empty
+  `input-devices.txt`; the virtual gpio-keys (Vendor=4b4d
+  Product=0001) stay unverified on device.
+- **No top snapshot during pending-pause** (the captured `top.txt`
+  is from a scrobble-Off session; scrobbled absent) — the stall
+  lines prove the state machine idles, the CPU proof stays
+  host-side (scenarios P/M).
+- **The reconciler's L()/AS_LOG lines are ring-only** — not in
+  dmesg or boot.log — so the pick-at-failure diagnostics were not
+  harvestable; round 2's harness must cover the gap (the F1
+  scenario asserts the same states the logs would show).
+- **A playing-state reg-37 readback was never captured** (the
+  harvested `fir37` is the last — failed — verify's empty file);
+  round 2 should `dmesg | grep index:37` right after a successful
+  playing pick.
+- **Round 2 additions**: the F1 probe after the fix (a stopped pick
+  parks instantly and applies at the first play), the F2 probe
+  battery (§35.3), the keymap battery, the corrected F3 node check,
+  and the §34.7.5 boot-reapply confirmation (the playing-path
+  applies worked all round; the boot intent's edge apply is
+  presumed good — confirm the character re-engages after a cold
+  boot + play).
+
+### 35.6 The round's re-roll (VER 56) + the FIR_KTXN kernel state
+
+**The re-roll (the owner's calls, 2026-12-25): the finding-1 park fix
+ships as `.so` VER 56** (`DPSMOD_SO_VER=56`; S92 stays 56, the build
+stays 207, the kernels stay byte-identical — zero kernel risk in this
+flash).  The full gate cycle: the harness ALL CHECKS PASSED (the new
+`ver56_fixes_scenario` + the re-anchored 206-era rails-down block),
+FOUR red-proofs (the park disabled → 19 fails; the mirror-reconcile
+disabled → 2; the watcher arm disabled → 1; the pending-guard
+disabled → 2 — zero residue after restore), the wall 28 ✅ (exit 0),
+both firmware audits PASSED (plain + `--rebuild`).  The re-pinned
+ledger: `libdpsmod.so` `ba3cab8e24b31be81138e9a44d7b4b3e` (VER 56),
+`SYSTEM.UBI` `805b2e6c…`, `update_13_207.upt`
+`e7b67fa0ad2d853819e6228729e13765` / `update_11_207.upt`
+`08d739f4436c0564ecdf0092527881b5` (scrobbled / keymapd / the PNGs
+byte-identical to the first roll — only the `.so` and the rootfs
+moved).  The retired pins (`cf7b4759…` / `88e92a08…` /
+`9421031b…` / `3bb63072…`) are the first-roll record.
+
+**The FIR_KTXN kernels (finding 3's milestone, the owner's go)**:
+the 13-clock kernel is BUILT and validated — `--fir-ktxn` on the
+stock V1.3 base (the same composition the audit's E3 gate proves on
+every run): `ktxn13_UIMAGE.BIN` md5 `1829735f5f1553b8ad464f783d60bf7d`,
+all default groups + `FIR_KTXN` (the step-2 staging + the step-3
+sysfs ABI: `fir_apply`/`fir_status` on the codec's i2c kobject).
+Artifacts preserved under `/tmp/opencode/ktxn/` pending the roll
+decision.  **The 11-clock kernel needs a patcher port first**: the
+C1 line is a DIFFERENT lineage (the 204-custom base — its own
+dpsmod reg-6/7 patches — plus the V1.1 clock transplant), and the
+patcher's first unconditional anchor refuses it (0x8034bc58:
+`0x080f56eb` vs the stock `0x10400024` — the 204 custom's patched
+word).  The FIR_KTXN group's anchors/hunks must be re-derived
+against the 204/C1 base (a tracked work item; the driver is the same
+V1.3 family, so the port is anchor work, not new RE).
+
+**The sequencing (ratified discipline: one unvalidated
+architectural delta per flash)**: the VER-56 re-roll (kernels
+unchanged) is the NEXT flash — it validates the park on the legacy
+route with clean attribution.  The FIR_KTXN roll follows as its own
+session: shipping those kernels is the DEFAULT-ABI FLIP (the
+userspace `audio_hw_detect` auto-selects the kernel backend when
+`fir_status` reports ABI 1 — §35.4's milestone order), so that
+session validates BOTH the new kernel binaries (the probe-hook
+retarget is boot-critical: a bad hook = no codec probe = no audio;
+the rollback is the 206r4 pair) AND the kernel apply route.  The
+13-clock ktxn image can go first (the owner's device runs the 1.3
+clock), the 11-clock after the patcher port.  What that session
+checks: `ls /sys/devices/platform/jz-i2c.1/i2c-1/1-0048/` gains
+`fir_apply` + `fir_status`; `cat fir_status` → `abi=1, active=,
+personality_id=, reg37=, table_crc=, last_error=`; a FIR pick applies
+through the kernel route (`fir_transport=kernel-abi1` in the support
+line); the stopped-pick park works identically there (the probe is
+route-agnostic).

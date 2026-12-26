@@ -49,6 +49,21 @@ static int lhw_volume_restore(void *ctx)
     return st;
 }
 
+/* the rails probe (report §35.2): the codec's readability, through the
+ * SAME two-pass reg-37 readback the verify rides - any fresh line
+ * counts (the probe asks "does the chip answer", not "what does it
+ * hold").  Route-agnostic: the physical chip + the kernel's readback
+ * print are the same whichever backend applies transactions, so the
+ * kernel ABI backend inherits this probe with the ops copy. */
+static int lhw_fir_rails_probe(void *ctx)
+{
+    (void)ctx;
+    pthread_mutex_lock(&fir_mx);
+    int live = fir_probe_reg37_live();
+    pthread_mutex_unlock(&fir_mx);
+    return live;
+}
+
 /* the FIR character sequence: fir_apply_only's route verbatim - the
  * identity-gated /dev/mem swap + the cave cset + the read-verified
  * unity restore (fir_kmem_route), or the ONE fallback script.  Its
@@ -285,6 +300,7 @@ const struct audio_hw_ops audio_hw_legacy_ops = {
     .ctx = NULL,
     .volume_restore = lhw_volume_restore,
     .fir_apply_seq = lhw_fir_apply_seq,
+    .fir_rails_probe = lhw_fir_rails_probe,
     .fir_verify_engaged = lhw_fir_verify_engaged,
     .fir_verify_disengaged = lhw_fir_verify_disengaged,
     .df_shape_close = lhw_df_shape_close,

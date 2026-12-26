@@ -4,7 +4,7 @@
 #ifndef DPSMOD_VERSION_H
 #define DPSMOD_VERSION_H
 
-#define VER 55                  /* the About/log integer (libdpsmod.so) */
+#define VER 56                  /* the About/log integer (libdpsmod.so) */
 #define DPSMOD_UI_TEXT u"2.1.0"    /* the About screen's rebranded string */
 
 #endif /* DPSMOD_VERSION_H */

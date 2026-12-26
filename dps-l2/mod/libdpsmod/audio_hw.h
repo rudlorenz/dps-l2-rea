@@ -129,6 +129,16 @@ struct audio_hw_ops {
      * strictly one-way (reconciler -> legacy), zero spawns. */
     void (*legacy_sync)(void *ctx, struct audio_config *committed);
     void (*commit_notify)(void *ctx, const struct audio_config *committed);
+
+    /* fir_rails_probe (OPTIONAL; NULL = the park is disabled): 1 = the
+     * codec ANSWERS a register read right now, 0 = the bus is dead (the
+     * idle device powers the DAC down; every transfer NOACKs - report
+     * §35.2's device evidence).  A FIR-axis USER request against a dead
+     * bus parks as the pending intent instead of burning the apply
+     * sequence (the ratified §5 amendment).  The LEGACY probe (the
+     * two-pass reg-37 readback count) is route-agnostic - the kernel ABI
+     * backend inherits it with the ops copy. */
+    int (*fir_rails_probe)(void *ctx);
 };
 
 #endif

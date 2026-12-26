@@ -464,9 +464,24 @@ int audio_request(struct audio_ctx *ctx, const struct audio_change *ch,
     /* the transitional coherence (audio_hw.h): align committed from
      * the legacy surface while it still exists - the converted and
      * unconverted callers stay mutually coherent through the step-4
-     * conversion, and the sync dies naturally at the one-time archive */
-    if (ctx->hw->legacy_sync)
+     * conversion, and the sync dies naturally at the one-time archive.
+     * While an intent is PENDING, the FIR axis is the RECONCILER's: the
+     * mirror then holds the row's CLAIM (the parked/boot pick - the
+     * boot seed's "the rows claim the saved view" rule), not the
+     * verified playing state, and adopting it here would collapse the
+     * pending diff into an unverified claim (a parked pick re-picked
+     * mid-park, or a Standard close over a park - report §35.2's park
+     * made the window reachable; the boot seed already had it).  The
+     * other axes keep syncing - no pending intent ever carries them
+     * (the boot seed's diff is FIR-only; a park parks FIR-axis picks). */
+    int pending_fir_claim = ctx->pending ? ctx->committed.fir : 0;
+    int had_pending = ctx->pending;
+    int mirror_fir = ctx->committed.fir;         /* the pre-sync committed (no sync: nothing adopted) */
+    if (ctx->hw->legacy_sync) {
         ctx->hw->legacy_sync(ctx->hw->ctx, &ctx->committed);
+        mirror_fir = ctx->committed.fir;         /* what the sync adopted (the mirror's claim) */
+        if (ctx->pending) ctx->committed.fir = pending_fir_claim;
+    }
     ctx->request_seq++;
     /* a user pick supersedes a pending boot intent and RESETS the
      * budget (§5 row 6: the retry budget resets when a new state is
@@ -476,6 +491,60 @@ int audio_request(struct audio_ctx *ctx, const struct audio_change *ch,
         ctx->retries = 0;
     }
     struct audio_status st = { 0, { 0, 0, 0, 0 }, ctx->request_seq, ctx->retries };
+    /* the ratified §5 amendment (report §35.2, the 207 device round):
+     * a FIR-axis pick against DOWN rails PARKS as the pending intent
+     * instead of running the sequence.  The idle device powers the DAC
+     * down - every I2C transfer NOACKs (the round's dmesg evidence) -
+     * so the sequence would burn its mute writes and verify greps
+     * against a dead bus for seconds and then, by the failure policy,
+     * kill the pick entirely.  The park is exactly the boot seed's
+     * state (audio_boot_load_ex): requested = the pick, committed
+     * unchanged (nothing was verified), pending = the live diff - the
+     * row claims the pick through the transitional mirror (the same
+     * rule that lets the row claim the SAVED character at boot), the
+     * pick persists (a reboot re-parks it via the boot seed), and the
+     * caller's edge watcher applies it at the first audio DMA edge
+     * (the reconciler's EDGE retry owns it from here).  A pick that
+     * equals the committed state needs no park at all - it resolves
+     * as the idempotent APPLIED. */
+    if ((ch->mask & AUDIO_CH_FIR) && ctx->hw->fir_rails_probe &&
+        ctx->hw->fir_rails_probe(ctx->hw->ctx) == 0) {
+        struct audio_config want = ctx->committed;
+        if (ch->mask & AUDIO_CH_DF_SHAPE) want.df_shape = ch->df_shape;
+        if (ch->mask & AUDIO_CH_FIR)      want.fir = ch->fir;
+        if (ch->mask & AUDIO_CH_IIR)      want.iir = ch->iir;
+        if (ch->mask & AUDIO_CH_DPLL)     want.dpll = ch->dpll;
+        ctx->requested = want;
+        ctx->pending = !cfg_eq(&want, &ctx->committed);
+        if (ctx->pending) ctx->pending_seq = ctx->request_seq;
+        ctx->retries = 0;
+        if (!cfg_eq(&ctx->disk.cfg, &want)) {
+            /* the pick persists: the ONE committed write for this
+             * logical change, the commit_cfg rollback rule verbatim */
+            struct audio_config prev_disk = ctx->disk.cfg;
+            ctx->disk.cfg = want;
+            if (audio_state_save(&ctx->disk) != 0) {
+                ctx->disk.cfg = prev_disk;
+                AS_LOG("park: the persisted write FAILED - the disk view rolled "
+                       "back (the write retries on the next commit)");
+            }
+        }
+        if (ctx->hw->commit_notify)
+            ctx->hw->commit_notify(ctx->hw->ctx, &want);
+        st.code = ctx->pending ? AUDIO_PENDING : AUDIO_APPLIED;
+        st.disp = audio_display_resolve(&ctx->committed,
+                                        ctx->pending ? &ctx->requested : NULL,
+                                        &ctx->observed);
+        st.request_seq = ctx->request_seq;
+        st.retries = ctx->retries;
+        if (out) *out = st;
+        audio_status_write(ctx, st.code);
+        AS_LOG("fir: rails down - the %d pick PARKED as the pending intent "
+               "(the probe read no fresh reg-37 line; applied at the next audio edge)",
+               ch->fir);
+        pthread_mutex_unlock(&ctx->mx);
+        return 0;
+    }
     /* §1: ONE persisted write per logical change - the axes/rows commit
      * in memory (persist=0), then a single final write carries the
      * whole result (the no-op guard makes failures/refusals free) */
@@ -484,6 +553,18 @@ int audio_request(struct audio_ctx *ctx, const struct audio_change *ch,
     /* a completed user request defines the new desired state - success
      * OR reconciled failure (the intent the user saw fail is dead) */
     ctx->requested = ctx->committed;
+    /* the row must claim what plays: a request that entered over a
+     * PENDING intent leaves the mirror holding the intent's claim (the
+     * saved-view rule), and a resolution that did not MOVE committed
+     * (a Standard close over a parked character, a reconciled failure)
+     * never reached commit_notify's moved guard - reconcile the mirror
+     * to the final committed FIR here.  Without a pending intent at
+     * entry the mirror already holds committed (the sync adopted it),
+     * so this is a no-op and the VER-54 commit-on-failure legs keep
+     * their never-create-files guarantee. */
+    if (had_pending && ctx->hw->commit_notify &&
+        ctx->committed.fir != mirror_fir)
+        ctx->hw->commit_notify(ctx->hw->ctx, &ctx->committed);
     st.request_seq = ctx->request_seq;
     st.retries = ctx->retries;
     if (out) *out = st;

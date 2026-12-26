@@ -195,8 +195,8 @@ moment it dies (the daemon's marker is a live-held flock; a crash
 releases it, a stale file can never keep the hook passive).
 
 Firmware: `dps-l2/firmware/custom/update_13_207.upt` (md5
-`9421031bbeee41f03268751f8ac41eec`, 1.3 clock) and
-`update_11_207.upt` (md5 `3bb630727e85e3884e4adb5fe5e5a67e`,
+`e7b67fa0ad2d853819e6228729e13765`, 1.3 clock) and
+`update_11_207.upt` (md5 `08d739f4436c0564ecdf0092527881b5`,
 1.1 clock) — kernels byte-identical to the device-proven pair; the
 206r4 pair stays tracked as the pre-refactor record. The 207 build
 also dead-code-swept the retired v11.8 interceptor instrumentation
@@ -204,6 +204,13 @@ also dead-code-swept the retired v11.8 interceptor instrumentation
 scrobbler probe busy-spin, the keymap fallback's lockout hole, the
 commit persist-retry, and staged the §8.1 shared-library script set
 (boot-critical: S92 sources /usr/lib/dpsmod.sh unguarded).
+
+Re-rolled after the first device round (report §35): a FIR pick with
+playback STOPPED (the idle codec is unpowered and does not ACK) no
+longer burns the apply sequence and dies — it parks as the pending
+intent (`.so` VER 56): the row claims the pick, it persists across
+reboots, and the first audio edge applies it automatically (report
+§35.2, the round's finding 1).
 
 ### version 206
 

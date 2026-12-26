@@ -63,6 +63,7 @@ static void km_daemon_seam_scenario(void); /* 207 flip: the passivity seam (§9.
 static void ver52_fixes_scenario(void);     /* build 206r4 VER 52: the VER-52 fix set (report §29.13) */
 static void ver53_fixes_scenario(void);     /* build 206r4 VER 53: the VER-53 fix set (report §29.13) */
 static void ver54_fixes_scenario(void);     /* build 206r4 VER 54: the VER-54 fix set (report §29.13) */
+static void ver56_fixes_scenario(void);     /* build 207 VER 56: the rails-down pick park (report §35.2) */
 static void reconciler_legacy_scenario(void);  /* 207 Phase 1 step 3: the reconciler over the real legacy route */
 static void reconciler_kernel_scenario(void);  /* 207 Phase 3 §5 step 4: the kernel FIR ABI route (the fake ABI model) */
 static void kmem_recreate(void);         /* VER 52: (re)seed the kmem seam with the unity pulse */
@@ -1207,6 +1208,7 @@ int main(int argc, char **argv)
     ver52_fixes_scenario();           /* 206r4 VER 52: the VER-52 fix set (report §29.13) */
     ver53_fixes_scenario();           /* 206r4 VER 53: the VER-53 fix set (report §29.13) */
     ver54_fixes_scenario();           /* 206r4 VER 54: the VER-54 fix set (report §29.13) */
+    ver56_fixes_scenario();          /* 207 VER 56: the rails-down pick park (report §35.2, the device round's finding 1) */
     reconciler_legacy_scenario(); /* 207 Phase 1: audio_request over audio_hw_legacy_ops (the §5 end states, both surfaces) */
     reconciler_kernel_scenario(); /* 207 Phase 3 §5 step 4: the kernel FIR ABI selection + route (the fake ABI model) */
     scrobble_cmd_scenario();       /* 206r2: emitted commands + dispatch routing */
@@ -1833,19 +1835,26 @@ static void fake_chip_scenario(void)
     CHECK(chip[7] == dcache[7], "reg 7 written from the merged cache");
     unlink(MODDIR "/iir");
 
-    printf("== rails down: the whole apply NACKs (the t+6 lottery, §29.9; now the cave route) ==\n");
+    printf("== rails down: the pick PARKS (the VER-56 amendment, report §35.2) ==\n");
     fake_rails = 0;
     chip[37] = 0x00;
     unsigned long long w = n_i2c_writes;
     fir_apply(2);
     CHECK(chip[37] == 0x00, "the NACK window: the cave's engage never lands");
-    CHECK(n_i2c_writes == w, "nothing landed on the chip at all (the kmem table swap is kernel memory - it costs no I2C)");
-    /* VER 53: a pick that cannot engage rolls
-     * the state back - the row claims what plays; the user re-picks
-     * during playback.  (VER 52 left the pending character in the file,
-     * so the row claimed a personality the chip never got.) */
-    CHECK(firchar_state() == 0, "the rails-down pick rolled the state back (no unengaged character stays claimed)");
+    CHECK(n_i2c_writes == w, "nothing landed on the chip at all (the park fired no writes)");
+    /* VER 56: a pick that cannot even reach the chip is no longer LOST
+     * (VER 53 rolled the state file back and the user re-picked during
+     * playback - the round's finding 1): it PARKS as the pending intent
+     * - the row claims the pick, nothing burns, and the first audio edge
+     * (or the next playing pick) applies it. */
+    CHECK(firchar_state() == 2,
+          "the rails-down pick PARKED - the row claims the pick (the pending marker of the saved-view rule)");
+    CHECK(g_actx.pending && g_actx.requested.fir == 2 && g_actx.committed.fir == 0,
+          "the parked pick is the pending intent (committed untouched: nothing was verified)");
     fake_rails = 1;
+    fir_apply(2);                        /* playback starts: the edge (or this re-pick) applies it */
+    CHECK(chip[37] == 0x05, "the parked pick engaged once the rails came up");
+    CHECK(!g_actx.pending, "the parked intent resolved");
 }
 
 static void reapply_scenario(void)
@@ -3774,6 +3783,138 @@ static void reconciler_kernel_scenario(void)
     memset(&fabi, 0, sizeof fabi);
     fabi_status_write();
     unlink(apath);
+    unlink(MODDIR "/firchar"); unlink(MODDIR "/iir"); unlink(MODDIR "/dpll");
+    unlink(MOD13_JIT); unlink(MOD13_DITH); unlink(MOD13_THD);
+}
+
+/* ================= build 207, VER 56 (report §35.2): the rails-down pick
+ * park (the device round's finding 1) ===============================
+ * The idle device powers the DAC down - every I2C transfer NOACKs, no
+ * fresh reg-37 readback line lands (the round's dmesg + the empty fir37).
+ * The ratified amendment: a FIR-axis USER pick that fails the rails
+ * probe PARKS as the pending intent (the boot seed's exact state) - no
+ * mute writes against the dead bus, the row claims the pick, the pick
+ * persists, and the edge watcher applies it at the first audio DMA edge.
+ * Driven through the TU's own dpsmod_request_fir (the picker's real
+ * path) so the arm/exit lifecycle of the re-armable watcher is asserted
+ * too. */
+static void ver56_fixes_scenario(void)
+{
+    printf("== 207 VER 56: a FIR pick against DOWN rails parks as the\n"
+           "   pending intent (report §35.2, the device round's finding 1) ==\n");
+    fake_chip_reset(0);                          /* the idle device: the DAC is unpowered */
+    irq_fixture(100);
+    unlink(DPSMOD_FIR_SYSFS_ROOT "/fir_status"); /* this scenario rides the LEGACY route */
+    khw_ready = 0;
+    CHECK(audio_hw_detect() == &audio_hw_legacy_ops,
+          "ver56: the legacy route (the ABI node absent)");
+    kmem_recreate();
+    fir_kmem_gate_clear();
+    orig_get = cap_get; cap_get_ret = 0;         /* data33 = the default shape: no adoption noise in the park legs */
+    audio_ctx_init(&g_actx, &audio_hw_legacy_ops);
+    {
+        struct audio_status st;
+        char apath[256];
+        audio_state_path(apath, sizeof apath);
+        unlink(apath);
+        unlink(MODDIR "/firchar");                /* the row starts at Standard: absent = 0 */
+
+        /* (1) THE PARK: the picker's real ENTER path against a dead bus */
+        unsigned long long tries0 = n_i2c_tries;
+        dpsmod_request_fir(4);
+        CHECK(g_actx.pending && g_actx.requested.fir == 4 && g_actx.committed.fir == 0,
+              "park: the pick IS the pending intent; committed untouched (nothing was verified)");
+        CHECK(n_i2c_tries == tries0,
+              "park: NO chip writes fired - the mute sequence never ran against the dead bus");
+        CHECK(firchar_state() == 4,
+              "park: the row claims the pick (the transitional mirror - the boot seed's row rule)");
+        CHECK(g_actx.disk.cfg.fir == 4 && g_actx.disk.generation == 1,
+              "park: the pick PERSISTED as ONE committed write (a reboot re-parks it)");
+        CHECK(g_edge_watcher_on,
+              "park: the edge watcher is ARMED for the intent");
+        {
+            FILE *f = fopen(apath, "r");
+            char b[256] = {0};
+            size_t n = f ? fread(b, 1, sizeof b - 1, f) : 0;
+            if (f) fclose(f);
+            CHECK(n > 0 && strstr(b, "fir=4\n"),
+                  "park: audio.conf really holds the parked pick");
+        }
+        {
+            char sp[300], b[1200];
+            snprintf(sp, sizeof sp, "%s/runtime/status", DPSMOD_STATE_DIR);
+            FILE *f = fopen(sp, "r");
+            size_t n = f ? fread(b, 1, sizeof b - 1, f) : 0;
+            if (f) fclose(f);
+            b[n] = 0;
+            CHECK(n > 0 && strstr(b, "audio_code=pending\n") &&
+                  strstr(b, "audio_pending=1\n") &&
+                  strstr(b, "audio_desired_fir=4\n") &&
+                  strstr(b, "audio_effective_fir=0\n"),
+                  "park: runtime/status reports the pending snapshot (the boot-seed shape)");
+        }
+
+        /* (2) a DIFFERENT character while still stopped re-parks over the
+         * first pick (the owner's exact case: pick again, still nothing) */
+        dpsmod_request_fir(2);
+        CHECK(g_actx.pending && g_actx.requested.fir == 2 && g_actx.committed.fir == 0,
+              "re-park: the newer pick owns the intent");
+        CHECK(firchar_state() == 2,
+              "re-park: the row follows the newest pick");
+        CHECK(g_actx.disk.cfg.fir == 2 && g_actx.disk.generation == 2,
+              "re-park: exactly ONE more committed write");
+
+        /* (3) THE EDGE APPLY: the rails come up with the first playback.
+         * The watcher thread may win the race with this direct EDGE call
+         * or lose it; either way the serialized end state is the same. */
+        fake_rails = 1;
+        fake_set_ch1(0x30); fake_set_ch2(0x2A);
+        irq_fixture(200);                         /* the first audio DMA activity */
+        audio_reconcile(&g_actx, AUDIO_EDGE, &st);
+        CHECK(st.code == AUDIO_APPLIED && !g_actx.pending && g_actx.committed.fir == 2,
+              "edge: the parked pick applied at the first audio edge");
+        CHECK(chip[37] == 0x05, "edge: the chip answers ENGAGED (reg37 == 5)");
+        CHECK(fake_ram_is(2), "edge: the apply uploaded character 2's words");
+        CHECK(chip[20] == 0x30 && chip[21] == 0x2A,
+              "edge: the apply restored the volumes (no stuck mute)");
+        CHECK(g_actx.disk.cfg.fir == 2 && g_actx.disk.generation == 2,
+              "edge: the apply added NO new committed write (the park already persisted the pick)");
+        for (int i = 0; i < 3 && g_edge_watcher_on; i++)
+            sleep(1);                              /* the watcher's 1 s poll cycle */
+        CHECK(!g_edge_watcher_on,
+              "watcher: the loop exits once the intent resolves (the mx-guarded flag clear)");
+
+        /* (4) THE REBOOT RE-PARK: the persisted pick survives a restart
+         * exactly like a successful pick's saved character */
+        fake_chip_reset(0);                        /* power off: the RAM-volatile character is gone */
+        {
+            int d33 = orig_get ? orig_get(33) : -1;
+            CHECK(audio_boot_load_ex(&g_actx, d33, d33 >= 0, 1) == 0,
+                  "reboot: the boot seed imports the parked pick");
+            CHECK(g_actx.pending && g_actx.requested.fir == 2 && g_actx.committed.fir == 0,
+                  "reboot: the parked pick re-parks (the boot seed's FIR-only diff)");
+            audio_reconcile(&g_actx, AUDIO_BOOT, &st);
+            CHECK(st.code == AUDIO_PENDING && g_actx.pending,
+                  "reboot: the boot reconcile leaves the FIR intent for the edge loop (the shipped split)");
+        }
+
+        /* (5) a Standard pick against down rails resolves idempotently: it
+         * supersedes the pending character and the diff is empty (the
+         * chip IS at its power-on Standard; there is nothing to apply) */
+        dpsmod_request_fir(0);
+        CHECK(!g_actx.pending && g_actx.requested.fir == 0 && g_actx.committed.fir == 0,
+              "standard: the disengage pick resolves idempotently (Standard already claims)");
+        CHECK(firchar_state() == 0,
+              "standard: the row back to Standard");
+        CHECK(g_actx.disk.cfg.fir == 0 && g_actx.disk.generation == 3,
+              "standard: the resolved intent persisted (ONE more committed write)");
+        unlink(apath);
+    }
+
+    /* leave the harness's clean state for the batteries below */
+    kmem_recreate();
+    fir_kmem_gate_clear();
+    orig_get = NULL; cap_get_ret = 2;
     unlink(MODDIR "/firchar"); unlink(MODDIR "/iir"); unlink(MODDIR "/dpll");
     unlink(MOD13_JIT); unlink(MOD13_DITH); unlink(MOD13_THD);
 }

@@ -464,6 +464,7 @@ static int  dpsmod_request_iir(int v);
 static int  dpsmod_request_dpll(int v);
 static int  dpsmod_request_reg13(int composed);
 static void dpsmod_actx_init(void);      /* the lazy ctx init (the seam below) */
+static void dpsmod_edge_watcher_arm(void); /* the rails-down park's applier arm (the seam below) */
 static void *dpsmod_boot_body(void);     /* the converted boot thread body (the seam below) */
 /* VER 53: the kernel-table route's dirty
  * latch - set when a swap left the kernel table in an unknown state
@@ -529,8 +530,63 @@ static unsigned long audio_irq_sum(void)
  * between our two reads) only costs a retry at the next audio edge; a
  * false POSITIVE (a stale line confirming a dead apply) is what the count
  * check prevents - the safe asymmetry, documented in §29.13. */
+/* the two-pass freshness machinery shared by the verify and the rails
+ * probe: count the ring's needle-matching lines, then issue our OWN
+ * reg-37 read and count again.  Returns the number of FRESH lines that
+ * landed between the two greps (<= 0 = the chip did not answer), and -
+ * if asked - the LAST line seen.  VER 52's count discipline verbatim: a
+ * stale ring line can never answer for the chip (a silent NACK prints
+ * nothing the needle matches, so the count does not grow).  Callers hold
+ * fir_mx, so two passers can never interleave their counts.
+ * The NEEDLE is the caller's: the verify counts 'index:37' lines and
+ * value-parses the last one (a NACK line that still names the register
+ * cannot parse, so the verify holds); the rails probe counts only the
+ * VALUE-BEARING pattern 'index:37,data:' - the answering chip prints
+ * that line and ONLY that line (a dead-bus read prints the driver's
+ * error text, which names no register at all - report §35.2's dmesg
+ * evidence). */
+static int fir_reg37_twopass(const char *needle, char *last, size_t lastsz)
+{
+    char cmd[256];
+    snprintf(cmd, sizeof cmd, "dmesg | grep -a '%s' > " MODDIR "/fir37", needle);
+    sh(cmd);
+    int pre = 0;
+    {
+        FILE *pf = fopen(MODDIR "/fir37", "r");
+        if (pf) { int ch; while ((ch = fgetc(pf)) != EOF) if (ch == '\n') pre++; fclose(pf); }
+    }
+    snprintf(cmd, sizeof cmd, "echo 37 > " TESTNODE "; dmesg | grep -a '%s' > " MODDIR "/fir37", needle);
+    sh(cmd);
+    char line[256];
+    int post = 0;
+    if (last && lastsz) last[0] = 0;
+    {
+        FILE *rf = fopen(MODDIR "/fir37", "r");
+        if (rf) {
+            while (fgets(line, sizeof line, rf)) {          /* index:37 lines are short - no split risk */
+                post++;
+                if (last && lastsz) snprintf(last, lastsz, "%s", line);
+            }
+            fclose(rf);
+        }
+    }
+    return post - pre;
+}
+
+/* the reg-37 READABILITY probe (report §35.2): does the codec ANSWER a
+ * register read right now?  The idle device powers the DAC down and
+ * every I2C transfer NOACKs - the driver prints its error text (no
+ * register named, no value), so no fresh value line lands.  Any VALUE
+ * counts: the probe asks "is the chip readable", not "what does it
+ * hold". */
+static int fir_probe_reg37_live(void)
+{
+    return fir_reg37_twopass("index:37,data:", NULL, 0) > 0;
+}
+
 static int fir_verify_reg37(int want)
 {
+    char last[256] = {0};
     /* VER 52: the TWO-PASS count check.  The old
      * single `dmesg | grep | tail -n 1` could confirm off a STALE ring
      * line whenever the fresh read NACKs and printks nothing (a pick
@@ -539,27 +595,7 @@ static int fir_verify_reg37(int want)
      * COUNT grows across our own `echo 37` read - a silent NACK can
      * never be confirmed by history.  Callers hold fir_mx, so two
      * verifiers can never interleave their counts. */
-    sh("dmesg | grep -a 'index:37' > " MODDIR "/fir37");
-    int pre = 0;
-    {
-        FILE *pf = fopen(MODDIR "/fir37", "r");
-        if (pf) { int ch; while ((ch = fgetc(pf)) != EOF) if (ch == '\n') pre++; fclose(pf); }
-    }
-    sh("echo 37 > " TESTNODE "; dmesg | grep -a 'index:37' > " MODDIR "/fir37");
-    char last[256] = {0};
-    int post = 0;
-    {
-        FILE *rf = fopen(MODDIR "/fir37", "r");
-        if (rf) {
-            char line[256];
-            while (fgets(line, sizeof line, rf)) {          /* index:37 lines are short - no split risk */
-                post++;
-                snprintf(last, sizeof last, "%s", line);
-            }
-            fclose(rf);
-        }
-    }
-    if (post <= pre) {
+    if (fir_reg37_twopass("index:37", last, sizeof last) <= 0) {
         L("reapply: firchar apply not confirmed (no fresh index:37 readback line) - retry at the next edge");
         return 0;
     }
@@ -1991,6 +2027,12 @@ static void dpsmod_request_fir(int v)
     struct audio_change ch = { AUDIO_CH_FIR, v, 0, 0, 0, 0 };
     struct audio_status st;
     audio_request(&g_actx, &ch, AUDIO_USER, &st);
+    /* the rails-down park (report §35.2): the pick is the pending
+     * intent - the watcher applies it at the first audio DMA edge.
+     * The arm is mx-guarded and idempotent: a live watcher (the boot
+     * body's, or a prior park's) already services it. */
+    if (st.code == AUDIO_PENDING)
+        dpsmod_edge_watcher_arm();
 }
 
 static void dpsmod_request_df(int shape)
@@ -2028,16 +2070,80 @@ static int dpsmod_request_reg13(int composed)
     return st.code == AUDIO_APPLIED ? 0 : -1;
 }
 
+/* ---- the EDGE WATCHER (the rails-down park's applier, report §35.2) ----
+ * The boot body's edge loop serves the BOOT intent and exits when it
+ * resolves; a USER pick parked later (rails down at the pick) needs the
+ * same loop after that thread is gone.  ONE watcher at a time: the flag
+ * and the exit re-check are mx-guarded, so a park can never strand (the
+ * arm sees either a live watcher that WILL service it, or a clear flag
+ * and spawns its own).  The loop is the shipped edge discipline verbatim:
+ * quiet seconds attempt NOTHING, an audio DMA edge reconciles after the
+ * 500 ms stream-start re-sync, and the exit is mx-guarded so a park that
+ * lands while the loop decides to exit keeps it alive. */
+static int g_edge_watcher_on;
+
+static void *dpsmod_edge_loop(void *unused)
+{
+    struct audio_status st;
+    (void)unused;
+    for (;;) {
+        unsigned long base = audio_irq_sum();
+        for (long t = 0; t < 24L * 3600; t++) {  /* <= 24 h of 1 s polls */
+            sleep(1);
+            if (!g_actx.pending) break;  /* resolved/superseded by anyone */
+            unsigned long s = audio_irq_sum();
+            if (s == base) continue;      /* quiet second: nothing attempted */
+            base = s;
+            usleep(500 * 1000);           /* let the stream-start re-sync land (the shipped tick) */
+            audio_reconcile(&g_actx, AUDIO_EDGE, &st);
+            if (!g_actx.pending) break;
+        }
+        pthread_mutex_lock(&g_actx.mx);
+        int keep = g_actx.pending;        /* the exit re-check: a park that
+                                           * raced the break keeps the watcher */
+        if (!keep) g_edge_watcher_on = 0;
+        pthread_mutex_unlock(&g_actx.mx);
+        if (!keep) break;
+    }
+    return NULL;
+}
+
+static void dpsmod_edge_watcher_arm(void)
+{
+    pthread_mutex_lock(&g_actx.mx);
+    if (g_edge_watcher_on || !g_actx.pending) {
+        pthread_mutex_unlock(&g_actx.mx);
+        return;                           /* a live watcher services it / nothing to watch */
+    }
+    g_edge_watcher_on = 1;
+    pthread_mutex_unlock(&g_actx.mx);
+    pthread_t tid;
+    if (pthread_create(&tid, NULL, dpsmod_edge_loop, NULL) == 0) {
+        pthread_detach(tid);
+        return;
+    }
+    /* the watcher could not start: the intent is not lost - it stays
+     * pending (runtime/status says so), the boot seed re-parks it after
+     * a restart, and the next park re-arms. */
+    pthread_mutex_lock(&g_actx.mx);
+    g_edge_watcher_on = 0;
+    pthread_mutex_unlock(&g_actx.mx);
+    L("fir: the edge watcher could not start - the pick stays pending");
+}
+
 /* ---- the BOOT CONVERSION (step 4, the ratified §5 semantics) ----------
  * The t+6 thread body (reapply's seam arm calls this).  The transitional
  * boot load (§15.4: import the saved view IN MEMORY - the one-way
  * archive waits for Phase 7's reader retirement), then the AUDIO_BOOT
  * reconcile (the unconditional row assert + the guarded saved-shape
- * cset - audio_reconcile's BOOT leg), then the FIR wait loop with the
- * shipped edge discipline: quiet seconds attempt NOTHING, an audio DMA
- * edge triggers the EDGE reconcile after the 500 ms stream-start
- * re-sync, failures consume the AUDIO_RETRY_MAX budget, the give-up
- * persists the verified state (§5 row 6).  A mid-window pick supersedes
+ * cset - audio_reconcile's BOOT leg), then the FIR wait: the shared
+ * edge watcher (dpsmod_edge_watcher_arm - the same loop a parked
+ * user pick re-arms, report §35.2) runs the shipped edge discipline,
+ * the boot thread waits for the resolution.  Quiet seconds attempt
+ * NOTHING, an audio DMA edge triggers the EDGE reconcile after the
+ * 500 ms stream-start re-sync, failures consume the AUDIO_RETRY_MAX
+ * budget, the give-up persists the verified state (§5 row 6).  A
+ * mid-window pick supersedes
  * through audio_request (the converted picker callers): the boot intent
  * is dropped and the pick's own transaction owns the chip. */
 static void *dpsmod_boot_body(void)
@@ -2053,18 +2159,14 @@ static void *dpsmod_boot_body(void)
         L("boot: the t+6 assert + reconcile: code %d, fir %d, pending %d, retries %u",
           st.code, g_actx.requested.fir, g_actx.pending, st.retries);
         if (g_actx.pending) {
-            unsigned long base = audio_irq_sum();
             L("boot: fir %d pending - waiting for the codec rails (audio DMA irq sum %lu)",
-              g_actx.requested.fir, base);
-            for (long t = 0; t < 24L * 3600; t++) {  /* <= 24 h of 1 s polls */
+              g_actx.requested.fir, audio_irq_sum());
+            /* the shared edge watcher (the same loop a parked USER pick
+             * re-arms): the boot thread just waits for the resolution -
+             * the watcher owns the edge discipline from here */
+            dpsmod_edge_watcher_arm();
+            for (long t = 0; t < 24L * 3600 && g_actx.pending; t++)
                 sleep(1);
-                unsigned long s = audio_irq_sum();
-                if (s == base) continue;      /* quiet second: nothing attempted */
-                base = s;
-                usleep(500 * 1000);           /* let the stream-start re-sync land (the shipped tick) */
-                audio_reconcile(&g_actx, AUDIO_EDGE, &st);
-                if (!g_actx.pending) break;   /* applied / gave up / superseded */
-            }
             if (!g_actx.pending && g_actx.committed.fir == g_actx.requested.fir &&
                 g_actx.committed.fir > 0)
                 L("boot: fir %d engaged (reg37 readback ok)", g_actx.committed.fir);
