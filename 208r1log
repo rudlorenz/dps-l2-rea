@@ -1,0 +1,474 @@
+[    0.000000] Initializing cgroup subsys cpuset
+[    0.000000] Initializing cgroup subsys cpu
+[    0.000000] Initializing cgroup subsys cpuacct
+[    0.000000] Linux version 3.10.14 (fkp@HiBy-Linux) (gcc version 4.7.2 (Ingenic 2015.02) ) #1 PREEMPT Fri Jun 4 16:10:02 CST 2021
+[    0.000000] bootconsole [early0] enabled
+[    0.000000] CPU0 RESET ERROR PC:FFEFFFEC
+[    0.000000] CPU0 revision is: 2ed1024f (Ingenic Xburst)
+[    0.000000] FPU revision is: 00330000
+[    0.000000] CCLK:1008MHz L2CLK:504Mhz H0CLK:200MHz H2CLK:200Mhz PCLK:100Mhz
+[    0.000000] Determined physical RAM map:
+[    0.000000]  memory: 004f2000 @ 00010000 (usable)
+[    0.000000]  memory: 0003e000 @ 00502000 (usable after init)
+[    0.000000] User-defined physical RAM map:
+[    0.000000]  memory: 02000000 @ 00000000 (usable)
+[    0.000000] Zone ranges:
+[    0.000000]   Normal   [mem 0x00000000-0x01ffffff]
+[    0.000000] Movable zone start for each node
+[    0.000000] Early memory node ranges
+[    0.000000]   node   0: [mem 0x00000000-0x01ffffff]
+[    0.000000] On node 0 totalpages: 8192
+[    0.000000] free_area_init_node: node 0, pgdat 804fffc0, node_mem_map 81000000
+[    0.000000]   Normal zone: 64 pages used for memmap
+[    0.000000]   Normal zone: 0 pages reserved
+[    0.000000]   Normal zone: 8192 pages, LIFO batch:0
+[    0.000000] Primary instruction cache 16kB, 4-way, VIPT, linesize 32 bytes.
+[    0.000000] Primary data cache 16kB, 4-way, VIPT, no aliases, linesize 32 bytes
+[    0.000000] pcpu-alloc: s0 r0 d32768 u32768 alloc=1*32768
+[    0.000000] pcpu-alloc: [0] 0 
+[    0.000000] Built 1 zonelists in Zone order, mobility grouping off.  Total pages: 8128
+[    0.000000] Kernel command line: console=ttyS2,115200n8 mem=32M@0x0 no_console_suspend lpj=5009408 ip=off init=/linuxrc ubi.mtd=4 root=ubi0:rootfs ubi.mtd=5 rootfstype=ubifs sn_no=00000000000000000000000000000000 bt_mac=425430000544 wifi_mac=xxxxxxxxxxxx rw
+[    0.000000] PID hash table entries: 128 (order: -3, 512 bytes)
+[    0.000000] Dentry cache hash table entries: 4096 (order: 2, 16384 bytes)
+[    0.000000] Inode-cache hash table entries: 2048 (order: 1, 8192 bytes)
+[    0.000000] Memory: 26500k/32768k available (3856k kernel code, 6268k reserved, 1205k data, 248k init, 0k highmem)
+[    0.000000] SLUB: HWalign=32, Order=0-3, MinObjects=0, CPUs=1, Nodes=1
+[    0.000000] Preemptible hierarchical RCU implementation.
+[    0.000000] NR_IRQS:410
+[    0.000000] clockevents_config_and_register success.
+[    0.000000] Console: colour dummy device 80x25
+[    0.004661] Calibrating delay loop (skipped) preset value.. 1001.88 BogoMIPS (lpj=5009408)
+[    0.013033] pid_max: default: 32768 minimum: 301
+[    0.018051] Mount-cache hash table entries: 512
+[    0.023862] Initializing cgroup subsys devices
+[    0.028440] Initializing cgroup subsys freezer
+[    0.032870] Initializing cgroup subsys blkio
+[    0.042298] regulator-dummy: no parameters
+[    0.047089] NET: Registered protocol family 16
+[    0.054634] CPU: 0 PID: 1 Comm: swapper Not tainted 3.10.14 #1
+[    0.060616] Stack : 00000032 80038e7c 00000000 804b8910 00000000 00000000 00000000 00000000
+[    0.060616] 	  00000000 00000000 80572d0e 00000032 8182c1e0 804bde0c 00000000 00000000
+[    0.060616] 	  00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+[    0.060616] 	  00000000 00000000 00000000 00000000 00000000 8182bd00 8182bdfc 80464504
+[    0.060616] 	  804b73e7 8003a5d4 10000c01 80464504 00000000 00000001 8182c1e0 8182bd70
+[    0.060616] 	  ...
+[    0.096562] Call Trace:
+[    0.099066] [<8001edbc>] show_stack+0x48/0x70
+[    0.103467] [<803cd908>] dump_stack+0x20/0x2c
+[    0.107904] [<8050492c>] setup_gpio_pins+0x180/0x2cc
+[    0.112902] [<80502a34>] do_one_initcall+0xf0/0x1b0
+[    0.117863] [<80502c74>] kernel_init_freeable+0x180/0x248
+[    0.123338] [<803ca368>] kernel_init+0x10/0xf8
+[    0.127856] [<8001a03c>] ret_from_kernel_thread+0x14/0x1c
+[    0.133290] 
+[    0.150000] bio: create slab <bio-0> at 0
+[    0.156333] jz-dma jz-dma: JZ SoC DMA initialized
+[    0.161194] gpio_regulator_gpio_init 0
+[    0.165310] GPIO_BT_PWR: no parameters
+[    0.169925] SCSI subsystem initialized
+[    0.173936] usbcore: registered new interface driver usbfs
+[    0.179598] usbcore: registered new interface driver hub
+[    0.185356] usbcore: registered new device driver usb
+[    0.190755]  (null): set:999  hold:1000 dev=100000000 h=2000 l=2000
+[    0.197719]  (null): set:249  hold:250 dev=100000000 h=500 l=500
+[    0.204054] AXP add mfd driver = 0
+[    0.913964] sa ok
+[    0.916063] Advanced Linux Sound Architecture Driver Initialized.
+[    0.922952] Bluetooth: Core ver 2.16
+[    0.926755] NET: Registered protocol family 31
+[    0.931184] Bluetooth: HCI device and connection manager initialized
+[    0.937700] Bluetooth: HCI socket layer initialized
+[    0.942583] Bluetooth: L2CAP socket layer initialized
+[    0.947748] Bluetooth: SCO socket layer initialized
+[    0.953000] [AXP-MFD] axp_mfd_probe
+[    0.956546] [AXP-MFD] axp_init_chip
+[    0.960451] axp_mfd 2-0034: AXP (CHIP ID: 0x41) detected
+[    0.969563] [AXP-MFD] register regultors
+[    0.974235] [AXP-MFD] register power supply
+[    0.978894] Switching to clocksource jz_clocksource
+[    0.984249] FS-Cache: Loaded
+[    0.995369] jz-dwc2 jz-dwc2: regulator vbus get error
+[    1.000512] DWC IN OTG MODE
+[    1.154913] dwc2 dwc2: Dynamic Power Control
+[    1.159174] dwc2 dwc2: Using Buffer DMA mode
+[    1.163501] dwc2 dwc2: Core Release: 3.00a
+[    1.167758] dwc2 dwc2: DesignWare USB2.0 High-Speed Host Controller
+[    1.174108] dwc2 dwc2: new USB bus registered, assigned bus number 1
+[    1.181801] usb usb1: New USB device found, idVendor=1d6b, idProduct=0002
+[    1.188800] usb usb1: New USB device strings: Mfr=3, Product=2, SerialNumber=1
+[    1.196083] usb usb1: Product: DesignWare USB2.0 High-Speed Host Controller
+[    1.203117] usb usb1: Manufacturer: Linux 3.10.14 dwc2-hcd
+[    1.208706] usb usb1: SerialNumber: dwc2
+[    1.213296] hub 1-0:1.0: USB hub found
+[    1.217173] hub 1-0:1.0: 1 port detected
+[    1.221472] dwc2 dwc2: DWC2 Host Initialized
+[    1.226508] Suspend otg by shutdown dwc cotroller and phy
+[    1.231927] DIS PHY
+[    1.235435] axp_ldo1: 1300 mV 
+[    1.240335] axp_ldo2: 1800 <--> 3300 mV at 2500 mV 
+[    1.247090] axp_ldo3: 700 <--> 3500 mV at 2800 mV 
+[    1.253678] axp_ldo4: 1250 <--> 3300 mV at 3300 mV 
+[    1.260419] axp_buck1: 700 <--> 3500 mV at 750 mV 
+[    1.267205] axp_buck2: 700 <--> 2275 mV at 1800 mV 
+[    1.273909] axp_buck3: 700 <--> 3500 mV at 3300 mV 
+[    1.280547] axp_ldoio0: 1800 <--> 3300 mV at 2800 mV 
+[    1.288359] charging current = 1500 mA
+[    1.305356] charging current = 500 mA
+[    1.315753] NET: Registered protocol family 1
+[    1.320936] 359,init_ddr_proc
+[    1.332391] NTFS driver 2.1.30 [Flags: R/O].
+[    1.337310] fuse init (API version 7.22)
+[    1.341827] exFAT: Version 1.2.9
+[    1.345464] msgmni has been set to 51
+[    1.353002] Block layer SCSI generic (bsg) driver version 0.4 loaded (major 253)
+[    1.360740] io scheduler noop registered
+[    1.364734] io scheduler deadline registered
+[    1.369341] io scheduler cfq registered (default)
+[    1.374593] pwm-backlight pwm-backlight.0: unable to request PWM, trying legacy API
+[    1.385627] jz-fb jz-fb: Frame buffer size: 307200 bytes
+[    1.389613] jz-uart.0: ttyS0 at MMIO 0x10030000 (irq = 59) is a uart0
+[    1.396750] jz-uart.2: ttyS2 at MMIO 0x10032000 (irq = 57) is a uart2
+[    1.404905] console [ttyS2] enabled, bootconsole disabled
+[    1.416656] register vprivilege driver OK! Major = 252
+[    1.422103] register vprivilege driver OK! Major = 251
+[    1.430076] nand_magic=0x6e616e64sfcnand num=8
+[    1.434954] Scanning device for bad blocks
+[    1.498858] Creating 6 MTD partitions on "sfc_nand":
+[    1.504033] 0x000000000000-0x000000080000 : "uboot"
+[    1.509743] ftl_cs: FTL header not found.
+[    1.514902] 0x000000080000-0x000000300000 : "logo"
+[    1.520714] ftl_cs: FTL header not found.
+[    1.525861] 0x000000300000-0x000000900000 : "kernel"
+[    1.531813] ftl_cs: FTL header not found.
+[    1.536860] 0x000000900000-0x000001000000 : "recovery"
+[    1.543094] ftl_cs: FTL header not found.
+[    1.548211] 0x000001000000-0x000005000000 : "rootfs"
+[    1.554381] ftl_cs: FTL header not found.
+[    1.559406] 0x000005000000-0x000008000000 : "data"
+[    1.565443] ftl_cs: FTL header not found.
+[    1.570686] usbcore: registered new interface driver usb-storage
+[    1.577310] usbcore: registered new interface driver usbserial
+[    1.583368] usbcore: registered new interface driver usbserial_generic
+[    1.590232] usbserial: USB Serial support registered for generic
+[    1.597169] input: earpods_adc as /devices/platform/earpods_adc.0/input/input0
+[    1.614549] input: adc_key as /devices/platform/adc_key.0/input/input1
+[    1.622316] jz-rtc jz-rtc.0: rtc core: registered jz-rtc as rtc0
+[    1.629749] Bluetooth: HCI UART driver ver 2.2
+[    1.634505] Bluetooth: HCI H4 protocol initialized
+[    1.639481] Bluetooth: HCI BCSP protocol initialized
+[    1.644676] Bluetooth: HCILL protocol initialized
+[    1.649932] jzmmc_v1.2 jzmmc_v1.2.0: vmmc regulator missing
+[    1.673935] jzmmc_v1.2 jzmmc_v1.2.0: card inserted, state=0
+[    1.803902] jzmmc_v1.2 jzmmc_v1.2.0: register success!
+[    1.809885] usbcore: registered new interface driver usbhid
+[    1.815916] usbhid: USB HID core driver
+[    1.820291] sa_information_init success
+[    1.825148] usbcore: registered new interface driver snd-usb-audio
+[    1.833217] jz-asoc-aic jz-asoc-aic: Aic core probe success
+[    1.839655] jz-asoc-aic-i2s jz-asoc-aic-i2s: i2s platform probe success
+[    1.846996] jz-asoc-pcm jz-asoc-pcm: pcm platform probe success
+[    1.853567] [HBC3K] hbc3000_driver_init
+[    1.858001] [HBC3K] hbc3000_probe finish.
+[    1.862352] [HBC3K] hbc3000_init finish
+[    1.866607] snd_probe, 747
+[    1.869822] es9038_pro_probe
+[    1.873674] dma dma0chan4: Channel 4 have been requested.(phy id 3,type 0x06 desc a19fe000)
+[    1.891523] xDoo-x30 xDoo-x30.0:  es9038_pro-hifi <-> jz-asoc-aic-i2s mapping ok
+[    1.900048] dma dma0chan2: Channel 2 have been requested.(phy id 5,type 0x20 desc a19ff000)
+[    1.917812] xDoo-x30 xDoo-x30.0:  es9038_pro-hifi <-> jz-asoc-pcm mapping ok
+[    1.928464] sa_spdif_device_init success
+[    1.942240] sa_spdif sa_spdif.0:  spdif dump dai <-> jz-asoc-aic-spdif mapping ok
+[    1.953544] SWITCH: init OK
+[    1.957040] NET: Registered protocol family 17
+[    1.962220] Bluetooth: RFCOMM TTY layer initialized
+[    1.967789] Bluetooth: RFCOMM socket layer initialized
+[    1.973307] Bluetooth: RFCOMM ver 1.11
+[    1.977324] Bluetooth: BNEP (Ethernet Emulation) ver 1.3
+[    1.982833] Bluetooth: BNEP filters: protocol multicast
+[    1.988347] Bluetooth: BNEP socket layer initialized
+[    1.993510] Bluetooth: HIDP (Human Interface Emulation) ver 1.2
+[    1.999724] Bluetooth: HIDP socket layer initialized
+[    2.010148] UBI: attaching mtd4 to ubi0
+[    2.130111] UBI: scanning is finished
+[    2.140738] UBI: attached mtd4 (name "rootfs", size 64 MiB) to ubi0
+[    2.147757] UBI: PEB size: 131072 bytes (128 KiB), LEB size: 126976 bytes
+[    2.154934] UBI: min./max. I/O unit sizes: 2048/2048, sub-page size 2048
+[    2.161909] UBI: VID header offset: 2048 (aligned 2048), data offset: 4096
+[    2.169119] UBI: good PEBs: 512, bad PEBs: 0, corrupted PEBs: 0
+[    2.175292] UBI: user volume: 1, internal volumes: 1, max. volumes count: 128
+[    2.182655] UBI: max/mean erase counter: 278/135, WL threshold: 4096, image sequence number: 1682221403
+[    2.192414] UBI: available PEBs: 0, total reserved PEBs: 512, PEBs reserved for bad PEB handling: 20
+[    2.201903] UBI: background thread "ubi_bgt0d" started, PID 39
+[    2.208071] UBI: attaching mtd5 to ubi1
+[    2.298563] UBI: scanning is finished
+[    2.308947] UBI: attached mtd5 (name "data", size 48 MiB) to ubi1
+[    2.315547] UBI: PEB size: 131072 bytes (128 KiB), LEB size: 126976 bytes
+[    2.322610] UBI: min./max. I/O unit sizes: 2048/2048, sub-page size 2048
+[    2.329626] UBI: VID header offset: 2048 (aligned 2048), data offset: 4096
+[    2.336818] UBI: good PEBs: 384, bad PEBs: 0, corrupted PEBs: 0
+[    2.342977] UBI: user volume: 1, internal volumes: 1, max. volumes count: 128
+[    2.350430] UBI: max/mean erase counter: 60/36, WL threshold: 4096, image sequence number: 1209708602
+[    2.360041] UBI: available PEBs: 0, total reserved PEBs: 384, PEBs reserved for bad PEB handling: 20
+[    2.369801] UBI: background thread "ubi_bgt1d" started, PID 41
+[    2.376754] file system registered
+[    2.382454] using random self ethernet address
+[    2.387396] using random host ethernet address
+[    2.392638] android_usb gadget: Mass Storage Function, version: 2009/09/11
+[    2.399976] android_usb gadget: Number of LUNs=1
+[    2.404829]  lun0: LUN: removable file: (no medium)
+[    2.410546] android_usb gadget: android_usb ready
+[    2.416807] input: gpio-keys as /devices/platform/gpio-keys/input/input2
+[    2.424753] jz-rtc jz-rtc.0: setting system clock to 2016-06-01 12:40:03 UTC (1464784803)
+[    2.433339] [x30_es9038pro]init_play_pause_key_drv_open, play_pause_key_status:0
+[    2.441204] [x30_es9038pro]bt_hw_det_init, bt_hw_status:0
+[    2.446860] ALSA device list:
+[    2.449922]   #0: xDoo-x30
+[    2.452709]   #1: sa_spdif
+[    2.459403] UBIFS: background thread "ubifs_bgt0_0" started, PID 45
+[    2.523171] UBIFS: mounted UBI device 0, volume 0, name "rootfs"
+[    2.529651] UBIFS: LEB size: 126976 bytes (124 KiB), min./max. I/O unit sizes: 2048 bytes/2048 bytes
+[    2.539155] UBIFS: FS size: 60567552 bytes (57 MiB, 477 LEBs), journal size 9023488 bytes (8 MiB, 72 LEBs)
+[    2.549184] UBIFS: reserved for root: 0 bytes (0 KiB)
+[    2.554455] UBIFS: media format: w4/r0 (latest is w4/r0), UUID C5C5E23E-6556-44F2-890B-CC7ECD0E0E76, small LPT model
+[    2.566249] VFS: Mounted root (ubifs filesystem) on device 0:11.
+[    2.575011] Freeing unused kernel memory: 248K (80502000 - 80540000)
+[    2.582151] SWITCH: detect balance change 0 => 1
+[    2.975180] mmc0: new high speed SDXC card at address 59b4
+[    2.995006] mmcblk0: mmc0:59b4 EF8S5 477 GiB 
+[    3.020104]  mmcblk0:
+[    3.444449] UBIFS: background thread "ubifs_bgt1_0" started, PID 75
+[    3.484251] UBIFS: recovery needed
+[    3.568503] UBIFS: recovery completed
+[    3.573311] UBIFS: mounted UBI device 1, volume 0, name "data_vol"
+[    3.579942] UBIFS: LEB size: 126976 bytes (124 KiB), min./max. I/O unit sizes: 2048 bytes/2048 bytes
+[    3.589474] UBIFS: FS size: 44441600 bytes (42 MiB, 350 LEBs), journal size 2285568 bytes (2 MiB, 18 LEBs)
+[    3.599551] UBIFS: reserved for root: 2099086 bytes (2049 KiB)
+[    3.605699] UBIFS: media format: w4/r0 (latest is w4/r0), UUID 8E18BF35-0939-47F7-B0D9-156E7FBBD8C0, small LPT model
+[    3.818825] android_usb: already disabled
+[    3.824672] adb_bind_config
+[    4.338196] adb_open
+[    5.252094] FAT-fs (mmcblk0): utf8 is not a recommended IO charset for FAT filesystems, filesystem will be case sensitive!
+[    5.272280] FAT-fs (mmcblk0): Volume was not properly unmounted. Some data may be corrupt. Please run fsck.
+[    6.242119] clear SIGNATURE
+[    6.628845] graphics fb0: open count : 1
+[    6.628943] jz-fb jz-fb: the slcd  slcd_cfg_new is 00000200
+[    6.705835] [f_uac_sa]dsd native on
+[    6.798995] adb_release
+[    6.802341] adb_open
+[    8.235468] input: D0:04:B0:5E:C0:DC as /devices/virtual/input/input3
+[    9.420213] adb_bind_config
+[   10.370546] input: gpio-keys as /devices/virtual/input/input4
+[   10.509087] adb_release
+[   10.516487] adb_open
+[   10.735113] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   10.742460] i2c i2c-1: --I2C txabrt:
+[   10.746406] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   12.914604] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   12.921929] i2c i2c-1: --I2C txabrt:
+[   12.925882] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   13.146951] es9038_write write index:7,data:2
+[   13.152228] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   13.159796] i2c i2c-1: --I2C txabrt:
+[   13.163710] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   13.170601] es9038_i2c_write set_es9038_test err
+[   13.216421] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   13.223594] i2c i2c-1: --I2C txabrt:
+[   13.227846] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   13.237157] es9038_write write index:13,data:c0
+[   13.242809] i2c i2c-1: i2c_jz_irq 441, I2C transfer error, ABORT interrupt
+[   13.250174] i2c i2c-1: --I2C txabrt:
+[   13.254264] i2c i2c-1: --I2C TXABRT[0]=I2C_TXABRT_ABRT_7B_ADDR_NOACK
+[   13.260877] es9038_i2c_write set_es9038_test err
+[   13.795358] [x30_es9038pro]bt_hw_det_get, bt_hw_status:0
+[   14.475139] adb_bind_config
+[   16.948956] [x30_es9038pro]bt_hw_det_get, bt_hw_status:0
+[   19.112195] [x30_es9038pro]bt_hw_det_get, bt_hw_status:0
+[   20.933922] DWC USB connect
+[   20.936874] Resume otg by reinit dwc controller and phy
+[   20.942330] DWC IN OTG MODE
+[   20.947296] dwc2 dwc2: enter dwc2_gadget_plug_change:2690: plugin = 1 pullup_on = 1 suspend = 0
+[   21.063875] DWC USB connect
+[   21.066822] dwc2 dwc2: enter dwc2_gadget_plug_change:2690: plugin = 1 pullup_on = 1 suspend = 0
+[   21.453763] android_work: sent uevent USB_STATE=CONNECTED
+[   21.552266] android_usb gadget: high-speed config #1: android
+[   21.562406] android_work: sent uevent USB_STATE=CONFIGURED
+[   25.346930] [x30_es9038pro]bt_hw_det_get, bt_hw_status:0
+[   26.846421] FAT-fs (mmcblk0): utf8 is not a recommended IO charset for FAT filesystems, filesystem will be case sensitive!
+[   27.009310] FAT-fs (mmcblk0): Volume was not properly unmounted. Some data may be corrupt. Please run fsck.
+[   40.823291] [x30_es9038pro]play_pause_key_id_irq_handler, GPIO_PLAY_PAUSE_KEY:0
+[   40.830980] [x30_es9038pro]play_pause_key_id_irq_handler, GPIO_PLAY_PAUSE_KEY:1
+[   40.838558] [x30_es9038pro]play_pause_key_id_irq_handler, GPIO_PLAY_PAUSE_KEY:0
+[   41.052752] [HBC3K] hbc2500_set_spdif_mode disable
+[   41.058332] [HBC3K] hbc2500_set_samplerate samplerate = 44100 spdif:disable
+[   41.171777] [x30_es9038pro]Set hw params: 6 44100
+[   41.184045] jz_i2s_hw_params, rate:44100
+[   41.211984] [x30_es9038pro]Set output: 3
+[   41.220134] [x30_es9038pro] 575 Set output: 3
+[   41.234203] [x30_es9038pro]set_spdif_pwr, en:0 
+[   41.251749] [HBC3K] hbc2500_set_spdif_mode disable
+[   41.263938] [HBC3K] hbc3000_enabled
+[   41.269415] HBC2500 power on.
+[   41.456681] [HBC3K] hbc3000_program_ram 0
+[   41.483786] hbc3000 id code:0x900281b
+[   41.653343] user code ok:a66c
+[   42.101369] [HBC3K] hbc2500_set_samplerate samplerate = 44100 spdif:disable
+[   42.217957] [x30_es9038pro]set_hp_mute, 1
+[   42.234108] [x30_es9038pro]set_bal_mute, 1
+[   42.253215] [x30_es9038pro]set_line_mute, 1
+[   42.308917] [x30_es9038pro]set_dac_pwr, 1
+[   42.653946] [x30_es9038pro]set_lpf_pwr, 1
+[   42.675728] [x30_es9038pro]set_bal_pwr, 1
+[   42.715359] prepare wait dma stopping ok
+[   42.733124] [x30_es9038pro]snd_trigger 292 1
+[   42.824170] [x30_es9038pro]schedule_mute 0
+[   42.832164] [x30_es9038pro]snd_trigger 292 0
+[   42.847335] [x30_es9038pro]x30_snd_mute 352 mute: 1  output_target:3
+[   42.865303] [x30_es9038pro]schedule_mute 1
+[   42.874044] [x30_es9038pro]x30_snd_mute 352 mute: 1  output_target:3
+[   42.931768] prepare wait dma stopping ok
+[   42.944956] [x30_es9038pro]snd_trigger 292 1
+[   43.044049] [x30_es9038pro]schedule_mute 0
+[   43.058859] [x30_es9038pro]x30_snd_mute 352 mute: 0  output_target:3
+[   43.074876] [x30_es9038pro]set_bal_mute, 0
+[   44.248453] [x30_es9038pro]snd_trigger 292 0
+[   44.255529] [x30_es9038pro]schedule_mute 1
+[   44.270340] [x30_es9038pro]x30_snd_mute 352 mute: 1  output_target:3
+[   44.348340] prepare wait dma stopping ok
+[   44.365499] [x30_es9038pro]snd_trigger 292 1
+[   44.463941] [x30_es9038pro]schedule_mute 0
+[   44.469036] [x30_es9038pro]x30_snd_mute 352 mute: 0  output_target:3
+[   44.485545] [x30_es9038pro]set_bal_mute, 0
+[   45.297849] [x30_es9038pro]snd_trigger 292 0
+[   45.304456] [x30_es9038pro]schedule_mute 1
+[   45.321434] [x30_es9038pro]x30_snd_mute 352 mute: 1  output_target:3
+[   45.402797] prepare wait dma stopping ok
+[   45.415410] [x30_es9038pro]snd_trigger 292 1
+[   45.514058] [x30_es9038pro]schedule_mute 0
+[   45.518326] [x30_es9038pro]x30_snd_mute 352 mute: 0  output_target:3
+[   45.546777] [x30_es9038pro]set_bal_mute, 0
+[  129.141364] jz-fb jz-fb: the slcd  slcd_cfg_new is 00000200
+[  135.226281] jz-fb jz-fb: the slcd  slcd_cfg_new is 00000200
+[  138.775589] [x30_es9038pro]bt_hw_det_get, bt_hw_status:0
+[  140.274303] [x30_es9038pro]bt_hw_det_get, bt_hw_status:0
+[  144.657523] es9038_write write index:13,data:e0
+[  146.256766] es9038_write write index:13,data:60
+[  147.721146] es9038_write write index:13,data:20
+[  150.756236] es9038_write write index:13,data:a0
+[  151.457279] es9038_write write index:13,data:20
+[  152.714239] es9038_write write index:13,data:10
+[  153.115921] es9038_write write index:13,data:20
+[  154.011232] es9038_write write index:13,data:60
+[  154.346176] es9038_write write index:13,data:20
+[  155.165161] es9038_write write index:13,data:10
+[  155.836181] es9038_write write index:13,data:20
+[  156.296516] es9038_write write index:13,data:10
+[  156.660175] es9038_write write index:13,data:20
+[  258.590840] [x30_es9038pro]snd_trigger 292 0
+[  258.595748] [x30_es9038pro]schedule_mute 1
+[  258.600672] [x30_es9038pro]x30_snd_mute 352 mute: 1  output_target:3
+[  258.716264] prepare wait dma stopping ok
+[  258.731353] [x30_es9038pro]snd_trigger 292 1
+[  258.824625] [x30_es9038pro]schedule_mute 0
+[  258.839957] [x30_es9038pro]x30_snd_mute 352 mute: 0  output_target:3
+[  258.851442] [x30_es9038pro]set_bal_mute, 0
+[  353.972010] jz-fb jz-fb: the slcd  slcd_cfg_new is 00000200
+[  360.208954] es9038_write write index:13,data:10
+[  361.767455] es9038_write write index:13,data:80
+[  362.505243] es9038_write write index:13,data:c0
+[  505.520081] es9038_i2c_read  index:13,data:0xc0
+[  540.065833] jz-fb jz-fb: the slcd  slcd_cfg_new is 00000200
+[  545.319864] es9038_i2c_read  index:37,data:0x0
+[  559.138982] es9038_i2c_read  index:37,data:0x0
+[  596.337260] [x30_es9038pro]play_pause_key_id_irq_handler, GPIO_PLAY_PAUSE_KEY:1
+[  596.344907] [x30_es9038pro]play_pause_key_id_irq_handler, GPIO_PLAY_PAUSE_KEY:0
+[  596.352466] [x30_es9038pro]play_pause_key_id_irq_handler, GPIO_PLAY_PAUSE_KEY:1
+[  596.652586] [x30_es9038pro]snd_trigger 292 0
+[  596.657612] [x30_es9038pro]schedule_mute 1
+[  596.662090] [x30_es9038pro]x30_snd_mute 352 mute: 1  output_target:3
+[  616.401700] jz-fb jz-fb: the slcd  slcd_cfg_new is 00000200
+[  618.128455] [x30_es9038pro]play_pause_key_id_irq_handler, GPIO_PLAY_PAUSE_KEY:0
+[  618.144353] [x30_es9038pro]play_pause_key_id_irq_handler, GPIO_PLAY_PAUSE_KEY:1
+[  618.151969] [x30_es9038pro]play_pause_key_id_irq_handler, GPIO_PLAY_PAUSE_KEY:0
+[  618.189005] [x30_es9038pro]play_pause_key_id_irq_handler, GPIO_PLAY_PAUSE_KEY:1
+[  618.196651] [x30_es9038pro]play_pause_key_id_irq_handler, GPIO_PLAY_PAUSE_KEY:0
+[  618.224897] prepare wait dma stopping ok
+[  618.233079] [x30_es9038pro]snd_trigger 292 1
+[  618.323887] [x30_es9038pro]schedule_mute 0
+[  618.332233] [x30_es9038pro]x30_snd_mute 352 mute: 0  output_target:3
+[  618.340589] [x30_es9038pro]set_bal_mute, 0
+[  621.270104] [x30_es9038pro]bt_hw_det_get, bt_hw_status:0
+[  622.511195] [x30_es9038pro]snd_trigger 292 0
+[  622.516123] [x30_es9038pro]schedule_mute 1
+[  622.522578] [x30_es9038pro]x30_snd_mute 352 mute: 1  output_target:3
+[  622.626626] prepare wait dma stopping ok
+[  622.643975] [x30_es9038pro]snd_trigger 292 1
+[  622.734428] [x30_es9038pro]schedule_mute 0
+[  622.753686] [x30_es9038pro]x30_snd_mute 352 mute: 0  output_target:3
+[  622.772254] [x30_es9038pro]set_bal_mute, 0
+[  623.575672] [x30_es9038pro]snd_trigger 292 0
+[  623.584174] [x30_es9038pro]schedule_mute 1
+[  623.592514] [x30_es9038pro]x30_snd_mute 352 mute: 1  output_target:3
+[  623.722006] prepare wait dma stopping ok
+[  623.735494] [x30_es9038pro]snd_trigger 292 1
+[  623.834025] [x30_es9038pro]schedule_mute 0
+[  623.838281] [x30_es9038pro]x30_snd_mute 352 mute: 0  output_target:3
+[  623.859077] [x30_es9038pro]set_bal_mute, 0
+[  626.884496] [x30_es9038pro]bt_hw_det_get, bt_hw_status:0
+[  628.627645] [x30_es9038pro]bt_hw_det_get, bt_hw_status:0
+[  634.462112] es9038_write write index:7,data:2
+[  637.808743] es9038_write write index:7,data:2
+[  646.962489] es9038_write write index:7,data:2
+[  655.621196] es9038_write write index:7,data:2
+[  668.729169] es9038_write write index:13,data:e0
+[  669.727710] es9038_write write index:13,data:60
+[  670.525511] es9038_write write index:13,data:e0
+[  671.797413] es9038_write write index:13,data:a0
+[  675.635273] [x30_es9038pro]bt_hw_det_get, bt_hw_status:0
+[  677.215192] [x30_es9038pro]play_pause_key_id_irq_handler, GPIO_PLAY_PAUSE_KEY:1
+[  677.612064] [x30_es9038pro]snd_trigger 292 0
+[  677.617070] [x30_es9038pro]schedule_mute 1
+[  677.621694] [x30_es9038pro]x30_snd_mute 352 mute: 1  output_target:3
+[  707.808957] [x30_es9038pro]Set output: 5
+[  707.813384] [x30_es9038pro] 603 Set output: 5
+[  707.818410] [x30_es9038pro]set_hp_mute, 1
+[  707.834148] [x30_es9038pro]set_bal_mute, 1
+[  707.854093] [x30_es9038pro]set_line_mute, 1
+[  707.873946] HBC2500 power off.
+[  707.877320] [HBC3K] hbc3000 disable
+[  707.984047] [x30_es9038pro]set_spdif_pwr, en:0 
+[  707.990327] [x30_es9038pro]set_bal_pwr, 0
+[  707.994903] [x30_es9038pro]set_lpf_pwr, 0
+[  708.010083] [x30_es9038pro]set_dac_pwr, 0
+[  709.523919] [x30_es9038pro]set_hp_mute, 0
+[  709.528082] [x30_es9038pro]set_bal_mute, 0
+
+
+-----
+
+/ # cat $S/fir_status
+abi=1
+active=0
+personality_id=0
+reg37=0
+table_crc=0
+last_error=0
+volumes_restored=0
+generation=0
+/ # cat $S/fir_status
+abi=1
+active=0
+personality_id=0
+reg37=10752
+table_crc=0
+last_error=-5
+volumes_restored=1
+generation=1
+/ # cat $S/fir_status
+abi=1
+active=0
+personality_id=0
+reg37=23824
+table_crc=0
+last_error=-5
+volumes_restored=1
+generation=2
