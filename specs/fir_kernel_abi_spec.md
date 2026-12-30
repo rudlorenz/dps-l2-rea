@@ -41,36 +41,57 @@ clock variants.
 ## 2. Request record (`fir_apply`, little-endian, packed, 600 bytes)
 
 ```c
-#define DPSMOD_FIR_MAGIC   0x44464952u   /* "DFIR" */
-#define DPSMOD_FIR_ABI     1u
-#define DPSMOD_FIR_FLAG_REVERT 0x0001u
+#define DPSMOD_FIR_MAGIC          0x44464952u  /* "DFIR" */
+#define DPSMOD_FIR_ABI            1u
+#define DPSMOD_FIR_F_APPLY        0x0001u     /* upload + engage          */
+#define DPSMOD_FIR_F_REVERT       0x0002u     /* disengage + restore unity;
+                                                payload IGNORED (zeros)   */
+#define DPSMOD_FIR_STAGE1_WORDS   128u
+#define DPSMOD_FIR_STAGE2_WORDS   16u
 
 struct dpsmod_fir_req {          /* off  size */
     uint32_t magic;              /*  +0   4   must be DPSMOD_FIR_MAGIC */
     uint16_t abi;                /*  +4   2   must be 1 */
-    uint16_t flags;              /*  +6   2   0 = APPLY, FLAG_REVERT = revert */
-    uint32_t stage1_words;        /*  +8   4   128 (APPLY) or 0 (REVERT) */
-    uint32_t stage2_words;       /*  +12  4   16  (APPLY) or 0 (REVERT) */
+    uint16_t flags;              /*  +6   2   F_APPLY or F_REVERT */
+    uint32_t stage1_words;       /*  +8   4   128 (checked on APPLY) */
+    uint32_t stage2_words;       /*  +12  4   16  (checked on APPLY) */
     uint32_t crc32;              /*  +16  4   over the payload bytes only */
+    uint32_t personality_id;     /*  +20  4   1..6 APPLY, 0 REVERT - the
+                                            kernel reports it back in
+                                            fir_status (closes the
+                                            §29.13 identity residual) */
     int32_t  stage1[128];         /*  +24  512 */
     int32_t  stage2[16];          /*  +536 64  */
 };                               /* total 600 */
 ```
 
+*(This listing mirrors `dps-l2/mod/libdpsmod/dpsmod_fir_abi.h` - the ONE
+copy both code sides include.  Since round 4 the patcher DERIVES the
+emitted kernel constants from that header and the battery asserts the
+decoded store against it: the contract is the header, and this section
+must agree with it.)*
+
 Write semantics (normative):
 
-- Exact total length required: 600 for APPLY, 24 for REVERT
-  (`stage*_words = 0`, `crc32 = 0`). Page padding is tolerated only if
-  sysfs semantics demand it, and then trailing bytes must be zero.
+- Exact total length required: **600 bytes for both APPLY and REVERT**
+  (the store checks the write length before decoding anything).  Page
+  padding is tolerated only if sysfs semantics demand it, and then
+  trailing bytes must be zero.
 - Validation rejects: wrong magic, unknown `abi`, unknown flag bits,
-  `stage*_words` inconsistent with `flags`, wrong total length, CRC
-  mismatch. Every rejection returns an error and changes nothing
-  (no partial table state).
+  `stage*_words` inconsistent with `flags` (APPLY only), wrong total
+  length, CRC mismatch (APPLY only).  Every rejection returns an error
+  and changes nothing (no partial table state).
+- The CRC covers exactly the payload: `(stage1_words + stage2_words)*4`
+  = **576 bytes at record+24**.  (Round 4's root cause for dead applies
+  was a hand-typed 592 = 600−8 span computed against a nonexistent
+  8-byte header - report §36.7; the span is now header-derived and
+  gate-asserted.)
 - `REVERT` means: restore the stock baseline table/shape and disengage
-  the custom engage — it is "apply unity + disengage" expressed as one
-  request. Stock `Digital Filter` values 0..7 and stock NOS (`cset 8`)
-  always use the preserved baseline table; they never upload a custom
-  table (§4).
+  the custom engage - it is "apply unity + disengage" expressed as one
+  request: `flags = F_REVERT`, `personality_id = 0`, payload zeros,
+  crc unchecked.  Stock `Digital Filter` values 0..7 and stock NOS
+  (`cset 8`) always use the preserved baseline table; they never
+  upload a custom table (§4).
 
 ## 3. Status record (`fir_status`, ASCII `key=value` lines)
 

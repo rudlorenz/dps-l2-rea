@@ -39,6 +39,52 @@ usage: patch_kernel_v13.py <V1.3 UIMAGE.BIN> <out UIMAGE.BIN> [--no-nos]
 """
 import struct, sys
 
+# ---------------------------------------------------------------------------
+# The FIR ABI contract, parsed from the ONE header the userspace backend
+# also compiles against (libdpsmod/dpsmod_fir_abi.h) - the emitted kernel
+# constants are DERIVED from it, never hand-typed.  Round 4 (report
+# §36.7): the store hand-coded the CRC span as 592 = 600-8 against an
+# 8-byte header that never existed (the real prologue is 24 bytes), so
+# every apply died -EBADMSG; the battery now decodes the emitted store
+# and asserts every constant against this same parse (the contract gate).
+import os as _os, re as _re
+
+def _fir_abi_parse():
+    hdr = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
+                        'libdpsmod', 'dpsmod_fir_abi.h')
+    txt = open(hdr, encoding='utf-8').read()
+    def u(name):
+        m = _re.search(r'#define\s+%s\s+(0x[0-9A-Fa-f]+|[0-9]+)' % name, txt)
+        if not m:
+            sys.exit('patch_kernel_v13: %s is missing from '
+                     'dpsmod_fir_abi.h - the ABI contract is unreadable' % name)
+        return int(m.group(1), 0)
+    a = dict(magic=u('DPSMOD_FIR_MAGIC'), abi=u('DPSMOD_FIR_ABI'),
+             s1w=u('DPSMOD_FIR_STAGE1_WORDS'),
+             s2w=u('DPSMOD_FIR_STAGE2_WORDS'),
+             f_apply=u('DPSMOD_FIR_F_APPLY'),
+             f_revert=u('DPSMOD_FIR_F_REVERT'),
+             req_size=u('DPSMOD_FIR_REQ_SIZE'))
+    a['payload'] = (a['s1w'] + a['s2w']) * 4      # the crc/copy span (576)
+    a['header'] = a['req_size'] - a['payload']    # the 7-field prologue (24)
+    if a['header'] != 24:
+        sys.exit('patch_kernel_v13: dpsmod_fir_abi.h is not the 7-field '
+                 'prologue + two arrays (header=%d) - refusing to emit '
+                 'against an unknown layout' % a['header'])
+    # the magic and the abi|flags<<16 words are emitted as lui+addiu pairs;
+    # addiu sign-extends, so the low half must stay clear of 0x8000
+    for k, v in (('magic', a['magic']),
+                 ('apply', a['abi'] | (a['f_apply'] << 16)),
+                 ('revert', a['abi'] | (a['f_revert'] << 16))):
+        hi, lo = divmod(v, 0x10000)
+        if lo >= 0x8000:
+            sys.exit('patch_kernel_v13: the %s value 0x%08X cannot be '
+                     'composed as lui+addiu (low half sign-extends)' % (k, v))
+        a[k + '_hi'], a[k + '_lo'] = hi, lo
+    return a
+
+FIR_ABIC = _fir_abi_parse()
+
 # 207: the MIPS32 mini-assembler, the label assembler, the
 # group model and the verify-then-write kernel I/O live in the SHARED
 # engine (kernel_patch.py) - one copy for every ES9038PRO driver patcher;
@@ -353,7 +399,7 @@ def hbc2500_proof():
 # home - BEHAVIOR-NEUTRAL.  The step-2 device milestone (a) stays
 # OPEN: confirm the region is writable under the kernel's own mapping
 # before the step-3 sysfs apply builds on it.
-FIR_KTXN_ABI      = 1
+FIR_KTXN_ABI      = FIR_ABIC['abi']
 FIR_KTXN_STAGING  = 0x80410274     # §27.3 gap; 576 B tables + 88 B reserved
 FIR_KTXN_GAP_LEN  = 664            #   for the step-3 mutex/status state
 FIR_S1_STOCK      = 0x8041d5a4     # stock stage-1 rodata table (128 words)
@@ -534,6 +580,14 @@ _FIR_COMPOSE_KNOWN = frozenset({
     0xEDB88320,                   # the crc32 reflected polynomial
 })
 
+# ONE canonical count of the composed lui+addiu/ori/offset pairs in the
+# emitted step-3 cave code (208 round 4, the 208_review §1.3 finding:
+# the count was hand-copied as a bare '== 36' in three gates, so adding
+# one composed pair meant updating three literals in lockstep).  The
+# emit-time audit asserts it, and the battery/audit decode the emitted
+# bytes against THIS constant - never a hand copy.
+FIR_K_COMPOSE_N = 36
+
 
 def _fir_compose_audit(target):
     """walk the emitted step-3 CAVE CODE and assert every composed
@@ -549,6 +603,7 @@ def _fir_compose_audit(target):
     here at emit time, and tests/kernel_patch_check.py re-derives it
     from the OUTPUT bytes (the gate pair: source assert + decoded
     audit)."""
+    npairs = 0
     for lo, ln in ((FIR_K_CODE_A, FIR_K_CODE_A_LEN),
                    (FIR_K_CODE_B, FIR_K_CODE_B_LEN),
                    (FIR_K_STATE + FIR_K_OFF_TAILCODE,
@@ -577,6 +632,7 @@ def _fir_compose_audit(target):
                 else:
                     addr = None
                 if addr is not None:
+                    npairs += 1
                     good = (FIR_K_STATE <= addr <
                             FIR_K_STATE + FIR_K_OFF_TAILCODE) or \
                         addr in _FIR_COMPOSE_KNOWN
@@ -592,6 +648,12 @@ def _fir_compose_audit(target):
             if op in (0x09, 0x0C, 0x0D, 0x0E, 0x0B, 0x23, 0x20, 0x24) or op == 0:
                 if rt:
                     hi.pop(rt, None)
+    assert npairs == FIR_K_COMPOSE_N, (
+        f'the emitted cave code composes {npairs} pairs - FIR_K_COMPOSE_N '
+        f'says {FIR_K_COMPOSE_N}; update the constant and re-run the '
+        f'battery + audit composition gates - the count is ONE source '
+        f'since round 4 (208_review section 1.3)')
+    return npairs
 
 
 def _fir_store_prog():
@@ -608,36 +670,41 @@ def _fir_store_prog():
         ('sw', 's2', 0x30, 'sp'), ('sw', 's3', 0x2c, 'sp'),
         ('sw', 's4', 0x28, 'sp'), ('sw', 's5', 0x24, 'sp'),
         ('sw', 's6', 0x20, 'sp'),
-        ('move', 's0', 'a2'),                  # the record (count is 600,
-        ('lui', 's6', 0x803E),                 # validated, so no s1 needed)
+        ('move', 's0', 'a2'),                  # the record (count is the
+        ('lui', 's6', 0x803E),                 # ABI req_size, validated)
         ('addiu', 's6', 's6', 0x430),          # the state/mutex base
-        ('li', 'v0', 600),                     # sizeof(struct dpsmod_fir_req)
+        ('li', 'v0', FIR_ABIC['req_size']),    # sizeof(struct dpsmod_fir_req)
         ('bne', 'a3', 'v0', ':einval'), ('nop',),
         ('lw', 'v1', 0, 's0'),                 # magic
-        ('lui', 'v0', 0x4446), ('addiu', 'v0', 'v0', 0x4952),
+        ('lui', 'v0', FIR_ABIC['magic_hi']),
+        ('addiu', 'v0', 'v0', FIR_ABIC['magic_lo']),
         ('bne', 'v1', 'v0', ':einval'), ('nop',),
         ('lw', 'v1', 4, 's0'),                  # abi | flags<<16: both valid
-        ('lui', 'v0', 0x0001), ('addiu', 'v0', 'v0', 1),    # words encode
+        ('lui', 'v0', FIR_ABIC['apply_hi']),
+        ('addiu', 'v0', 'v0', FIR_ABIC['apply_lo']),
         ('beq', 'v1', 'v0', ':is_apply'), ('li', 's4', 1),   # exactly the two
-        ('lui', 'v0', 0x0002), ('addiu', 'v0', 'v0', 1),    # legal flag
-        ('beq', 'v1', 'v0', ':is_revert'), ('li', 's4', 2), # values
+        ('lui', 'v0', FIR_ABIC['revert_hi']),
+        ('addiu', 'v0', 'v0', FIR_ABIC['revert_lo']),
+        ('beq', 'v1', 'v0', ':is_revert'), ('li', 's4', 2), # legal flag values
         ('b', ':einval'), ('nop',),
         (':is_revert',),
         ('lw', 't0', 20, 's0'),                 # personality_id must be 0
         ('bnez', 't0', ':einval'), ('nop',),
         ('b', ':have_flag'), ('nop',),
         (':is_apply',),
-        ('lw', 'v0', 8, 's0'), ('li', 'v1', 128),
+        ('lw', 'v0', 8, 's0'), ('li', 'v1', FIR_ABIC['s1w']),
         ('bne', 'v0', 'v1', ':einval'), ('nop',),
-        ('lw', 'v0', 12, 's0'), ('li', 'v1', 16),
+        ('lw', 'v0', 12, 's0'), ('li', 'v1', FIR_ABIC['s2w']),
         ('bne', 'v0', 'v1', ':einval'), ('nop',),
         ('lw', 't0', 20, 's0'),                 # personality_id: 1..6
         ('bltz', 't0', ':einval'), ('nop',),
         ('sltiu', 't0', 't0', 7), ('beqz', 't0', ':einval'), ('nop',),
-        # crc32 over stage1||stage2 (592 bytes at record+24), bitwise - the
+        # crc32 over stage1||stage2 - the ABI payload bytes at
+        # record+header (report §36.7: this was the 592 = 600-8 slip -
+        # the span is (stage1+stage2)*4, derived from the header), the
         # same running form the userspace backend and the fake model use
-        ('move', 't2', 's0'), ('addiu', 't2', 't2', 24),
-        ('li', 't3', 592), ('li', 'v0', 0xFFFFFFFF),
+        ('move', 't2', 's0'), ('addiu', 't2', 't2', FIR_ABIC['header']),
+        ('li', 't3', FIR_ABIC['payload']), ('li', 'v0', 0xFFFFFFFF),
         (':crc_loop',),
         ('beqz', 't3', ':crc_done'), ('nop',),
         ('lbu', 't4', 0, 't2'), ('xor', 'v0', 'v0', 't4'),
@@ -704,7 +771,7 @@ def _fir_store_prog():
         ('addiu', 't3', 's0', 24),
         (':do_copy',),
         ('lui', 't2', 0x8041), ('addiu', 't2', 't2', 0x274),
-        ('li', 't4', 144),
+        ('li', 't4', FIR_ABIC['s1w'] + FIR_ABIC['s2w']),
         (':copy_loop',),
         ('lw', 't5', 0, 't3'), ('sw', 't5', 0, 't2'),
         ('addiu', 't3', 't3', 4), ('addiu', 't2', 't2', 4),
@@ -781,7 +848,7 @@ def _fir_store_prog():
         ('sw', 'zero', FIR_K_OFF_TCRC, 's6'),
         (':st_done',),
         ('move', 'a0', 's6'), ('jal', FIR_K_MUTEX_UNLOCK), ('nop',),
-        ('li', 'v0', 600), ('b', ':out'), ('nop',),   # the whole record
+        ('li', 'v0', FIR_ABIC['req_size']), ('b', ':out'), ('nop',),   # the whole record
         (':einval',),
         ('li', 'v0', -22), ('b', ':out'), ('nop',),
         (':ebadmsg',),
@@ -972,11 +1039,23 @@ def fir_ktxn_declare_step3(target, k):
     La = target.asm(FIR_K_CODE_A, _fir_store_prog())
     Ls_prog = [
         # the shared exit stub: reached via j from both fenced epilogues
-        # (their delay slots already restored sp); ra = the caller's
+        # (their delay slots already restored sp); ra = the caller's.
+        # Round 4 (report §36.7): v0 - the store's RETURN VALUE - must
+        # be spilled across the mutex_unlock call.  The 3.10.14 unlock
+        # fastpath returns with v0 = old_count+1 = 1, so the un-spilled
+        # stub made set_es9038_test report ONE byte consumed: every
+        # userspace writer then retried the remainder one byte at a
+        # time, re-parsing "13 0xC0" as "3 0xC0" -> the composed byte
+        # landed in RESERVED reg 3 (the one-channel toggle artifact).
+        # The entry fences spill their args around the lock; the exit
+        # must spill the return value around the unlock - the same
+        # caller-saved-clobber rule, on the way out.
         (':stub_unlock',),
         ('addiu', 'sp', 'sp', -8), ('sw', 'ra', 4, 'sp'),
+        ('sw', 'v0', 0, 'sp'),
         ('lui', 'a0', 0x803E), ('addiu', 'a0', 'a0', 0x430),
         ('jal', FIR_K_MUTEX_UNLOCK), ('nop',),
+        ('lw', 'v0', 0, 'sp'),
         ('lw', 'ra', 4, 'sp'), ('addiu', 'sp', 'sp', 8),
         ('jr', 'ra'), ('nop',),
         # the gate setter: the four stock jal sites retarget here; the

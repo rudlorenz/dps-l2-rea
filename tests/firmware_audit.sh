@@ -97,10 +97,10 @@ EXPECT_PNG_IIR=28914efef47f654e4b54b43a54e56849        # §9.5/§33.6: the fixed
 EXPECT_PNG_DPLL=94f77446565411d301d50f0412819298     # §9.5/§33.6: the fixed-font dpll bar
 EXPECT_UIMAGE_13=80012db241480898974524bef4d71b83     # the kept 207 record's 13-kernel (the device-proven pair, unchanged since the flip)
 EXPECT_UIMAGE_11=032fdad108d622ffe736e6cd4323324d     # the kept 207 record's 11-kernel (the device-proven C1 kernel; the --fir-ktxn-c1 pin, section E4)
-EXPECT_KTXN_UIMAGE_13=1006a5ab140f6d63ba657d4cd37ab5d0  # the 208 ktxn 13-kernel (all shipped groups + FIR_KTXN on stock V1.3; the round-3 composition fix: every absolute cave address now composes through _fir_addr and the emit-time + decoded pair audits gate the class, report §36.5; the round-2 mutex/spill fixes ride along; the uImage header ts is per-build - the DECOMPRESSED payload is the reproducibility gate, sections E3/G)
-EXPECT_KTXN_UIMAGE_11=4ceadd363ebd60f55fbb873342d347f9  # the 208 ktxn 11-kernel (the md5-pinned C1S base + ONLY the FIR_KTXN group, report §36.2; the same round-2 + round-3 fixes; payload gate in E4/G)
+EXPECT_KTXN_UIMAGE_13=538298dba0e8e03e4f23810a5025fa84  # the 208r1 ktxn 13-kernel (round 4, report §36.7: the 592->576 CRC-span contract fix - the span is now DERIVED from dpsmod_fir_abi.h and battery-asserted against the same parse - plus the exit-stub v0 spill; the round-3 record 1006a5ab… is retired; the uImage header ts is per-build - the DECOMPRESSED payload is the reproducibility gate, sections E3/G)
+EXPECT_KTXN_UIMAGE_11=9d12c1ee44a84b89ba31e676baed1c5e  # the 208r1 ktxn 11-kernel (the md5-pinned C1S base + ONLY the FIR_KTXN group, report §36.2; the same round-4 fixes; the round-3 record 4ceadd36… is retired; payload gate in E4/G)
 EXPECT_SYSTEM_207=805b2e6cc943cdecfd57b446cc04d10d     # the kept 207 rootfs record (the armed build + the §8.1 script set + dpsmod.sh + the VER-56 park)
-EXPECT_SYSTEM_208=5b6fc7ef98ce5658e97ef425309d0148     # the 208 rootfs (the 207 record + S92 VER 57 ONLY - the roll's one rootfs member, report §36; unchanged TREE since the round-1 pair - the round-3 rebuild re-ran mkfs.ubifs so the bytes carry a new build-time superblock seq; the round-1 642c486b… and round-2 88a9f3f8… are the retired records)
+EXPECT_SYSTEM_208=d4880df49ba8bd1b13d500115e343d9c     # the 208r1 rootfs (the 207 record + S92 VER 57 ONLY - the roll's one rootfs member, report §36; unchanged TREE since the round-1 pair - every rebuild re-runs mkfs.ubifs so the bytes carry a new build-time superblock seq; the round-1 642c486b…, round-2 88a9f3f8… and round-3 5b6fc7ef… are the retired records)
 EXPECT_SYSTEM_R2=a9c76cbe2f294cc456ffa7bbe60de514     # the 206r4 rootfs (the flip's base, kept tracked as the pre-refactor record)
 
 FAILS=0
@@ -111,8 +111,8 @@ check_eq() { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1 (got '$2', want '$3
 need() { command -v "$1" >/dev/null 2>&1 || { echo "missing tool: $1 (run in: nix develop -c)"; exit 2; }; }
 need python3; need ubireader_extract_files; need fakeroot; need md5sum; need gunzip
 
-img13_208="$FW/custom/update_13_208.upt"     # 208 (the FIR_KTXN roll): the CURRENT pair
-img11_208="$FW/custom/update_11_208.upt"
+img13_208="$FW/custom/update_13_208r1.upt"   # 208r1 (the round-4 fix pair): the CURRENT pair
+img11_208="$FW/custom/update_11_208r1.upt"   # the CRC-span + exit-stub fixes, report §36.7
 img13_207="$FW/custom/update_13_207.upt"     # 207 (the pair flip): the kept VALIDATED
 img11_207="$FW/custom/update_11_207.upt"     # record - the 208 session's rollback
 img13r3="$FW/custom/update_13_206r4.upt"     # 206r4 (§29.13): the kept pre-refactor
@@ -142,10 +142,10 @@ for img in "$img13_208" "$img11_208" "$img13_207" "$img11_207"; do
     done
 done
 check_eq "both 208 images carry the same SYSTEM.UBI" \
-    "$(awk '$3=="SYSTEM.UBI"{print $1}' members_update_13_208.upt.txt)" \
-    "$(awk '$3=="SYSTEM.UBI"{print $1}' members_update_11_208.upt.txt)"
+    "$(awk '$3=="SYSTEM.UBI"{print $1}' members_update_13_208r1.upt.txt)" \
+    "$(awk '$3=="SYSTEM.UBI"{print $1}' members_update_11_208r1.upt.txt)"
 check_eq "the 208 rootfs md5 (the ledger)" \
-    "$(awk '$3=="SYSTEM.UBI"{print $1}' members_update_13_208.upt.txt)" "$EXPECT_SYSTEM_208"
+    "$(awk '$3=="SYSTEM.UBI"{print $1}' members_update_13_208r1.upt.txt)" "$EXPECT_SYSTEM_208"
 check_eq "both 207 images carry the same SYSTEM.UBI (the kept record)" \
     "$(awk '$3=="SYSTEM.UBI"{print $1}' members_update_13_207.upt.txt)" \
     "$(awk '$3=="SYSTEM.UBI"{print $1}' members_update_11_207.upt.txt)"
@@ -584,9 +584,7 @@ if s3:
     # This gate decodes the SHIPPED-equivalent payload's cave code.
     import patch_kernel_v13 as _v13
     from kernel_patch import compose_pairs as _cpair
-    known = {_v13.FIR_KTXN_STAGING, _v13.FIR_K_CACHE, _v13.FIR_K_GATE,
-             _v13.FIR_K_CODEC, 0x44464952, 0x00010001, 0x00020001,
-             0xEDB88320}
+    known = set(_v13._FIR_COMPOSE_KNOWN)   # ONE source (round 4)
     pairs = _cpair(ktxn,
                    ((_v13.FIR_K_CODE_A, _v13.FIR_K_CODE_A_LEN),
                     (_v13.FIR_K_CODE_B, _v13.FIR_K_CODE_B_LEN),
@@ -594,8 +592,9 @@ if s3:
                      _v13.FIR_K_STATE_LEN - _v13.FIR_K_OFF_TAILCODE)),
                    BASE)
     caddrs = [a for _v, a in pairs]
-    if len(pairs) == 36 and all((st_ <= a < st_ + _v13.FIR_K_OFF_TAILCODE)
-                                or a in known for _v, a in pairs):
+    if len(pairs) == _v13.FIR_K_COMPOSE_N and \
+            all((st_ <= a < st_ + _v13.FIR_K_OFF_TAILCODE)
+                or a in known for _v, a in pairs):
         ok("E3: every composed cave address is known-good (the round-3 pair-composition gate)")
     else:
         fail(f"E3: a composed cave address is wrong ({len(pairs)} pairs)")
@@ -701,9 +700,7 @@ else:
 # the C1 port shares the step-3 cave code, so its pairs get the same gate
 import patch_kernel_v13 as _v13
 from kernel_patch import compose_pairs as _cpair
-known = {_v13.FIR_KTXN_STAGING, _v13.FIR_K_CACHE, _v13.FIR_K_GATE,
-         _v13.FIR_K_CODEC, 0x44464952, 0x00010001, 0x00020001,
-         0xEDB88320}
+known = set(_v13._FIR_COMPOSE_KNOWN)   # ONE source (round 4)
 pairs = _cpair(ktxn,
                ((_v13.FIR_K_CODE_A, _v13.FIR_K_CODE_A_LEN),
                 (_v13.FIR_K_CODE_B, _v13.FIR_K_CODE_B_LEN),
@@ -711,8 +708,9 @@ pairs = _cpair(ktxn,
                  _v13.FIR_K_STATE_LEN - _v13.FIR_K_OFF_TAILCODE)),
                BASE)
 caddrs = [a for _v, a in pairs]
-if len(pairs) == 36 and all((st <= a < st + _v13.FIR_K_OFF_TAILCODE)
-                            or a in known for _v, a in pairs):
+if len(pairs) == _v13.FIR_K_COMPOSE_N and \
+        all((st <= a < st + _v13.FIR_K_OFF_TAILCODE)
+            or a in known for _v, a in pairs):
     ok("E4: every composed cave address is known-good (the round-3 pair-composition gate)")
 else:
     fail(f"E4: a composed cave address is wrong ({len(pairs)} pairs)")

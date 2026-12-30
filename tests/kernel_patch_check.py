@@ -22,6 +22,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -385,6 +386,45 @@ def main():
               struct.pack('<I', _ins(0, 'li', 'v0', -22)) in code_a and
               struct.pack('<I', _ins(0, 'li', 'v0', -74)) in code_a)
 
+        # the CONTRACT gate (round 4, report §36.7): every ABI constant the
+        # store decodes must equal the header's compile-time value - the
+        # test parses dpsmod_fir_abi.h ITSELF (independent of the patcher's
+        # own parse; the 592 CRC-span slip was a hand-constant drifting
+        # from this exact header, and nothing tied the emitted bytes back
+        # to it).
+        def _hdr_val(name):
+            h = os.path.join(os.path.dirname(os.path.abspath(v13.__file__)),
+                             'libdpsmod', 'dpsmod_fir_abi.h')
+            m = re.search(r'#define\s+%s\s+(0x[0-9A-Fa-f]+|[0-9]+)' % name,
+                          open(h, encoding='utf-8').read())
+            return int(m.group(1), 0)
+        h_req, h_s1, h_s2 = (_hdr_val('DPSMOD_FIR_REQ_SIZE'),
+                             _hdr_val('DPSMOD_FIR_STAGE1_WORDS'),
+                             _hdr_val('DPSMOD_FIR_STAGE2_WORDS'))
+        h_payload = (h_s1 + h_s2) * 4
+        h_header = h_req - h_payload
+        h_magic = _hdr_val('DPSMOD_FIR_MAGIC')
+        check("FIR_KTXN step3: CONTRACT - the store checks the header's "
+              "req_size (%d), stage1 (%d) and stage2 (%d) word counts" %
+              (h_req, h_s1, h_s2),
+              struct.pack('<I', _ins(0, 'li', 'v0', h_req)) in code_a and
+              struct.pack('<I', _ins(0, 'li', 'v1', h_s1)) in code_a and
+              struct.pack('<I', _ins(0, 'li', 'v1', h_s2)) in code_a)
+        check("FIR_KTXN step3: CONTRACT - the crc covers exactly the header's "
+              "payload span (%d = (stage1+stage2)*4) from record+%d, and the "
+              "592-byte slip is gone" % (h_payload, h_header),
+              struct.pack('<I', _ins(0, 'li', 't3', h_payload)) in code_a and
+              struct.pack('<I', _ins(0, 'addiu', 't2', 't2', h_header)) in code_a and
+              struct.pack('<I', _ins(0, 'li', 't3', 592)) not in code_a and
+              struct.pack('<I', _ins(0, 'li', 't3', h_payload - 1)) not in code_a and
+              struct.pack('<I', _ins(0, 'li', 't3', h_payload + 1)) not in code_a)
+        check("FIR_KTXN step3: CONTRACT - the copy moves exactly the "
+              "header's word count (%d) and the success return is the "
+              "whole record (%d)" % (h_s1 + h_s2, h_req),
+              struct.pack('<I', _ins(0, 'li', 't4', h_s1 + h_s2)) in code_a and
+              code_a.count(struct.pack('<I', _ins(0, 'li', 'v0', h_req))) == 2)
+
+
         # the state-tail stubs: unlock/gatestub decode as mutex traffic
         stubs = o3[st + 0x350 - BASE:st + 0x350 - BASE + 29 * 4]
         check("FIR_KTXN step3: the shared exit stub calls mutex_unlock on the "
@@ -392,6 +432,32 @@ def main():
               struct.pack('<I', _ins(0, 'jal', v13.FIR_K_MUTEX_UNLOCK)) in stubs and
               struct.pack('<I', _ins(0, 'lui', 'a0', 0x803E)) in stubs and
               struct.pack('<I', _ins(0, 'addiu', 'a0', 'a0', 0x430)) in stubs)
+        # the RETURN-VALUE PRESERVATION gate (round 4, report §36.7): the
+        # stub must spill v0 - the fenced function's return value -
+        # across the mutex_unlock call.  The 3.10.14 unlock fastpath
+        # returns with v0 = old_count+1 = 1; the un-spilled stub made
+        # set_es9038_test report ONE byte consumed, every userspace
+        # writer retried the remainder one byte at a time, and the
+        # re-parsed "13 0xC0" landed the composed byte in reserved reg 3
+        # (the 208 one-channel toggle artifact).  The entry fences spill
+        # their args around the LOCK; this is the same caller-saved rule
+        # on the way out - asserted word-exact:
+        stub_w = [struct.unpack_from('<I', stubs, 4 * i)[0] for i in range(12)]
+        exp_w = [_ins(0, 'addiu', 'sp', 'sp', -8),
+                 _ins(0, 'sw', 'ra', 4, 'sp'),
+                 _ins(0, 'sw', 'v0', 0, 'sp'),
+                 _ins(0, 'lui', 'a0', 0x803E),
+                 _ins(0, 'addiu', 'a0', 'a0', 0x430),
+                 _ins(0, 'jal', v13.FIR_K_MUTEX_UNLOCK),
+                 _ins(0, 'nop'),
+                 _ins(0, 'lw', 'v0', 0, 'sp'),
+                 _ins(0, 'lw', 'ra', 4, 'sp'),
+                 _ins(0, 'addiu', 'sp', 'sp', 8),
+                 _ins(0, 'jr', 'ra'),
+                 _ins(0, 'nop')]
+        check("FIR_KTXN step3: the exit stub spills + restores v0 (the "
+              "return value) across mutex_unlock, word-exact",
+              stub_w == exp_w)
         check("FIR_KTXN step3: gatestub writes the gate flag under the lock",
               struct.pack('<I', _ins(0, 'sw', 't0', -0x1B10, 't1')) in stubs and
               struct.pack('<I', _ins(0, 'jal', v13.FIR_K_MUTEX_LOCK)) in stubs)
@@ -453,9 +519,10 @@ def main():
         # COMPOSING the pairs exposes the class.  The patcher asserts it
         # at emit time (patch_kernel_v13._fir_compose_audit); this gate
         # re-derives it from the OUTPUT bytes, independently.
-        KNOWN_C = {v13.FIR_KTXN_STAGING, v13.FIR_K_CACHE, v13.FIR_K_GATE,
-                   v13.FIR_K_CODEC, 0x44464952, 0x00010001, 0x00020001,
-                   0xEDB88320}
+        KNOWN_C = set(v13._FIR_COMPOSE_KNOWN)   # ONE source (208_review
+        # section 1.3): the known-set + the pair count used to be hand-
+        # copied here and in the audit's E3/E4 gates - three copies that
+        # had to move in lockstep with the emitted code
         from kernel_patch import compose_pairs as _cp
         comps = _cp(o3, ((v13.FIR_K_CODE_A, v13.FIR_K_CODE_A_LEN),
                          (v13.FIR_K_CODE_B, v13.FIR_K_CODE_B_LEN),
@@ -465,7 +532,7 @@ def main():
         check("FIR_KTXN step3: every composed lui+addiu/ori/offset pair in "
               "the cave code lands in the state block or the known set "
               "(the round-3 composition gate)",
-              len(comps) == 36 and
+              len(comps) == v13.FIR_K_COMPOSE_N and
               all((st <= a < st + v13.FIR_K_OFF_TAILCODE) or a in KNOWN_C
                   for _va, a in comps))
         caddrs = [a for _va, a in comps]

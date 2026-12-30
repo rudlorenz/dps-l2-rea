@@ -134,11 +134,12 @@ def check(moddir, vals):
         errs.append("S92_00_dpsmod's VER=%s disagrees with VERSION's "
                     "DPSMOD_S92_VER=%s" % (s92_ver, vals["DPSMOD_S92_VER"]))
 
-    # 207: the gate checks the RELEASE builder
-    # (build_207.sh) - it previously grepped only build_206r4.sh, so drift
-    # in the actual release build path passed the gate.  The kept-record
-    # builder is checked too while it exists (it still runs gen_version).
-    for builder_name in ("build_207.sh", "build_206r4.sh"):
+    # the gate checks the RELEASE builders - it previously grepped only
+    # build_206r4.sh, so drift in the actual release build path passed
+    # the gate.  Every builder that stages the shared overlay must
+    # regenerate the headers from the truth (208 round 4: build_208.sh
+    # was the ungated release builder - the 208_review §2.6 finding).
+    for builder_name in ("build_208.sh", "build_207.sh", "build_206r4.sh"):
         builder = os.path.join(moddir, builder_name)
         if not os.path.exists(builder):
             continue

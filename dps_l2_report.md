@@ -9660,3 +9660,148 @@ plus one round-3 addition: on a successful boot, `cat
 /sys/.../fir_status` now actually exercises the *fixed* show path
 (the format-string compositions) — the first live read of the node
 is itself a gate.
+
+### 36.7 Round 4 — 208r1 (2026-12-30): the two device regressions, root-caused byte-level on the owner's dmesg, and the contract gates
+
+The round-3 pair booted and its `fir_status` read back clean
+(`abi=1`, the show path round 3 fixed was live), but the owner's
+validation session surfaced two functional regressions — and the
+second one was only solvable because the owner captured the
+verbatim `dmesg` window around a single THD toggle.
+
+**Finding 1 — every FIR apply dead at write time (the CRC span).**
+The store's validation CRCs `li t3, 592` bytes from `record+24`;
+the payload is `(128+16)*4 = 576`. 592 was `600-8`, computed
+against an 8-byte header that never existed — the record prologue
+is 24 bytes, so the CRC region overran the 600-byte record by 16
+bytes into the zero-padded sysfs page and could never match the
+userspace's 576-byte CRC. Every APPLY returned `-EBADMSG` at
+`write()` — validation bails before the status commit, which is
+why `fir_status` showed `last_error=0` and `generation=0` while
+applies silently did nothing. REVERT (CRC skipped) worked, which
+is why the path looked alive. Byte-proven in the shipped round-3
+payload (`li t3, 592` present, 576 absent; magic, flag encodings,
+128/16, copy-144 and personality@+20 all correct — one slipped
+constant).
+
+**Finding 2 — THD/jitter toggles change one channel (the exit-stub
+v0 clobber).** The owner's 207 A/B killed the chip-behavior theory:
+207 clean, 208 drastic. The owner's toggle log was the confession —
+every test-node command ran **once per byte, with the buffer pointer
+advancing by one**: `"13 0xC0"` (7 bytes) produced *write reg 13 ✓,
+write reg 3 ← the composed byte, four usage banners, read reg 0* —
+and a deliberate `echo 13` (3 bytes) produced *read 13, read 3,
+banner*. The reg-3 read-back returned **0xC0**: the composed byte
+was sitting in the ES9038PRO's *reserved* register 3 (all-zero
+default, nobody may write it) — undefined chip behavior, audible as
+exactly the owner's "one channel plays differently". The mechanism:
+the shared exit stub (`:stub_unlock`, reached from both fenced
+epilogues) calls `mutex_unlock` without spilling **v0** — the
+function's *return value*. The 3.10.14 unlock fastpath returns with
+`v0 = old_count+1 = 1`, so `set_es9038_test` reported **one byte
+consumed** instead of `count`; every userspace writer (dash's
+`xwrite`, busybox, the mod's musl stdio) retried the remainder, and
+each retry parsed `buf+1` as a fresh command. On 207 (no fences)
+the store returns `count` and one write is one command — the
+`harvest-207r1` boot log agrees (single `index:13` lines, no
+banners). The same lesson as round 2 — the contended slowpath
+clobbers everything caller-saved — applied to the *way out*: the
+entry fences spill their args around the lock, the exit must spill
+the return value around the unlock.
+
+The stock-side decode that pinned it (all instruction-level, this
+session): the test-node parse is one command per sysfs write (the
+dispatch at `0x8034b6ac` has no loop-back); `wrap_test`/`wrap_i2cw`
+replay their delay-slot prologues correctly; the MERGE13 fold lands
+in cache[13] (`0x6c`), not cache[3]; the probe hook is memory-only;
+all emitted regions sit in the `_etext`..`__init_begin` padding;
+`fir_store`/`fir_show`/`wrap_switch` all set `v0` *after* their
+unlock (which is why `cat fir_status` was clean); the `gatestub`'s
+v0 clobber is harmless (stock `set_es9038_pro_operateable` returns
+garbage `v0` anyway); and the volume setters fire `es9038_pro_i2c_write`
+unchecked (fire-and-forget) — so the test-node store was the only
+short-return cascade. Only the shared stub was defective.
+
+**The 208r1 fixes (both one-liners, kernel-side only; userspace
+byte-identical, S92 stays VER 57 — no state reset):**
+
+1. The CRC span is no longer a constant at all: the patcher now
+   **parses `dps-l2mod/libdpsmod/dpsmod_fir_abi.h` at import**
+   (`_fir_abi_parse`) and derives every ABI constant the store
+   decodes — req_size, the stage word counts, the 24-byte prologue,
+   the `(s1+s2)*4` payload span, the copy count, the success return,
+   the magic and flag-word lui/addiu halves (with a sign-extension
+   guard). `FIR_KTXN_ABI` and the flag encodings ride the same parse.
+2. The stub spills and restores `v0` around the unlock (`sw v0, 0(sp)`
+   / `lw v0, 0(sp)` in its own 8-byte frame) — repairing both fenced
+   functions' return values (`es9038_pro_i2c_write`'s callers get
+   real 0/errno again too).
+
+**The new gates (each red-proved):**
+
+- **The contract gate** — `tests/kernel_patch_check.py` parses the
+  header *itself* (independent of the patcher's parse) and asserts
+  the decoded store carries the header's req_size/stage counts/payload
+  span/prologue offset/copy count, pins `li t3, 576` present and
+  592/575/577 absent. Red-proof: reverting the emit to 592 fails
+  exactly this gate.
+- **The return-preservation gate** — the stub is asserted
+  **word-exact** (12 words) against the engine's own `ins()`
+  encodings, `sw v0`/`lw v0` straddling the unlock `jal`. Red-proof:
+  removing the spill fails exactly this gate.
+- The **`FIR_K_COMPOSE_N`** single-source (the 208_review §1.3
+  finding): the emit-time audit now counts its own pairs and asserts
+  `npairs == FIR_K_COMPOSE_N`; the battery and the audit's E3/E4
+  compare against the same constant instead of three hand-copied
+  `== 36` literals, and the known-set hand-copies are gone (all
+  three sites use `_v13._FIR_COMPOSE_KNOWN`).
+- The **builder gate** (§2.6): `gen_version.py` now guards
+  `build_208.sh` — the ungated *active* release builder (red-proof:
+  a builder without `gen_version.py` trips the DRIFT error), and
+  `build_207.sh` pins its own staging back to its pair's true
+  `VER=56` at build time (`sed` on the staged copy, the shared
+  overlay stays current at 57), so the kept-record builder is
+  reproducible again.
+- The **spec refresh**: `specs/fir_kernel_abi_spec.md` §2 now
+  mirrors the header exactly — `F_APPLY 0x0001`/`F_REVERT 0x0002`
+  (the doc's `FLAG_REVERT 0x0001` was wrong on both axes), the
+  `personality_id` field (its absence made the doc's own `+24`
+  stage1 offset internally impossible), and REVERT is a 600-byte
+  write like APPLY (payload/crc ignored, `personality_id=0`) —
+  the doc's "24 for REVERT" never matched any code side.
+
+**Gate cycle:** the wall ✅ (28 checks; `kernel-patch` and `version`
+rebuilt with the new gates, green), the plain audit PASSED, the
+`--rebuild` audit PASSED (the rebuilt kernel payloads byte-equal the
+shipped ones; the rootfs tree compares clean). Payload delta vs
+round-3 verified byte-level on both clocks: exactly 32 words — the
+CRC-span word, the stub's two new words + the shifted gatestub
+tail, and the four retargeted gate-call `jal`s — nothing else.
+
+New pins: ktxn13 `538298dba0e8e03e4f23810a5025fa84` (payload
+sha256 `ce2a98ab…`), ktxn11 `9d12c1ee44a84b89ba31e676baed1c5e`
+(payload `ff1665bd…`), `SYSTEM.UBI` `d4880df49ba8bd1b13d500115e343d9c`
+(same tree as every 208 round; the mkfs.ubifs build-time superblock
+seq again), `update_13_208r1.upt`
+`58312a04f6e2d54c51cc482842603bbf` / `update_11_208r1.upt`
+`05f513a197407e9e36816093c3927138`. Userspace unchanged: `.so`
+`ba3cab8e…`, `scrobbled` `f292754a…`, `keymapd` `a3730c4d…` —
+byte-identical to the 207 record, as designed.
+
+**The device checklist for this flash** (beyond §36.4's): the
+owner's on-device confirmation of finding 2 is now trivially
+observable — a THD/jitter/dither toggle should produce exactly
+ONE `es9038_write write index:13,data:XX` line per toggle, no
+`index:3` companion, no banners; `echo 13 > …/es9038_test` one
+`es9038_i2c_read  index:13` line; and a FIR character apply should
+leave `fir_status` reporting `active=1`, `personality_id=<1..6>`,
+`generation` incremented and `last_error=0` — the first live
+kernel FIR transaction.
+
+**Disposition of the 208 code review** (verified this session): the
+two urgent items (the builder-gate gap, the stale 207 builder) and
+the §1.3 lockstep count landed in this round as gate-side changes;
+the structural decomposition (§1.1/§1.2/§1.4/§2.1/§2.5/§2.6-spec-
+builder/§5/§6) is **208r2** — the owner's split: every code fix
+that does not affect user experience rides the 208 series; 209 is
+reserved for the BT stack work.

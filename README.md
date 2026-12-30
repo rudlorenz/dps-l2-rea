@@ -166,7 +166,7 @@ Design, measured droop/image numbers and the upload protocol:
 
 ### version 208 (the FIR_KTXN roll)
 
-Current build: **208** (`.so` VER 56 / S92 VER 57 / `scrobbled` 1.7 /
+Current build: **208r1** (`.so` VER 56 / S92 VER 57 / `scrobbled` 1.7 /
 `keymapd` 1.0 / About **2.1.0**).
 
 New in 208: the kernel FIR ABI ships — the default-ABI flip (report
@@ -191,11 +191,11 @@ over the md5-pinned C1S base — every FIR_KTXN anchor site was
 verified IDENTICAL in both lineages first (the port is tooling, not
 new RE).
 
-Firmware: `dps-l2/firmware/custom/update_13_208.upt` (md5
-`d032f45e3e85cef20f9ea390addb4132`, 1.3 clock — the primary flash
-target) and `update_11_208.upt` (md5
-`6ad27f43d8d47c8c5afe3533ba4aa45c`, 1.1 clock). Rolled twice on the
-bench: round 2 fixed a pre-locked kernel mutex image (§36.5: the
+Firmware: `dps-l2/firmware/custom/update_13_208r1.upt` (md5
+`58312a04f6e2d54c51cc482842603bbf`, 1.3 clock — the primary flash
+target) and `update_11_208r1.upt` (md5
+`05f513a197407e9e36816093c3927138`, 1.1 clock). Rolled three times
+on the bench: round 2 fixed a pre-locked kernel mutex image (§36.5: the
 3.10.14 `struct mutex` count must be 1, plus the entry-wrapper
 arg-spill hardening) and still looped; round 3 (§36.6) found the
 second boot killer by a device-side diagnostic ladder (D1 step-2
@@ -208,12 +208,31 @@ lui+addiu COMPOSITION was wrong, the class that now gates at two
 layers (the patcher's emit-time audit + the decoded test gates).
 Six feature-level sibling bugs (show formats, the store's
 volume-save/REVERT sources, the register cache address ×2) rode
-the same fix. The 207 pair stays
+the same fix. Round 4 (§36.7, **208r1**) root-caused the two device
+regressions on the owner's verbatim dmesg and fixed both with
+one-liners: the store's CRC span is now **derived from
+`dpsmod_fir_abi.h`** (the hand-typed 592 = 600−8 was computed
+against a nonexistent 8-byte header and killed every apply with
+`-EBADMSG`), and the shared exit stub **spills `v0`** across
+`mutex_unlock` (the 3.10.14 unlock fastpath leaves `v0 = 1`, so
+`set_es9038_test` reported one byte consumed and every writer
+retried one byte at a time — re-parsing `"13 0xC0"` as `"3 0xC0"`
+and writing the composed byte into the ES9038PRO's *reserved*
+register 3, the one-channel toggle artifact). Both are gated now
+(the header-derived contract gate + the word-exact stub gate, each
+red-proved), and the review's gate-side items rode along (the
+builder gate covers `build_208.sh`, the kept-record 207 builder
+pins its own VER, the composition count is single-sourced as
+`FIR_K_COMPOSE_N`, the ABI spec section matches the header again).
+The 207 pair stays
 tracked as the validated record — **the rollback for this session**
 (same-image md5 reflash; the kernels and the userspace are both
 proven on device). On-device validation markers: the codec's sysfs
 dir gains `fir_apply` + `fir_status`; `cat fir_status` →
-`abi=1, …`; a FIR pick's support line shows `fir_transport=kernel-abi1`.
+`abi=1, …`; a FIR pick's support line shows `fir_transport=kernel-abi1`;
+a THD/jitter/dither toggle prints exactly ONE
+`es9038_write write index:13,data:XX` line — no `index:3`
+companion, no usage banners (§36.7's finding-2 confirmation).
 
 ### version 207 (the refactor pair flip)
 

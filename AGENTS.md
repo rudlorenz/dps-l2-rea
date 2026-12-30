@@ -15,8 +15,9 @@ images, extracted artifacts, mod sources and device log mirrors.
 - **Never commit without explicit approval.** Ask first, every time,
   including for files under `dps-l2/`.
 - New firmware images go in `dps-l2/firmware/custom/` (e.g.
-  `update_<version>.upt`). Tracked there: the current pair (208, the
-  FIR_KTXN roll), the 207 pair (**KEPT as the validated record — the
+  `update_<version>.upt`). Tracked there: the current pair (208r1,
+  the round-4 fix pair of the FIR_KTXN roll), the 207 pair (**KEPT as
+  the validated record — the
   208 session's rollback, and the audit's S92-only roll-delta gate
   measures against it**), the 206r4 pair (**KEPT as the pre-refactor
   record per the owner's call — 207's lineage base, the audit's

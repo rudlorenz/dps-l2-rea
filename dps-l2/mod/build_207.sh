@@ -97,7 +97,8 @@ fakeroot -i fk_base.state -s fk_rootfs.state -- bash -e -c "
     cat '$W/libdpsmod.so' > '$W/rootfs/usr/lib32/libdpsmod.so'    # the image's hardlink pair
     install -m 0755 -o root -g root '$W/scrobbled' '$W/rootfs/usr/bin/scrobbled'
     install -m 0755 -o root -g root '$W/keymapd' '$W/rootfs/usr/bin/keymapd'
-    tr -d '\r' < '$M/overlay/etc/init.d/S92_00_dpsmod' > '$W/rootfs/etc/init.d/S92_00_dpsmod'
+    tr -d '\r' < '$M/overlay/etc/init.d/S92_00_dpsmod' \
+        | sed 's/^VER=[0-9][0-9]*$/VER=56/' > '$W/rootfs/etc/init.d/S92_00_dpsmod'
     chmod 0755 '$W/rootfs/etc/init.d/S92_00_dpsmod'
     tr -d '\r' < '$M/overlay/etc/init.d/S93_scrobbled' > '$W/rootfs/etc/init.d/S93_scrobbled'
     tr -d '\r' < '$M/overlay/etc/init.d/S95_dpsmark' > '$W/rootfs/etc/init.d/S95_dpsmark'
@@ -117,6 +118,10 @@ echo "== 4/6 the scale bars (the §33.6 fixed-font regeneration, §9.5)"
 # the stock source bar and usr/resource/fonts/msyh.ttf the real label font
 # (the shipped 206 bars fell back to Pillow's bitmap font - the silent
 # fallback is gone; a missing font is a loud error here too)
+# NOTE (208 round 4, the 208_review §2.6 finding): the SHARED overlay's
+# S92 moved on (VER 57 as of the 208 roll), so this kept-record builder
+# pins its own staging back to the 207 pair's true VER at build time -
+# the builder reproduces its record, the shared overlay stays current.
 python3 "$M/gen_scale_pngs.py" "$W/rootfs/usr/resource/litegui/theme1" || {
     echo "gen_scale_pngs failed - the extracted rootfs lacks the font?" >&2; exit 2; }
 md5sum "$W/rootfs/usr/resource/litegui/theme1/adjust/iir_scale.png" \
